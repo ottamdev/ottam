@@ -41,7 +41,8 @@ final class OnboardingModel {
         cliSetup = Set(record?.cliSetupHarnessIDs ?? [])
     }
 
-    static let providers = CLIProvider.allCases
+    /// The agents the picker offers, in core's order.
+    var harnesses: [AgentHarnessSummary] { agents.harnesses }
 
     // MARK: Startup
 
@@ -97,7 +98,7 @@ final class OnboardingModel {
 
     func setSelected(_ harnessID: String, _ isOn: Bool) {
         if isOn, !selected.contains(harnessID) {
-            selected = Self.providers.map(\.rawValue).filter { $0 == harnessID || selected.contains($0) }
+            selected = harnesses.map(\.harnessID).filter { $0 == harnessID || selected.contains($0) }
         } else if !isOn {
             selected.removeAll { $0 == harnessID }
             cliSetup.remove(harnessID)
@@ -110,11 +111,7 @@ final class OnboardingModel {
         if isOn { cliSetup.insert(harnessID) } else { cliSetup.remove(harnessID) }
     }
 
-    /// The harness's icon key from any of its instances, since the one
-    /// onboarding will set up may not exist yet.
-    func brand(_ harnessID: String) -> String? {
-        agents.agents.first { ($0.harnessID ?? $0.agentID.rawValue) == harnessID }?.brand
-    }
+    func harness(_ harnessID: String) -> AgentHarnessSummary? { agents.harness(harnessID) }
 
     func detected(_ harnessID: String) -> AgentDetectedSetup? {
         agents.detectedSetups.first { $0.harnessID == harnessID && $0.available }

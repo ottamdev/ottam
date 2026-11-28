@@ -1343,6 +1343,16 @@ impl AgentRegistry {
             .collect()
     }
 
+    /// Each harness's template, whether or not an instance of it exists, in
+    /// registration order. Its agent ID is the harness ID.
+    pub(crate) fn harness_templates(&self) -> Vec<AgentDefinition> {
+        self.order
+            .iter()
+            .filter_map(|id| self.harnesses.get(&super::HarnessId(id.0.clone())))
+            .map(|harness| self.resolved_definition(harness.template_definition()))
+            .collect()
+    }
+
     /// Point a definition at the resolved toolchain and the login shell's PATH.
     ///
     /// Every consumer of a definition goes through here — the adapter spawn,

@@ -256,19 +256,23 @@ private struct OnboardingChooseAgents: View {
 
     var body: some View {
         Section {
-            ForEach(OnboardingModel.providers, id: \.self) { provider in
-                let harnessID = provider.rawValue
+            ForEach(model.harnesses, id: \.harnessID) { harness in
+                let harnessID = harness.harnessID
                 Toggle(isOn: Binding(
                     get: { model.isSelected(harnessID) },
                     set: { model.setSelected(harnessID, $0) }
                 )) {
                     HStack(spacing: 10) {
-                        AgentIconView(brand: model.brand(harnessID), name: provider.displayName, size: 28)
-                        Text(provider.displayName)
+                        AgentIconView(brand: harness.brand, name: harness.displayName, size: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(harness.displayName)
+                            Text(harness.vendorName)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .toggleStyle(.switch)
-                .accessibilityLabel(provider.displayName)
+                .accessibilityLabel(harness.displayName)
                 .accessibilityIdentifier("onboarding.agent.\(harnessID)")
                 if model.isSelected(harnessID), let detected = model.detected(harnessID) {
                     Picker(selection: Binding(
@@ -284,7 +288,7 @@ private struct OnboardingChooseAgents: View {
                     .pickerStyle(.menu)
                     // Under the agent's name, past its 28pt icon and spacing.
                     .padding(.leading, 38)
-                    .accessibilityLabel("\(provider.displayName) profile")
+                    .accessibilityLabel("\(harness.displayName) profile")
                     .accessibilityIdentifier("onboarding.profile.\(harnessID)")
                     // Core's warning about sharing the setup, too long for
                     // the picker's caption.
@@ -393,7 +397,7 @@ private struct OnboardingInstallRow: View {
     var body: some View {
         let agent = model.instance(harnessID)
         let install = model.runtime.agentInstall.state(for: AgentID(harnessID))
-        let name = CLIProvider(harnessID: harnessID)?.displayName ?? harnessID
+        let name = model.harness(harnessID)?.displayName ?? harnessID
         // `agent.list` reports the install before its progress stream ends, so
         // caption and status both go by this, not by the stream's phase.
         let installed = agent.map {
@@ -401,7 +405,7 @@ private struct OnboardingInstallRow: View {
                 && !OnboardingProgress.needsLayout($0, usesCLISetup: model.usesCLISetup(harnessID))
         } ?? false
         OnboardingStatusRow(name: name) {
-            AgentIconView(brand: model.brand(harnessID), name: name, size: 28)
+            AgentIconView(brand: model.harness(harnessID)?.brand, name: name, size: 28)
         } caption: {
             // Always one line, so the row keeps its height as the install moves on.
             if install.phase == .failed, let error = install.error {

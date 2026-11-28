@@ -9,8 +9,8 @@ use crate::agent::{
 use crate::core_error::CoreError;
 use crate::server::outbound::OutboundSink;
 use ottam_protocol::{
-    AgentAdapterInstallState, AgentInstallEventParams, AgentRuntimeSource, AgentSummary,
-    AgentUpdateState, AgentUpdateStatus, EngineChangedParams, EngineID, ProtocolNotification,
+    AgentAdapterInstallState, AgentAdapterPackage, AgentInstallEventParams, AgentRuntimeSource,
+    AgentRuntimeStatus, AgentUpdateState, AgentUpdateStatus, EngineChangedParams, EngineID, ProtocolNotification,
     RuntimeInstallEventParams, METHOD_AGENT_INSTALL_EVENT, METHOD_AGENT_PLAN_USAGE_CHANGED,
     METHOD_ENGINE_CHANGED, METHOD_RUNTIME_INSTALL_EVENT,
 };
@@ -259,10 +259,11 @@ impl AgentServices {
     pub(super) fn annotate_upgrades(
         &self,
         definition: &AgentDefinition,
-        summary: &mut AgentSummary,
+        package: Option<&mut AgentAdapterPackage>,
+        runtime: &mut AgentRuntimeStatus,
         runtime_update: Option<&AgentUpdateStatus>,
     ) {
-        if let Some(package) = summary.adapter_package.as_mut() {
+        if let Some(package) = package {
             package.installed_version = self.registry.launched_adapter_version(definition);
             if package
                 .installed_version
@@ -276,8 +277,8 @@ impl AgentServices {
                 package.update = Some(update_status(&package.version, installing, outcome));
             }
         }
-        if summary.runtime.source == Some(AgentRuntimeSource::Managed) {
-            summary.runtime.managed_update = runtime_update.cloned();
+        if runtime.source == Some(AgentRuntimeSource::Managed) {
+            runtime.managed_update = runtime_update.cloned();
         }
     }
 
@@ -330,6 +331,9 @@ pub(in crate::server) type ProbedAgent = (
     AdapterStatus,
 );
 
+/// A listed harness's template and runtime, `None` while its probe runs.
+pub(in crate::server) type ProbedHarness = (AgentDefinition, Option<HarnessRuntimeStatus>);
+
 type RuntimeProbeTask = tokio::task::JoinHandle<Result<HarnessRuntimeStatus, HarnessError>>;
 
 /// The sweep behind both list handlers. A probe that outruns the budget costs
@@ -356,43 +360,67 @@ impl RuntimeProbeSweep {
         }
     }
 
+    /// Every instance, probing only the harnesses that have one.
     pub(in crate::server) async fn probe_all(&self) -> Result<Vec<ProbedAgent>, CoreError> {
+        Ok(self.probe(false).await?.1)
+    }
+
+    /// Every harness, instance or not, and every instance.
+    pub(in crate::server) async fn probe_catalog(
+        &self,
+    ) -> Result<(Vec<ProbedHarness>, Vec<ProbedAgent>), CoreError> {
+        self.probe(true).await
+    }
+
+    /// One runtime probe per harness, run from its template: the runtime
+    /// belongs to the harness, and a harness with no instance still has one.
+    async fn probe(
+        &self,
+        every_harness: bool,
+    ) -> Result<(Vec<ProbedHarness>, Vec<ProbedAgent>), CoreError> {
         let definitions = self.registry.definitions();
-        let count = definitions.len();
-        let mut harnesses = std::collections::BTreeMap::<String, Vec<_>>::new();
-        for (index, definition) in definitions.into_iter().enumerate() {
-            harnesses
-                .entry(definition.harness_id().to_owned())
-                .or_default()
-                .push((index, definition));
-        }
+        let templates: Vec<AgentDefinition> = self
+            .registry
+            .harness_templates()
+            .into_iter()
+            .filter(|template| {
+                every_harness
+                    || definitions
+                        .iter()
+                        .any(|definition| definition.harness_id() == template.harness_id())
+            })
+            .collect();
         let mut probes = tokio::task::JoinSet::new();
-        for (harness, definitions) in harnesses {
+        for (index, template) in templates.iter().enumerate() {
             let sweep = self.clone();
+            let harness = template.harness_id().to_owned();
             probes.spawn(async move {
-                let agent_id = definitions[0].1.agent_id.clone();
-                let runtime = sweep.probe_within_budget(harness, agent_id).await?;
-                let mut rows = Vec::with_capacity(definitions.len());
-                for (index, definition) in definitions {
-                    let agent_id = definition.agent_id.clone();
-                    let adapter = sweep
-                        .registry
-                        .cached_status(&agent_id)
-                        .await
-                        .map_err(core_error_from_harness)?;
-                    rows.push((index, (definition, agent_id, runtime.clone(), adapter)));
-                }
-                Ok::<_, CoreError>(rows)
+                let runtime = sweep
+                    .probe_within_budget(harness.clone(), AgentId::new(harness))
+                    .await?;
+                Ok::<_, CoreError>((index, runtime))
             });
         }
-        // Collect by index so the response keeps stable definition order.
-        let mut probed: Vec<Option<_>> = (0..count).map(|_| None).collect();
+        let mut runtimes: Vec<Option<HarnessRuntimeStatus>> = vec![None; templates.len()];
         while let Some(joined) = probes.join_next().await {
-            for (index, probe) in joined.map_err(probe_task_failed)?? {
-                probed[index] = Some(probe);
-            }
+            let (index, runtime) = joined.map_err(probe_task_failed)??;
+            runtimes[index] = runtime;
         }
-        Ok(probed.into_iter().flatten().collect())
+        let mut agents = Vec::with_capacity(definitions.len());
+        for definition in definitions {
+            let runtime = templates
+                .iter()
+                .position(|template| template.harness_id() == definition.harness_id())
+                .and_then(|index| runtimes[index].clone());
+            let agent_id = definition.agent_id.clone();
+            let adapter = self
+                .registry
+                .cached_status(&agent_id)
+                .await
+                .map_err(core_error_from_harness)?;
+            agents.push((definition, agent_id, runtime, adapter));
+        }
+        Ok((templates.into_iter().zip(runtimes).collect(), agents))
     }
 
     async fn probe_within_budget(
@@ -402,7 +430,8 @@ impl RuntimeProbeSweep {
     ) -> Result<Option<HarnessRuntimeStatus>, CoreError> {
         let registry = Arc::clone(&self.registry);
         let probed_agent = agent_id.clone();
-        let mut probe = tokio::spawn(async move { registry.runtime_status(&probed_agent).await });
+        let mut probe =
+            tokio::spawn(async move { registry.install_runtime_status(&probed_agent).await });
         match tokio::time::timeout(self.budget, &mut probe).await {
             Ok(joined) => joined
                 .map_err(probe_task_failed)?
@@ -520,6 +549,65 @@ mod runtime_probe_tests {
         let counts = probe.0.lock().unwrap();
         assert_eq!(counts.get("codex"), Some(&1));
         assert_eq!(counts.get("claude"), Some(&1));
+    }
+
+    /// The catalog lists and probes every harness, even with no instance of
+    /// it, while engine.list's sweep probes only harnesses it lists.
+    #[tokio::test]
+    async fn the_catalog_probes_harnesses_without_instances() {
+        #[derive(Default)]
+        struct CountingProbe(Mutex<BTreeMap<String, usize>>);
+        impl RuntimeProbe for CountingProbe {
+            fn probe(&self, definition: &AgentDefinition) -> HarnessRuntimeStatus {
+                *self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .entry(definition.harness_id().into())
+                    .or_default() += 1;
+                HarnessRuntimeStatus::ready("v22.0.0", "10.0.0")
+            }
+        }
+        let probe = Arc::new(CountingProbe::default());
+        let registry = Arc::new(AgentRegistry::with_runtime_probe(probe.clone()));
+        registry.load_instances(vec![AgentInstance {
+            id: AgentId::new("claude.work"),
+            harness_id: HarnessId("claude".into()),
+            label: "Work".into(),
+            home: HomeLayout::Managed,
+            claimed: false,
+        }]);
+        let sweep = RuntimeProbeSweep::new(
+            registry.clone(),
+            RUNTIME_PROBE_BUDGET,
+            Arc::new(|_: &AgentId| {}),
+        );
+
+        let engines = sweep.probe_all().await.unwrap();
+        assert_eq!(
+            engines.iter().map(|row| row.1 .0.as_str()).collect::<Vec<_>>(),
+            ["claude.work"]
+        );
+        assert_eq!(probe.0.lock().unwrap().keys().collect::<Vec<_>>(), ["claude"]);
+
+        let (harnesses, agents) = sweep.probe_catalog().await.unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(
+            harnesses
+                .iter()
+                .map(|(template, _)| template.harness_id())
+                .collect::<Vec<_>>(),
+            registry
+                .harness_templates()
+                .iter()
+                .map(|template| template.harness_id())
+                .collect::<Vec<_>>()
+        );
+        assert!(harnesses.iter().any(|(template, _)| template.harness_id() == "agy"));
+        assert!(harnesses
+            .iter()
+            .filter(|(template, _)| !template.runs_binary())
+            .all(|(_, runtime)| runtime.is_some()));
     }
 
     /// Codex's probe parks until released; every other harness answers.

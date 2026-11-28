@@ -1,4 +1,5 @@
 import OttamBackendClient
+import OttamPresentationLogic
 import OttamWorkspaceLogic
 import Observation
 import Foundation
@@ -12,6 +13,9 @@ import Foundation
 @Observable
 final class AgentsSettingsModel {
     private let client: OttamCoreProcessClient
+    /// Every agent Ottam supports, by name, whether or not it has an
+    /// instance.
+    private(set) var harnesses: [AgentHarnessSummary] = []
     private(set) var agents: [AgentSummary] = []
     private(set) var detectedSetups: [AgentDetectedSetup] = []
     var activeProfileID: AgentID?
@@ -20,6 +24,10 @@ final class AgentsSettingsModel {
 
     func monitorInstallRefresh() async {
         await installPreparation.monitor(client: client)
+    }
+
+    func harness(_ harnessID: String) -> AgentHarnessSummary? {
+        harnesses.first { $0.harnessID == harnessID }
     }
 
     func detectSetups() async throws {
@@ -218,6 +226,7 @@ final class AgentsSettingsModel {
             let listed = try await client.listAgents(refreshRuntime: refreshRuntime)
             guard !Task.isCancelled, sequence > shownSequence else { return }
             shownSequence = sequence
+            harnesses = AgentSettingsPresentation.displayOrder(listed.harnesses)
             agents = listed.agents
             errorText = nil
             didLoadOnce = true

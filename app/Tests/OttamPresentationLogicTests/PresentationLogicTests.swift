@@ -95,6 +95,22 @@ private func agent(
     )
 }
 
+/// The catalog row an instance's harness would report.
+private func harness(of agent: AgentSummary) -> AgentHarnessSummary {
+    AgentHarnessSummary(
+        harnessID: agent.harnessID ?? agent.agentID.rawValue,
+        displayName: agent.displayName,
+        vendorName: agent.vendorName,
+        vendorHome: agent.vendorHome,
+        brand: agent.brand,
+        accountLabel: agent.accountLabel,
+        accountKind: agent.accountKind,
+        signInScope: agent.signInScope,
+        runtime: agent.runtime,
+        adapterPackage: agent.adapterPackage
+    )
+}
+
 @Suite("Navigation presentation")
 struct NavigationPresentationTests {
     @Test("the Settings page inventory stays explicit")
@@ -468,15 +484,6 @@ struct AgentSettingsPresentationTests {
         #expect(presentation.installState == .notInstalled)
     }
 
-    @Test("a profile's id names its CLI provider")
-    func cliProvider() {
-        #expect(CLIProvider(agentID: "opencode") == .opencode)
-        #expect(CLIProvider(agentID: "omp.work") == .omp)
-        #expect(CLIProvider(agentID: "claude.work")?.displayName == "Claude Code")
-        #expect(CLIProvider(agentID: "agy")?.displayName == "Antigravity")
-        #expect(CLIProvider(agentID: "test.native") == nil)
-    }
-
     /// No id switch anywhere: an agent the app has never heard of renders
     /// from its own data, and an absent vendor home drops the hint rather
     /// than guessing one.
@@ -527,8 +534,10 @@ struct AgentSettingsPresentationTests {
         #expect(AgentSettingsPresentation(agent: signedIn).wantsSignIn == false)
         #expect(AgentSettingsPresentation.sharedSignInNote(signedIn)?.contains("this Mac’s Google account") == true)
         #expect(AgentSettingsPresentation(agent: signedIn).homeFootnote.contains("Its sign-in is this Mac’s"))
-        #expect(AgentSettingsPresentation.profileCreationNote(signedIn).contains("not its own account"))
-        #expect(!AgentSettingsPresentation.profileCreationNote(signedIn).contains("its own sign-in"))
+        // Read off the harness: the first profile is created before any exists.
+        let agyHarness = harness(of: signedIn)
+        #expect(AgentSettingsPresentation.profileCreationNote(agyHarness).contains("not its own account"))
+        #expect(!AgentSettingsPresentation.profileCreationNote(agyHarness).contains("its own sign-in"))
         #expect(AgentSettingsPresentation.purgeNote(signedIn).contains("Google account is kept"))
         #expect(AgentSettingsPresentation.profileRowSubtitle(signedIn) == "Separate sessions, this Mac’s Google account")
 
@@ -538,9 +547,29 @@ struct AgentSettingsPresentationTests {
 
         let claude = agent(authState: .missing)
         #expect(AgentSettingsPresentation.sharedSignInNote(claude) == nil)
-        #expect(AgentSettingsPresentation.profileCreationNote(claude).contains("its own sign-in"))
+        #expect(AgentSettingsPresentation.profileCreationNote(harness(of: claude)).contains("its own sign-in"))
+        #expect(AgentSettingsPresentation.profileCreationNote(nil).contains("its own sign-in"))
         #expect(AgentSettingsPresentation.profileRowSubtitle(claude) == "Separate sign-in and sessions")
         #expect(AgentSettingsPresentation(agent: claude).accountFootnote?.contains("replace") == false)
+    }
+
+    /// Core lists harnesses in registration order; lists show them by name.
+    @Test("agent lists sort by name, not core's order")
+    func agentListsSortByName() {
+        let base = harness(of: agent())
+        func named(_ id: String, _ name: String) -> AgentHarnessSummary {
+            AgentHarnessSummary(
+                harnessID: id, displayName: name, vendorName: base.vendorName,
+                accountLabel: base.accountLabel, accountKind: base.accountKind,
+                signInScope: base.signInScope, runtime: base.runtime
+            )
+        }
+        let coreOrder = [
+            named("claude", "Claude Code"), named("codex", "Codex"), named("opencode", "OpenCode"),
+            named("omp", "Oh-My-Pi"), named("agy", "Antigravity"),
+        ]
+        #expect(AgentSettingsPresentation.displayOrder(coreOrder).map(\.displayName)
+            == ["Antigravity", "Claude Code", "Codex", "Oh-My-Pi", "OpenCode"])
     }
 
     /// A multi-provider agent can always take another provider, so its

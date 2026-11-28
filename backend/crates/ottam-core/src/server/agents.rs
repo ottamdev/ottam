@@ -10,7 +10,8 @@ use crate::core_error::CoreError;
 
 use super::chat::ChatService;
 use ottam_protocol::{
-    AgentAdapterInstallState, AgentSignInEventParams, AgentSummary, AgentUpdateStatus,
+    AgentAdapterInstallState, AgentAdapterPackage, AgentRuntimeStatus, AgentSignInEventParams,
+    AgentUpdateStatus,
     ConversationCancelRunResult, ConversationDeleteResult, ConversationID, ConversationRunID,
     ConversationRunInputID, ConversationSetModeParams, ConversationSetModeResult,
     ConversationStartRunParams, ConversationStartRunResult, ConversationSteerRunParams,
@@ -234,11 +235,12 @@ impl AgentRuntimeBridge {
     pub(super) fn annotate_upgrades(
         &self,
         definition: &AgentDefinition,
-        summary: &mut AgentSummary,
+        package: Option<&mut AgentAdapterPackage>,
+        runtime: &mut AgentRuntimeStatus,
         runtime_update: Option<&AgentUpdateStatus>,
     ) {
         self.services
-            .annotate_upgrades(definition, summary, runtime_update);
+            .annotate_upgrades(definition, package, runtime, runtime_update);
     }
 
     pub(super) fn managed_runtime_update(&self) -> Option<AgentUpdateStatus> {

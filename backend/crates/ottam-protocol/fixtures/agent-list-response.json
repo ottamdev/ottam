@@ -1,6 +1,54 @@
 {
   "id": 41,
   "result": {
+    "harnesses": [
+      {
+        "harnessID": "codex",
+        "displayName": "Codex",
+        "vendorName": "OpenAI",
+        "vendorHome": "~/.codex",
+        "brand": "openai",
+        "accountLabel": "ChatGPT account",
+        "accountKind": "subscription",
+        "signInScope": "home",
+        "runtime": {
+          "availability": "ready",
+          "source": "system",
+          "nodeVersion": "v22.12.0",
+          "npxVersion": "10.9.0"
+        },
+        "adapterPackage": {
+          "name": "@agentclientprotocol/codex-acp",
+          "version": "1.1.9",
+          "source": "npm",
+          "installState": "installed",
+          "installedVersion": "1.1.8",
+          "update": {
+            "version": "1.1.9",
+            "state": "updating"
+          }
+        }
+      },
+      {
+        "harnessID": "agy",
+        "displayName": "Antigravity",
+        "vendorName": "Google",
+        "vendorHome": "~/.gemini",
+        "brand": "google",
+        "accountLabel": "Google account",
+        "accountKind": "subscription",
+        "signInScope": "mac",
+        "runtime": {
+          "availability": "ready"
+        },
+        "adapterPackage": {
+          "name": "agy",
+          "version": "1.0.0",
+          "source": "binary",
+          "installState": "notInstalled"
+        }
+      }
+    ],
     "agents": [
       {
         "canSetLayout": true,

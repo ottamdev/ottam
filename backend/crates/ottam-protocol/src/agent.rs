@@ -480,9 +480,36 @@ pub struct AgentListParams {
     pub refresh_runtime: Option<bool>,
 }
 
+/// An agent Ottam supports, whether or not any instance of it exists: what a
+/// client needs to offer it before the user has set one up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentHarnessSummary {
+    #[serde(rename = "harnessID")]
+    pub harness_id: String,
+    pub display_name: String,
+    pub vendor_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_home: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+    pub account_label: String,
+    pub account_kind: AgentAccountKind,
+    #[serde(default)]
+    pub sign_in_scope: AgentSignInScope,
+    pub runtime: AgentRuntimeStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_package: Option<AgentAdapterPackage>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentListResult {
+    /// Every supported harness in registration order, instance or not.
+    /// Absent from a server predating the catalog.
+    #[serde(default)]
+    pub harnesses: Vec<AgentHarnessSummary>,
+    /// One row per instance.
     pub agents: Vec<AgentSummary>,
 }
 
