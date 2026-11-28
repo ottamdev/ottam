@@ -18,6 +18,8 @@ final class ChatPayloadDetailStore {
     private(set) var image: NSImage?
     private(set) var loading = false
     private(set) var failure: String?
+    /// False when the failure is final, such as output the agent never sent.
+    private(set) var canRetry = true
     private(set) var unsaved = false
     private(set) var nextOffset: UInt64?
     private(set) var startOffset: UInt64 = 0
@@ -352,10 +354,14 @@ final class ChatPayloadDetailStore {
                     bytes = Data(page.text.utf8); next = page.nextOffset; unsaved = false; length = activity.bodyByteCount
                 } else {
                     guard let payload, let id = payload.payloadID, let payloadReader else {
-                        self?.failed("This detail was not captured.", epoch: epoch); return
+                        // `notCaptured` means the agent sent no output, so
+                        // reading again cannot find any.
+                        let sent = payload?.reason != "notCaptured"
+                        self?.failed(sent ? "This detail was not captured." : "No output was supplied.", epoch: epoch, retryable: sent); return
                     }
                     guard !payload.parts.isEmpty else {
-                        self?.failed(payload.availability == "pending" ? "Waiting for output…" : "No output was supplied.", epoch: epoch); return
+                        let pending = payload.availability == "pending"
+                        self?.failed(pending ? "Waiting for output…" : "No output was supplied.", epoch: epoch, retryable: pending); return
                     }
                     if payload.parts[safe: part]?.format == "unavailable" {
                         self?.failed(Self.reason(payload.reason), epoch: epoch); return
@@ -403,9 +409,9 @@ final class ChatPayloadDetailStore {
         }
     }
 
-    private func failed(_ message: String, epoch: UUID) {
+    private func failed(_ message: String, epoch: UUID, retryable: Bool = true) {
         guard self.epoch == epoch else { return }
-        loading = false; failure = message; onChange()
+        loading = false; failure = message; canRetry = retryable; onChange()
     }
 
     static func reason(_ reason: String?) -> String {

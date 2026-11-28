@@ -118,7 +118,7 @@ private struct ChatPayloadSectionView: View {
                 if let failure = store.failure {
                     HStack {
                         Text(failure).foregroundStyle(.secondary)
-                        Button("Retry") { store.retry() }
+                        if store.canRetry { Button("Retry") { store.retry() } }
                     }
                     .padding(.horizontal, 12)
                 }

@@ -1621,6 +1621,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn transcript_long_tool_title_is_cut_without_reporting_capture_loss() {
+        let (_home, chat, conversation, run) = fixture().await;
+        let command = format!("git add {}", "a.rs ".repeat(1200));
+        chat.record_transcript_update(&conversation, &run, AgentUpdate::ToolCall {
+            payload: json!({"toolCallId":"long","title":command,"kind":"execute","rawInput":{"command":command}}),
+        })
+        .await
+        .unwrap();
+        let snapshot = page(&chat, &conversation).await;
+        let tool = snapshot.items[0].tool.as_ref().unwrap();
+        assert_eq!(tool.title.as_deref().map(str::len), Some(4096));
+        assert!(snapshot
+            .capture
+            .iter()
+            .all(|capture| capture.state.as_deref() != Some("partial") && capture.gaps.is_empty()));
+    }
+
+    #[tokio::test]
     async fn transcript_retention_overflow_is_explicit_and_starts_a_new_segment() {
         let (_home, chat, conversation, run) = fixture().await;
         chat.transcript_coordinator.manual_checkpoints();
