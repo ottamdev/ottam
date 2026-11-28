@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const METHOD_ENGINE_LIST: &str = "engine.list";
 pub const METHOD_ENGINE_CHANGED: &str = "engine.changed";
+pub const METHOD_ENGINE_PREPARE: &str = "engine.prepare";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -178,6 +179,22 @@ pub struct EngineListParams {
 pub struct EngineListResult {
     pub engines: Vec<EngineSummary>,
 }
+
+/// The client is about to send to this engine: the composer's engine, picked
+/// or defaulted. Core fills a missing or stale catalog for it in the
+/// background, so models and image support are known before the first
+/// message. Answers at once; the result lands as `engine.changed`. Engines no
+/// client prepares are never probed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnginePrepareParams {
+    #[serde(rename = "engineID")]
+    pub engine_id: EngineID,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EnginePrepareResult {}
 
 /// One engine's cached facts changed behind the client's back — a background
 /// model-catalog probe landing, a live adapter advertising a model list the

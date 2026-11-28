@@ -941,7 +941,8 @@ impl ModelCatalogService {
     }
 
     /// Refresh one used instance when stale, respecting backoff and the test
-    /// gate. Explicit Recheck and install verification use `probe_now`, or
+    /// gate. Runs for a sign-in and for `engine.prepare` (the composer's
+    /// engine). Explicit Recheck and install verification use `probe_now`, or
     /// [`Self::reprobe_in_background`].
     pub fn spawn_probe(self: &Arc<Self>, registry: &Arc<AgentRegistry>, selected: &AgentId) {
         if background_probes_off() {
@@ -964,6 +965,13 @@ impl ModelCatalogService {
             if !self.needs_probe(&agent_id, adapter_version.as_deref())
                 || self.recently_attempted(&agent_id)
             {
+                continue;
+            }
+            // A CLI home's last probe is still waiting out its sign-in
+            // refresh lock, and the probe would refuse to start. Skip without
+            // stamping the attempt, so the next use retries rather than
+            // waiting out a backoff for a failure that never ran.
+            if registry.probe_teardown_pending(&agent_id) {
                 continue;
             }
             let Ok((sender, _waiter)) = self.begin_probe(&agent_id) else {
@@ -2643,6 +2651,7 @@ mod tests {
             fail_start: bool,
             hold_start: Option<CancellationToken>,
             auth_state: Option<HarnessAuthState>,
+            prompt_image: bool,
             fail_delete: bool,
             sessions_created: Arc<AtomicUsize>,
             shutdowns: Arc<AtomicUsize>,
@@ -2658,6 +2667,7 @@ mod tests {
                     fail_start: false,
                     hold_start: None,
                     auth_state: None,
+                    prompt_image: false,
                     fail_delete: false,
                     sessions_created: Arc::new(AtomicUsize::new(0)),
                     shutdowns: Arc::new(AtomicUsize::new(0)),
@@ -2690,6 +2700,7 @@ mod tests {
                 // the same session/new that advertises the models.
                 status.session_selects = Some(AgentSessionSelects::default());
                 status.capabilities.agent_advertises = fake_advertised();
+                status.capabilities.prompt_image = self.prompt_image;
                 let (status_tx, _) = watch::channel(status);
                 let updates_tx = HarnessUpdateSender::default();
                 Arc::new(FakeProbeAdapter {
@@ -2994,6 +3005,145 @@ mod tests {
             assert_eq!(factory.created.load(Ordering::SeqCst), 2);
         }
 
+        async fn wait_for_prompt_image(catalog: &ModelCatalogService, id: &AgentId) {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !catalog.prompt_image_for(id) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the prepared engine's probe records image support");
+        }
+
+        fn load_profiles(registry: &AgentRegistry, count: usize) -> Vec<AgentId> {
+            let ids: Vec<_> = (0..count)
+                .map(|n| AgentId::new(format!("claude.profile{n}")))
+                .collect();
+            registry.load_instances(
+                ids.iter()
+                    .map(|id| crate::agent::AgentInstance {
+                        id: id.clone(),
+                        harness_id: crate::agent::HarnessId("claude".into()),
+                        label: id.0.clone(),
+                        home: crate::agent::HomeLayout::Managed,
+                        claimed: false,
+                    })
+                    .collect(),
+            );
+            ids
+        }
+
+        /// A CLI setup adopted without a sign-in in Ottam: preparing it is
+        /// what tells the composer it takes images before the first message.
+        #[tokio::test]
+        async fn preparing_an_adopted_cli_setup_learns_image_support() {
+            let home = tempfile::tempdir().unwrap();
+            let mut factory = FakeProbeFactory::with_models(vec![option("sonnet")]);
+            factory.prompt_image = true;
+            let factory = Arc::new(factory);
+            let registry = registry(factory.clone());
+            let id = publish_existing(&registry, home.path());
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            assert!(!catalog.prompt_image_for(&id));
+
+            catalog.spawn_probe(&registry, &id);
+
+            wait_for_prompt_image(&catalog, &id).await;
+            assert_eq!(catalog.models_for(&id), vec![option("sonnet")]);
+            assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+        }
+
+        /// Only the prepared engine launches: its siblings stay unprobed.
+        #[tokio::test]
+        async fn preparing_one_engine_never_probes_another() {
+            let mut factory = FakeProbeFactory::with_models(vec![option("sonnet")]);
+            factory.prompt_image = true;
+            let factory = Arc::new(factory);
+            let registry = registry(factory.clone());
+            let ids = load_profiles(&registry, 2);
+            let catalog = Arc::new(ModelCatalogService::load(None));
+
+            catalog.spawn_probe(&registry, &ids[0]);
+
+            wait_for_prompt_image(&catalog, &ids[0]).await;
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+            assert!(catalog.models_for(&ids[1]).is_empty());
+            assert!(!catalog.prompt_image_for(&ids[1]));
+        }
+
+        /// A fresh catalog is not re-probed, even once the backoff is gone:
+        /// each `engine.list` refresh re-prepares, so this must be cheap.
+        #[tokio::test]
+        async fn preparing_a_fresh_engine_again_launches_nothing() {
+            let mut factory = FakeProbeFactory::with_models(vec![option("sonnet")]);
+            factory.prompt_image = true;
+            factory.auth_state = Some(HarnessAuthState::Ready);
+            let factory = Arc::new(factory);
+            let registry = registry(factory.clone());
+            let id = AgentId::new("claude");
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            catalog.spawn_probe(&registry, &id);
+            wait_for_prompt_image(&catalog, &id).await;
+            catalog.settle_in_flight(&id).await;
+            assert!(!catalog.needs_probe(&id, pinned_adapter_package(&definition()).as_deref()));
+
+            catalog.forget_attempt(&id);
+            catalog.spawn_probe(&registry, &id);
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+
+            assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+        }
+
+        /// A CLI home whose last probe still waits on its refresh lock would
+        /// refuse a new one; preparing skips it without a backoff stamp, so
+        /// the next prepare after the teardown probes at once.
+        #[tokio::test]
+        async fn preparing_during_a_pending_teardown_retries_without_backoff() {
+            let home = tempfile::tempdir().unwrap();
+            let lock = home
+                .path()
+                .join(crate::agent::refresh_lock::CLAUDE_REFRESH_LOCK);
+            std::fs::create_dir(&lock).unwrap();
+            let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
+            let registry = registry(factory.clone());
+            let id = publish_existing(&registry, home.path());
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            catalog.probe_now(&registry, &id).await.unwrap();
+            assert!(registry.probe_teardown_pending(&id));
+            // Lose the catalog so the engine needs a probe again.
+            catalog.forget_agent(&id);
+
+            catalog.spawn_probe(&registry, &id);
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+            assert!(!catalog.recently_attempted(&id));
+
+            std::fs::remove_dir(&lock).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while registry.probe_teardown_pending(&id) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the teardown settles once the refresh lets go");
+            catalog.spawn_probe(&registry, &id);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while catalog.models_for(&id).is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the next prepare probes");
+            assert_eq!(factory.created.load(Ordering::SeqCst), 2);
+        }
+
         #[tokio::test]
         async fn delete_session_cleanup_deletes_the_probe_session() {
             let factory = Arc::new(FakeProbeFactory::with_models(vec![option("big")]));
@@ -3152,17 +3302,17 @@ mod tests {
             assert_eq!(factory.created.load(Ordering::SeqCst), 0);
         }
 
-        /// The background sweep skips it too, and without stamping an attempt —
-        /// so the probe runs promptly once the install lands rather than
+        /// Preparing it skips it too, and without stamping an attempt — so
+        /// the probe runs promptly once the install lands rather than
         /// waiting out the retry backoff.
         #[tokio::test]
-        async fn the_background_sweep_skips_an_uninstalled_adapter() {
+        async fn preparing_an_uninstalled_adapter_skips_it() {
             let store = tempfile::tempdir().expect("tempdir");
             let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
             let registry = registry_with_store(Arc::clone(&factory), store.path());
             let catalog = Arc::new(ModelCatalogService::load(None));
 
-            catalog.spawn_probes(&registry);
+            catalog.spawn_probe(&registry, &AgentId::new("claude"));
             for _ in 0..16 {
                 tokio::task::yield_now().await;
             }

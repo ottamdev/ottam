@@ -2230,6 +2230,17 @@ final class ChatWorkspaceModel {
             signIn.forgetSuccess(AgentID(engine.engineID.rawValue))
         }
         restoreDraftSelections()
+        prepareSubmittingEngine(backend: backend)
+    }
+
+    /// Has core fill the catalog of the engine the next message goes to, so
+    /// its models and image support are known before that message, also for
+    /// a default nobody picked. Core skips an engine that is fresh, backing
+    /// off, or not installed, so every list may ask; the probe's answer
+    /// arrives as `engine.changed`, whose re-list then asks for nothing.
+    private func prepareSubmittingEngine(backend: DiffReviewModel) {
+        guard let engineID = submittingEngine?.engineID else { return }
+        Task { await backend.prepareEngine(engineID: engineID) }
     }
 
     /// Setup may make a different agent ready than the unavailable saved choice.
@@ -4249,6 +4260,7 @@ final class ChatWorkspaceModel {
             }
             selectReadyLandingEngineIfNeeded()
             restoreDraftSelections()
+            prepareSubmittingEngine(backend: backend)
 
             let conversations = try await backend.listConversations(workspaceID: workspaceID).conversations
             guard self.workspaceID == workspaceID, !Task.isCancelled else { return }

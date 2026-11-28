@@ -117,6 +117,10 @@ final class DiffReviewModel {
         )
     }
 
+    func prepareEngine(engineID: EngineID) async {
+        _ = try? await client.prepareEngine(engineID: engineID)
+    }
+
     /// Adapter installation is separate from engine readiness (which also includes Node).
     func uninstalledEngineIDs() async throws -> Set<EngineID> {
         let agents = try await client.listAgents().agents

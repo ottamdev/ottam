@@ -463,6 +463,20 @@ pub fn engine_changed_notification_fixture() -> EngineChangedNotification {
     )
 }
 
+pub fn engine_prepare_request_fixture() -> EnginePrepareRequest {
+    ProtocolRequest::new(
+        RequestID::Number(41),
+        METHOD_ENGINE_PREPARE,
+        EnginePrepareParams {
+            engine_id: engine_summary_fixture().engine_id,
+        },
+    )
+}
+
+pub fn engine_prepare_response_fixture() -> EnginePrepareResponse {
+    ProtocolResponse::success(RequestID::Number(41), EnginePrepareResult {})
+}
+
 pub fn agent_summary_fixture() -> AgentSummary {
     AgentSummary {
         can_set_layout: Some(true),

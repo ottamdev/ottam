@@ -390,6 +390,12 @@ public final class OttamCoreProcessClient: @unchecked Sendable {
         )
     }
 
+    /// The composer is about to use `engineID`. Core fills its catalog in the
+    /// background if missing or stale; the result lands as `engine.changed`.
+    public func prepareEngine(engineID: EngineID) async throws {
+        try await connection.prepareEngine(engineID: engineID)
+    }
+
     public func createConversation(
         workspaceID: WorkspaceID,
         workingRoot: WorkingRootSelection,
@@ -951,6 +957,13 @@ public extension AgentConnection {
                 workspaceID: workspaceID,
                 refreshRuntime: refreshRuntime ? true : nil
             )
+        )
+    }
+
+    func prepareEngine(engineID: EngineID) async throws {
+        let _: EnginePrepareResult = try await request(
+            method: "engine.prepare",
+            params: EnginePrepareParams(engineID: engineID)
         )
     }
 

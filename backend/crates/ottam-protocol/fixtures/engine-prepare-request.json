@@ -1,0 +1,7 @@
+{
+  "id": 41,
+  "method": "engine.prepare",
+  "params": {
+    "engineID": "codex"
+  }
+}
