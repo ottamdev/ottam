@@ -63,8 +63,10 @@ fn bound_metadata(update: &mut AgentUpdate) -> bool {
                 "startedAt",
                 "completedAt",
             ] {
+                // Labels, not content: a cut title loses nothing the call's
+                // input and output keep, so it is not a capture loss.
                 if let Some(value) = payload.get_mut(key) {
-                    truncated |= cap(value, 4096);
+                    cap(value, 4096);
                 }
             }
             if let Some(locations) = payload

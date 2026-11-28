@@ -35,6 +35,21 @@ struct ChatPayloadDetailStoreTests {
         #expect(store.data.isEmpty)
     }
 
+    @Test("Output the agent never sent reads as absent, without a retry")
+    func outputNeverSent() async {
+        let store = ChatPayloadDetailStore()
+        var requests = 0
+        let activity = ChatLiveActivity(id: "tool", label: "Run update_steps", kind: "other", payloads: [
+            .init(role: "output", availability: "unavailable", reason: "notCaptured", payloadID: nil, locallyTruncated: false, revision: 0, parts: [])
+        ], revision: 1)
+        store.configure([activity], readPayload: { _, _, _, _ in requests += 1; return response() }, readBody: nil)
+        store.toggle(activity)
+        await settle { !store.loading && store.failure != nil }
+        #expect(requests == 0)
+        #expect(store.failure == "No output was supplied.")
+        #expect(!store.canRetry)
+    }
+
     @Test("Pending output refreshes on the slow clock and collapse stops it")
     func slowRefresh() async {
         let store = ChatPayloadDetailStore()
