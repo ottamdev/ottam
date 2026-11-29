@@ -34,7 +34,11 @@ whole turn. `cost` is not surfaced. Plan usage is account-wide
 else a probe of the bundled CLI (Claude `get_usage`, Codex
 `account/rateLimits/read`) that makes no transcript, rollout or model call.
 Per-model weekly caps come only from the probe; windows key by kind and model,
-not label. Live Claude values are 0–1, the probe's 0–100.
+not label. Live Claude values are 0–1, the probe's 0–100. Antigravity has no
+plan usage: core runs agy only as `agy acp`, whose answers carry the plan tier
+and context window but no quota. Its print-mode `/usage` is not a probe, since
+Google's FAQ calls wrapping `agy -p` in a third-party app unsupported on
+consumer plans, and it ignores `--gemini-dir`.
 
 ### Unhandled Agent Traffic
 
