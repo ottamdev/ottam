@@ -72,6 +72,35 @@ fn engine_list_without_workspace_lists_the_same_engines() {
     core.shutdown();
 }
 
+/// The composer prepares its engine; the probe runs in the background, so
+/// the answer is immediate. An engine core doesn't know is refused.
+#[test]
+fn engine_prepare_answers_at_once_and_refuses_an_unknown_engine() {
+    let mut core = CoreProcess::new();
+    core.initialize();
+    let listed = core.send(json!({"id": 48, "method": "engine.list", "params": {}}));
+    let engine_id = listed["result"]["engines"][0]["engineID"]
+        .as_str()
+        .expect("an engine")
+        .to_string();
+
+    let prepared = core.send(json!({
+        "id": 49,
+        "method": "engine.prepare",
+        "params": {"engineID": engine_id},
+    }));
+    assert_eq!(prepared["result"], json!({}), "{prepared}");
+
+    let unknown = core.send(json!({
+        "id": 50,
+        "method": "engine.prepare",
+        "params": {"engineID": "no-such-engine"},
+    }));
+    assert!(unknown["error"].is_object(), "{unknown}");
+
+    core.shutdown();
+}
+
 /// The launchd-PATH case: the app is started by Launch Services, so it never
 /// sees the PATH a terminal has. `OTTAM_NODE` has to be enough on its own,
 /// because for most users nothing else on the impoverished PATH is.

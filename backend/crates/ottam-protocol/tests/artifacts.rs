@@ -184,6 +184,22 @@ fn generated_engine_list_fixtures_match_types() {
 }
 
 #[test]
+fn generated_engine_prepare_fixtures_match_types() {
+    assert_fixture_matches(
+        "fixtures/engine-prepare-request.json",
+        &engine_prepare_request_fixture(),
+    );
+    assert_fixture_matches(
+        "fixtures/engine-prepare-response.json",
+        &engine_prepare_response_fixture(),
+    );
+    let request: EnginePrepareRequest = read_fixture("fixtures/engine-prepare-request.json");
+    let response: EnginePrepareResponse = read_fixture("fixtures/engine-prepare-response.json");
+    assert_eq!(request.method, "engine.prepare");
+    assert!(response.result.is_some());
+}
+
+#[test]
 fn generated_attention_fixtures_match_types() {
     assert_fixture_matches(
         "fixtures/attention-list-request.json",

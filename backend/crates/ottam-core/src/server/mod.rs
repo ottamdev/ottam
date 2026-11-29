@@ -375,9 +375,9 @@ impl AgentServer {
                 None
             }
         };
-        // Model-catalog discovery is driven lazily by `engine.list` (the Chat
-        // surface), not at boot: a core started for an unrelated operation should
-        // never spawn agent/npx probe subprocesses.
+        // Model-catalog discovery is driven lazily by `engine.prepare` (the
+        // composer's engine), not at boot: a core started for an unrelated
+        // operation should never spawn agent/npx probe subprocesses.
 
         let terminal_manager = TerminalManager::new(
             TerminalEventSender::new(outbound.clone(), terminal_output.clone()),
@@ -720,6 +720,9 @@ impl AgentServer {
         }
         if request.method == METHOD_ENGINE_LIST {
             return self.handle_engine_list(origin, request).await;
+        }
+        if request.method == ottam_protocol::METHOD_ENGINE_PREPARE {
+            return Some(self.handle_engine_prepare(request));
         }
         if request.method == METHOD_RUNTIME_INSTALL {
             return Some(self.handle_runtime_install(request));

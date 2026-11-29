@@ -332,6 +332,26 @@ impl AgentServer {
         success_response(request_id, RuntimeEmptyResult {})
     }
 
+    /// The composer is about to use this engine: fill its catalog in the
+    /// background if it is missing or stale. Answers before the probe runs;
+    /// what it finds arrives as `engine.changed`.
+    pub(super) fn handle_engine_prepare(&self, request: ProtocolRequest<Value>) -> Value {
+        let params = match decode_params::<EnginePrepareParams>(&request, InvalidParamsLog::Warn) {
+            Ok(params) => params,
+            Err(response) => return response,
+        };
+        let Some(bridge) = self.agent_bridge.as_ref() else {
+            return error_response(request.id, -32000, "agent runtime is unavailable");
+        };
+        let registry = bridge.registry();
+        let agent_id = crate::agent::AgentId::new(&params.engine_id.0);
+        if let Err(error) = registry.definition(&agent_id) {
+            return super::agents::harness_error_response(request.id, error);
+        }
+        bridge.model_catalog().spawn_probe(&registry, &agent_id);
+        success_response(request.id, EnginePrepareResult {})
+    }
+
     pub(super) async fn handle_engine_list(
         &mut self,
         origin: super::ConnectionId,
@@ -365,8 +385,9 @@ impl AgentServer {
             if params.refresh_runtime.unwrap_or(false) {
                 registry.invalidate_runtime_cache();
             }
-            // Fill in any missing or stale catalogs in the background; the
-            // response below serves whatever the cache already has.
+            // Listing launches no adapters; the response serves whatever
+            // the cache has, and `engine.prepare` fills it for the engine
+            // the composer uses.
             task_bridge.spawn_model_catalog_probes();
             let probed = match task_bridge.runtime_probes().probe_all().await {
                 Ok(probed) => probed,
