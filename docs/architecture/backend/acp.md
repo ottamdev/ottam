@@ -36,9 +36,10 @@ else a probe of the bundled CLI (Claude `get_usage`, Codex
 Per-model weekly caps come only from the probe; windows key by kind and model,
 not label. Live Claude values are 0–1, the probe's 0–100. Antigravity has no
 plan usage: core runs agy only as `agy acp`, whose answers carry the plan tier
-and context window but no quota. Its print-mode `/usage` is not a probe, since
-Google's FAQ calls wrapping `agy -p` in a third-party app unsupported on
-consumer plans, and it ignores `--gemini-dir`.
+and context window but no quota. Its print-mode `/usage` is not a probe
+(decided 2026-11-27, because Google's FAQ calls wrapping `agy -p` in a
+third-party app unsupported on consumer plans). Print mode also rejects
+`--gemini-dir`, which only `agy acp` defines, so it can only use `~/.gemini`.
 
 ### Unhandled Agent Traffic
 
