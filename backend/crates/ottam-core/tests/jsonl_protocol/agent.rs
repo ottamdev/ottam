@@ -110,6 +110,29 @@ fn managed_profiles_create_rename_delete_and_restart_preserve_siblings() {
     restarted.initialize();
     let agents = restarted.send(json!({"id":906,"method":"agent.list","params":{}}));
     assert_eq!(agents["result"]["agents"], json!([]));
+    // With no instance at all, every harness is still listed with its tile.
+    let harnesses: Vec<_> = agents["result"]["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|harness| {
+            (
+                harness["harnessID"].as_str().unwrap().to_owned(),
+                harness["vendorName"].as_str().unwrap().to_owned(),
+                harness["brand"].as_str().map(str::to_owned),
+            )
+        })
+        .filter(|(id, _, _)| !id.starts_with("test."))
+        .collect();
+    let expected = [
+        ("claude", "Anthropic", "anthropic"),
+        ("codex", "OpenAI", "openai"),
+        ("opencode", "Anomaly", "anomaly"),
+        ("omp", "omp.sh", "omp"),
+        ("agy", "Google", "google"),
+    ]
+    .map(|(id, vendor, brand)| (id.to_owned(), vendor.to_owned(), Some(brand.to_owned())));
+    assert_eq!(harnesses, expected);
     let recreated = restarted.send(json!({"id":907,"method":"agent.create","params":{"harnessID":"codex","layout":"managed","label":"Office"}}));
     assert_success_response(&recreated, &json!(907));
     assert_ne!(recreated["result"]["agentID"], "codex");

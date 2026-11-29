@@ -131,13 +131,12 @@ struct AgentsSettingsSection: View {
                     }
                 } else {
                     ForEach(harnessIDs, id: \.self) { harnessID in
-                        let provider = instances(harnessID).first
                         NavigationLink(value: harnessID) {
                             HStack(spacing: 12) {
-                                AgentIconView(brand: provider?.brand, name: providerName(harnessID), size: 36)
+                                AgentIconView(brand: model.harness(harnessID)?.brand, name: providerName(harnessID), size: 36)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(providerName(harnessID))
-                                    Text(provider?.vendorName ?? "")
+                                    Text(model.harness(harnessID)?.vendorName ?? "")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -172,11 +171,11 @@ struct AgentsSettingsSection: View {
     }
 
     private var harnessIDs: [String] {
-        Array(Set(CLIProvider.allCases.map(\.rawValue) + model.agents.map { $0.harnessID ?? $0.agentID.rawValue })).sorted()
+        model.harnesses.map(\.harnessID)
     }
 
     private func providerName(_ harnessID: String) -> String {
-        instances(harnessID).first?.displayName ?? CLIProvider(harnessID: harnessID)?.displayName ?? harnessID
+        model.harness(harnessID)?.displayName ?? harnessID
     }
 
     private func instances(_ harnessID: String) -> [AgentSummary] {
@@ -220,7 +219,7 @@ struct AgentsSettingsSection: View {
             }
         }
         .sheet(isPresented: Binding(get: { creatingHarness != nil }, set: { if !$0 { creatingHarness = nil } })) {
-            AgentProfileLabelSheet(title: "Create \(providerName(harnessID)) Profile", actionTitle: "Create", initialLabel: "", existingLabels: instances(harnessID).compactMap(\.label), note: AgentSettingsPresentation.profileCreationNote(instances(harnessID).first)) { label in
+            AgentProfileLabelSheet(title: "Create \(providerName(harnessID)) Profile", actionTitle: "Create", initialLabel: "", existingLabels: instances(harnessID).compactMap(\.label), note: AgentSettingsPresentation.profileCreationNote(model.harness(harnessID))) { label in
                 let id = try await model.createProfile(harnessID: harnessID, label: label)
                 navigationPath.append(id)
             }

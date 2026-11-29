@@ -1,5 +1,7 @@
 use super::services::directory_size;
-use super::wire::{adapter_slug, harness_error_response, map_adapter_status, map_definition};
+use super::wire::{
+    adapter_slug, harness_error_response, map_adapter_status, map_definition, map_harness,
+};
 use crate::agent::{pinned_adapter_package, AgentId};
 use crate::server::outbound::ConnectionId;
 use crate::server::request_params::{decode_params, InvalidParamsLog};
@@ -59,12 +61,27 @@ impl AgentServer {
                         registry.invalidate_runtime_cache();
                     }
                     let model_catalog = task_bridge.model_catalog();
-                    let probed = match task_bridge.runtime_probes().probe_all().await {
-                        Ok(probed) => probed,
-                        Err(error) => return core_error_response(request_id, -32000, error),
-                    };
-                    let mut agents = Vec::with_capacity(probed.len());
+                    let (harnesses, probed) =
+                        match task_bridge.runtime_probes().probe_catalog().await {
+                            Ok(probed) => probed,
+                            Err(error) => return core_error_response(request_id, -32000, error),
+                        };
                     let runtime_update = task_bridge.managed_runtime_update();
+                    let harnesses = harnesses
+                        .into_iter()
+                        .map(|(template, runtime)| {
+                            let install_state = task_bridge.adapter_install_state(&template);
+                            let mut row = map_harness(&template, runtime, install_state);
+                            task_bridge.annotate_upgrades(
+                                &template,
+                                row.adapter_package.as_mut(),
+                                &mut row.runtime,
+                                runtime_update.as_ref(),
+                            );
+                            row
+                        })
+                        .collect();
+                    let mut agents = Vec::with_capacity(probed.len());
                     for (definition, agent_id, runtime, adapter) in probed {
                         let cached_auth_methods = model_catalog.auth_methods_for(&agent_id);
                         let cached_advertised = model_catalog.advertised_features_for(
@@ -84,7 +101,8 @@ impl AgentServer {
                         );
                         task_bridge.annotate_upgrades(
                             &definition,
-                            &mut summary,
+                            summary.adapter_package.as_mut(),
+                            &mut summary.runtime,
                             runtime_update.as_ref(),
                         );
                         agents.push(summary);
@@ -105,7 +123,7 @@ impl AgentServer {
                             .find(|instance| instance.id.0 == agent.agent_id.0)
                             .map(|instance| !instance.claimed);
                     }
-                    success_response(request_id, AgentListResult { agents })
+                    success_response(request_id, AgentListResult { harnesses, agents })
                 });
                 None
             }

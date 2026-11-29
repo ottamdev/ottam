@@ -619,10 +619,58 @@ pub fn storage_status_response_fixture() -> ProtocolResponse<StorageStatusResult
     )
 }
 
+/// The catalog row matching [`agent_summary_fixture`]'s harness.
+pub fn agent_harness_summary_fixture() -> AgentHarnessSummary {
+    let agent = agent_summary_fixture();
+    AgentHarnessSummary {
+        harness_id: "codex".into(),
+        display_name: agent.display_name,
+        vendor_name: agent.vendor_name,
+        vendor_home: agent.vendor_home,
+        brand: agent.brand,
+        account_label: agent.account_label,
+        account_kind: agent.account_kind,
+        sign_in_scope: agent.sign_in_scope,
+        runtime: agent.runtime,
+        adapter_package: agent.adapter_package,
+    }
+}
+
 pub fn agent_list_response_fixture() -> AgentListResponse {
     ProtocolResponse::success(
         RequestID::Number(41),
         AgentListResult {
+            harnesses: vec![
+                agent_harness_summary_fixture(),
+                AgentHarnessSummary {
+                    harness_id: "agy".into(),
+                    display_name: "Antigravity".into(),
+                    vendor_name: "Google".into(),
+                    vendor_home: Some("~/.gemini".into()),
+                    brand: Some("google".into()),
+                    account_label: "Google account".into(),
+                    account_kind: AgentAccountKind::Subscription,
+                    sign_in_scope: AgentSignInScope::Mac,
+                    runtime: AgentRuntimeStatus {
+                        availability: AgentRuntimeAvailability::Ready,
+                        source: None,
+                        component: None,
+                        found_major: None,
+                        minimum_major: None,
+                        node_version: None,
+                        npx_version: None,
+                        managed_update: None,
+                    },
+                    adapter_package: Some(AgentAdapterPackage {
+                        name: "agy".into(),
+                        version: "1.0.0".into(),
+                        source: AgentAdapterSource::Binary,
+                        install_state: AgentAdapterInstallState::NotInstalled,
+                        installed_version: None,
+                        update: None,
+                    }),
+                },
+            ],
             agents: vec![agent_summary_fixture()],
         },
     )

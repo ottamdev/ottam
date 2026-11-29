@@ -64,30 +64,6 @@ public enum AgentPackagePresentation: Equatable, Sendable {
     }
 }
 
-/// The providers Settings and onboarding offer before any instance exists,
-/// with a name for before `agent.list` loads. Whether one can use its CLI
-/// setup is core's `agent.detectSetups`, not this list.
-public enum CLIProvider: String, CaseIterable, Sendable {
-    case codex, claude, opencode, omp, agy
-
-    public init?(harnessID: String) { self.init(rawValue: harnessID) }
-
-    /// An agent or engine id's harness: a profile's id is `<harness>.<profile>`.
-    public init?(agentID: String) {
-        self.init(rawValue: String(agentID.prefix { $0 != "." }))
-    }
-
-    public var displayName: String {
-        switch self {
-        case .codex: "Codex"
-        case .claude: "Claude Code"
-        case .opencode: "OpenCode"
-        case .omp: "Oh-My-Pi"
-        case .agy: "Antigravity"
-        }
-    }
-}
-
 /// Everything here comes from the agent's `agent.list` entry; nothing keys on
 /// its id, so a new agent renders without an edit.
 public struct AgentSettingsPresentation: Equatable, Sendable {
@@ -203,15 +179,21 @@ public struct AgentSettingsPresentation: Equatable, Sendable {
         return "Separate sign-in and sessions"
     }
 
+    /// Agents as lists show them: by name, like Finder. Core's order is
+    /// registration and default-pick order, not a display order.
+    public static func displayOrder(_ harnesses: [AgentHarnessSummary]) -> [AgentHarnessSummary] {
+        harnesses.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
+
     /// What Create Profile tells the user the new profile will be.
-    public static func profileCreationNote(_ agent: AgentSummary?) -> String {
-        guard let agent, agent.signInScope == .mac else {
+    public static func profileCreationNote(_ harness: AgentHarnessSummary?) -> String {
+        guard let harness, harness.signInScope == .mac else {
             return "Creates an empty Ottam profile with its own sign-in. "
                 + "Configuration and credentials are not copied from another profile."
         }
-        return "Creates an empty Ottam profile that uses this Mac’s \(agent.accountLabel), shared "
-            + "with \(agent.displayName) in Terminal. A profile keeps its own settings and "
-            + "conversations, not its own account. If \(agent.displayName) in Terminal says "
+        return "Creates an empty Ottam profile that uses this Mac’s \(harness.accountLabel), shared "
+            + "with \(harness.displayName) in Terminal. A profile keeps its own settings and "
+            + "conversations, not its own account. If \(harness.displayName) in Terminal says "
             + "you’re signed out after signing in here, sign in there too."
     }
 

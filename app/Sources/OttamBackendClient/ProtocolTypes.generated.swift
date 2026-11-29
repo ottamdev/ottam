@@ -566,6 +566,19 @@ public enum AgentSignInScope: String, Codable, Equatable, Sendable {
     case mac
 }
 
+public enum AgentAdapterSource: String, Codable, Equatable, Sendable {
+    /// An npm package that runs under Node.
+    case npm
+    /// A vendor-built executable; needs no Node.
+    case binary
+}
+
+public enum AgentAdapterInstallState: String, Codable, Equatable, Sendable {
+    case notInstalled
+    case installing
+    case installed
+}
+
 public enum AgentLifecycleState: String, Codable, Equatable, Sendable {
     case stopped
     case starting
@@ -614,19 +627,6 @@ public enum AgentFeatureVerdict: String, Codable, Equatable, Sendable {
     case clientOnly
     case neither
     case unknown
-}
-
-public enum AgentAdapterSource: String, Codable, Equatable, Sendable {
-    /// An npm package that runs under Node.
-    case npm
-    /// A vendor-built executable; needs no Node.
-    case binary
-}
-
-public enum AgentAdapterInstallState: String, Codable, Equatable, Sendable {
-    case notInstalled
-    case installing
-    case installed
 }
 
 public enum AgentAuthDelivery: String, Codable, Equatable, Sendable {
@@ -2855,10 +2855,137 @@ public struct StorageStatusResult: Codable, Equatable, Sendable {
 }
 
 public struct AgentListResult: Codable, Equatable, Sendable {
+    /// Every supported harness in registration order, instance or not. Absent from a server predating the catalog.
+    public var harnesses: [AgentHarnessSummary]
+    /// One row per instance.
     public var agents: [AgentSummary]
 
-    public init(agents: [AgentSummary]) {
+    public init(harnesses: [AgentHarnessSummary], agents: [AgentSummary]) {
+        self.harnesses = harnesses
         self.agents = agents
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case harnesses
+        case agents
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        harnesses = try container.decodeIfPresent([AgentHarnessSummary].self, forKey: .harnesses) ?? []
+        agents = try container.decode([AgentSummary].self, forKey: .agents)
+    }
+}
+
+public struct AgentHarnessSummary: Codable, Equatable, Sendable {
+    public var harnessID: String
+    public var displayName: String
+    public var vendorName: String
+    public var vendorHome: String?
+    public var brand: String?
+    public var accountLabel: String
+    public var accountKind: AgentAccountKind
+    public var signInScope: AgentSignInScope
+    public var runtime: AgentRuntimeStatus
+    public var adapterPackage: AgentAdapterPackage?
+
+    public init(
+        harnessID: String,
+        displayName: String,
+        vendorName: String,
+        vendorHome: String? = nil,
+        brand: String? = nil,
+        accountLabel: String,
+        accountKind: AgentAccountKind,
+        signInScope: AgentSignInScope,
+        runtime: AgentRuntimeStatus,
+        adapterPackage: AgentAdapterPackage? = nil
+    ) {
+        self.harnessID = harnessID
+        self.displayName = displayName
+        self.vendorName = vendorName
+        self.vendorHome = vendorHome
+        self.brand = brand
+        self.accountLabel = accountLabel
+        self.accountKind = accountKind
+        self.signInScope = signInScope
+        self.runtime = runtime
+        self.adapterPackage = adapterPackage
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case harnessID
+        case displayName
+        case vendorName
+        case vendorHome
+        case brand
+        case accountLabel
+        case accountKind
+        case signInScope
+        case runtime
+        case adapterPackage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        harnessID = try container.decode(String.self, forKey: .harnessID)
+        displayName = try container.decode(String.self, forKey: .displayName)
+        vendorName = try container.decode(String.self, forKey: .vendorName)
+        vendorHome = try container.decodeIfPresent(String.self, forKey: .vendorHome)
+        brand = try container.decodeIfPresent(String.self, forKey: .brand)
+        accountLabel = try container.decode(String.self, forKey: .accountLabel)
+        accountKind = try container.decode(AgentAccountKind.self, forKey: .accountKind)
+        signInScope = try container.decodeIfPresent(AgentSignInScope.self, forKey: .signInScope) ?? .home
+        runtime = try container.decode(AgentRuntimeStatus.self, forKey: .runtime)
+        adapterPackage = try container.decodeIfPresent(AgentAdapterPackage.self, forKey: .adapterPackage)
+    }
+}
+
+public struct AgentAdapterPackage: Codable, Equatable, Sendable {
+    public var name: String
+    public var version: String
+    /// How the pin is installed. Absent means `npm` (a server predating binary adapters).
+    public var source: AgentAdapterSource
+    /// Whether a launchable version is installed in Ottam's managed store: this pin, or an older one standing in while an app update's pin installs (see `installedVersion`, `update`). Install is mandatory: a `notInstalled` adapter's engine is unusable until `agent.install` completes. Defaults to `installed` when absent (a server predating managed installs launched via npx on demand).
+    public var installState: AgentAdapterInstallState
+    /// The version that launches now. Equals `version` once the pin is installed; an older version while `update` is present.
+    public var installedVersion: String?
+    /// Present while an older installed version stands in for this pin.
+    public var update: AgentUpdateStatus?
+
+    public init(
+        name: String,
+        version: String,
+        source: AgentAdapterSource,
+        installState: AgentAdapterInstallState,
+        installedVersion: String? = nil,
+        update: AgentUpdateStatus? = nil
+    ) {
+        self.name = name
+        self.version = version
+        self.source = source
+        self.installState = installState
+        self.installedVersion = installedVersion
+        self.update = update
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case version
+        case source
+        case installState
+        case installedVersion
+        case update
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        version = try container.decode(String.self, forKey: .version)
+        source = try container.decodeIfPresent(AgentAdapterSource.self, forKey: .source) ?? .npm
+        installState = try container.decodeIfPresent(AgentAdapterInstallState.self, forKey: .installState) ?? .installed
+        installedVersion = try container.decodeIfPresent(String.self, forKey: .installedVersion)
+        update = try container.decodeIfPresent(AgentUpdateStatus.self, forKey: .update)
     }
 }
 
@@ -3068,54 +3195,6 @@ public struct AgentFeatureCompatibility: Codable, Equatable, Sendable {
         self.clientSupport = clientSupport
         self.clientDetail = clientDetail
         self.verdict = verdict
-    }
-}
-
-public struct AgentAdapterPackage: Codable, Equatable, Sendable {
-    public var name: String
-    public var version: String
-    /// How the pin is installed. Absent means `npm` (a server predating binary adapters).
-    public var source: AgentAdapterSource
-    /// Whether a launchable version is installed in Ottam's managed store: this pin, or an older one standing in while an app update's pin installs (see `installedVersion`, `update`). Install is mandatory: a `notInstalled` adapter's engine is unusable until `agent.install` completes. Defaults to `installed` when absent (a server predating managed installs launched via npx on demand).
-    public var installState: AgentAdapterInstallState
-    /// The version that launches now. Equals `version` once the pin is installed; an older version while `update` is present.
-    public var installedVersion: String?
-    /// Present while an older installed version stands in for this pin.
-    public var update: AgentUpdateStatus?
-
-    public init(
-        name: String,
-        version: String,
-        source: AgentAdapterSource,
-        installState: AgentAdapterInstallState,
-        installedVersion: String? = nil,
-        update: AgentUpdateStatus? = nil
-    ) {
-        self.name = name
-        self.version = version
-        self.source = source
-        self.installState = installState
-        self.installedVersion = installedVersion
-        self.update = update
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case name
-        case version
-        case source
-        case installState
-        case installedVersion
-        case update
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        name = try container.decode(String.self, forKey: .name)
-        version = try container.decode(String.self, forKey: .version)
-        source = try container.decodeIfPresent(AgentAdapterSource.self, forKey: .source) ?? .npm
-        installState = try container.decodeIfPresent(AgentAdapterInstallState.self, forKey: .installState) ?? .installed
-        installedVersion = try container.decodeIfPresent(String.self, forKey: .installedVersion)
-        update = try container.decodeIfPresent(AgentUpdateStatus.self, forKey: .update)
     }
 }
 

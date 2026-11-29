@@ -10,7 +10,7 @@ use ottam_protocol::{
     AgentAccountKind, AgentAdapterInstallState, AgentAdapterPackage, AgentAdapterSource,
     AgentAdapterStatus, AgentAuthMethod, AgentAuthMethodKind, AgentAuthState,
     AgentFeatureClientSupport, AgentFeatureCompatibility, AgentFeatureGroup, AgentFeatureSdkStatus,
-    AgentFeatureVerdict, AgentID, AgentLifecycleState, AgentRuntimeAvailability,
+    AgentFeatureVerdict, AgentHarnessSummary, AgentID, AgentLifecycleState, AgentRuntimeAvailability,
     AgentRuntimeSource, AgentRuntimeStatus, AgentSignInScope, AgentStopReason, AgentSummary,
     AgentUpdate,
     ProtocolError, ProtocolResponse, RequestID, SteeringCapability,
@@ -221,19 +221,48 @@ pub(super) fn map_definition(
         vendor_home: presentation.vendor_home.map(str::to_string),
         brand: presentation.brand.map(str::to_string),
         account_label: presentation.account_label.to_string(),
-        account_kind: match presentation.account_kind {
-            AccountKind::Subscription => AgentAccountKind::Subscription,
-            AccountKind::ApiKey => AgentAccountKind::ApiKey,
-            AccountKind::MultiProvider { .. } => AgentAccountKind::MultiProvider,
-        },
-        sign_in_scope: match presentation.sign_in_scope {
-            SignInScope::Home => AgentSignInScope::Home,
-            SignInScope::Mac => AgentSignInScope::Mac,
-        },
+        account_kind: map_account_kind(presentation.account_kind),
+        sign_in_scope: map_sign_in_scope(presentation.sign_in_scope),
         model_providers: model_providers(presentation.account_kind, cached_models),
         runtime: map_runtime_status(runtime),
         adapter,
         adapter_package: package,
+    }
+}
+
+/// A harness's catalog row, from its template.
+pub(super) fn map_harness(
+    template: &AgentDefinition,
+    runtime: Option<HarnessRuntimeStatus>,
+    install_state: AgentAdapterInstallState,
+) -> AgentHarnessSummary {
+    let presentation = &template.presentation;
+    AgentHarnessSummary {
+        harness_id: template.harness_id().into(),
+        display_name: presentation.product_name.to_string(),
+        vendor_name: presentation.vendor_name.to_string(),
+        vendor_home: presentation.vendor_home.map(str::to_string),
+        brand: presentation.brand.map(str::to_string),
+        account_label: presentation.account_label.to_string(),
+        account_kind: map_account_kind(presentation.account_kind),
+        sign_in_scope: map_sign_in_scope(presentation.sign_in_scope),
+        runtime: map_runtime_status(runtime),
+        adapter_package: adapter_package(template, install_state),
+    }
+}
+
+fn map_account_kind(kind: AccountKind) -> AgentAccountKind {
+    match kind {
+        AccountKind::Subscription => AgentAccountKind::Subscription,
+        AccountKind::ApiKey => AgentAccountKind::ApiKey,
+        AccountKind::MultiProvider { .. } => AgentAccountKind::MultiProvider,
+    }
+}
+
+fn map_sign_in_scope(scope: SignInScope) -> AgentSignInScope {
+    match scope {
+        SignInScope::Home => AgentSignInScope::Home,
+        SignInScope::Mac => AgentSignInScope::Mac,
     }
 }
 
