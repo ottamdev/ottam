@@ -5,12 +5,21 @@ import Observation
 import SwiftUI
 
 /// The workspace window's columns, each one long-lived hosting controller.
-/// AppKit owns widths and collapsed state through the split view's autosave.
+/// AppKit owns widths and collapsed state through the split view's autosave,
+/// except the tools pane's: the selected conversation owns its visibility,
+/// and its width is the one the user last dragged it to.
 /// See `docs/architecture/app/macos-ui.md`.
 @MainActor
 final class WorkspaceSplitViewController: NSSplitViewController {
     static let sidebarDefaultWidth: CGFloat = 300
-    static let toolsDefaultWidth: CGFloat = 320
+    /// The pane's width until the user drags it: a share of the split,
+    /// within these bounds.
+    static let toolsDefaultWidths: ClosedRange<CGFloat> = 320...560
+    static let toolsDefaultShare: CGFloat = 0.3
+
+    static func toolsDefaultWidth(splitWidth: CGFloat) -> CGFloat {
+        min(max(splitWidth * toolsDefaultShare, toolsDefaultWidths.lowerBound), toolsDefaultWidths.upperBound)
+    }
 
     let sidebarItem: NSSplitViewItem
     let mainItem: NSSplitViewItem
@@ -18,6 +27,11 @@ final class WorkspaceSplitViewController: NSSplitViewController {
     private let toolsPane: ToolsPaneViewController
     private let session: WorkspaceWindowSession
     private let autosaveName: String
+    /// The width the user last dragged the pane to. Kept apart from the
+    /// split's autosave, which also records widths the controller fitted and
+    /// the window squeezed.
+    private let toolsWidthKey: String
+    private var toolsUserWidth: CGFloat?
     /// The user's sidebar state while a project error hides the sidebar.
     private(set) var sidebarCollapsedBeforeProjectError: Bool?
     /// The conversation whose pane state was last applied.
@@ -31,6 +45,9 @@ final class WorkspaceSplitViewController: NSSplitViewController {
     init(session: WorkspaceWindowSession) {
         self.session = session
         autosaveName = "OttamWorkspace.Split.\(session.workspaceID.rawValue)"
+        toolsWidthKey = "OttamWorkspace.ToolsWidth.\(session.workspaceID.rawValue)"
+        let savedToolsWidth = UserDefaults.standard.double(forKey: toolsWidthKey)
+        toolsUserWidth = savedToolsWidth > 0 ? savedToolsWidth : nil
 
         let sidebarHost = NSHostingController(rootView: WorkspaceSidebarColumn(session: session))
         sidebarHost.sizingOptions = []
@@ -58,7 +75,7 @@ final class WorkspaceSplitViewController: NSSplitViewController {
         toolsHost.sceneBridgingOptions = []
         toolsPane = ToolsPaneViewController(content: toolsHost)
         // The pane shows at its view's width; see `setToolsWidth(_:)`.
-        toolsPane.view.frame.size.width = Self.toolsDefaultWidth
+        toolsPane.view.frame.size.width = Self.toolsDefaultWidths.lowerBound
         toolsItem = NSSplitViewItem(inspectorWithViewController: toolsPane)
         toolsItem.minimumThickness = 280
         // An inspector's default maximum is 270, under this minimum, which
@@ -74,6 +91,13 @@ final class WorkspaceSplitViewController: NSSplitViewController {
         toolsItem.isCollapsed = true
 
         super.init(nibName: nil, bundle: nil)
+        let split = WorkspaceSplitView()
+        split.isVertical = splitView.isVertical
+        split.dividerStyle = splitView.dividerStyle
+        split.didTrackMouse = { [weak self] widthsBefore in
+            self?.recordToolsDrag(widthsBefore: widthsBefore)
+        }
+        splitView = split
         addSplitViewItem(sidebarItem)
         addSplitViewItem(mainItem)
         addSplitViewItem(toolsItem)
@@ -96,9 +120,23 @@ final class WorkspaceSplitViewController: NSSplitViewController {
         splitView.setAccessibilityIdentifier(AccessibilityID.workspaceRoot)
         observeCoreState()
         observeColumns()
-        // Autosave records the pane's width, but each launch starts from the
-        // default.
-        setToolsWidth(Self.toolsDefaultWidth)
+        // Autosave restores whatever width the pane last had, which may be
+        // wider than the window; it shows at a fitted width instead.
+        setToolsWidth(Self.toolsDefaultWidths.lowerBound)
+    }
+
+    /// A drag that changed the pane's width records it, once, at mouse-up.
+    /// Only a drag counts: the split's resize notifications carry a divider
+    /// index on every layout pass, so they cannot tell a drag from a fit.
+    private func recordToolsDrag(widthsBefore: [CGFloat]) {
+        guard let index = splitViewItems.firstIndex(of: toolsItem),
+              widthsBefore.indices.contains(index),
+              !toolsItem.isCollapsed, !isToolsSliding
+        else { return }
+        let width = splitView.arrangedSubviews[index].frame.width
+        guard width != widthsBefore[index], width != toolsUserWidth else { return }
+        toolsUserWidth = width
+        UserDefaults.standard.set(Double(width), forKey: toolsWidthKey)
     }
 
     /// The pane shows at its view's width, while the split sizes the window
@@ -110,11 +148,11 @@ final class WorkspaceSplitViewController: NSSplitViewController {
         splitView.arrangedSubviews[index].frame.size.width = width
     }
 
-    /// A pane hidden at some width may not fit a window narrowed since. It
-    /// shows at the room beside the sidebar's width and main's minimum,
-    /// never below its own minimum; there the sidebar narrows instead.
+    /// The pane shows at the user's width, or the default for this window
+    /// until they drag it. Either may not fit: it then shows at the room
+    /// beside the sidebar's width and main's minimum, never below its own
+    /// minimum; there the sidebar narrows instead.
     private func fitToolsWidth() {
-        guard let index = splitViewItems.firstIndex(of: toolsItem) else { return }
         let divider = splitView.dividerThickness
         if !sidebarItem.isCollapsed {
             let maximumSidebarWidth = splitView.bounds.width - mainItem.minimumThickness
@@ -128,7 +166,7 @@ final class WorkspaceSplitViewController: NSSplitViewController {
         }
         let sidebar = sidebarItem.isCollapsed ? 0 : splitView.arrangedSubviews[0].frame.width + divider
         let room = splitView.bounds.width - sidebar - mainItem.minimumThickness - divider
-        let width = splitView.arrangedSubviews[index].frame.width
+        let width = toolsUserWidth ?? Self.toolsDefaultWidth(splitWidth: splitView.bounds.width)
         setToolsWidth(max(toolsItem.minimumThickness, min(width, room)))
     }
 
@@ -272,6 +310,23 @@ final class WorkspaceSplitViewController: NSSplitViewController {
                 self?.observeCoreState()
             }
         }
+    }
+}
+
+/// Reports each mouse tracking session with the columns' widths before it.
+/// A mouse-down on a divider runs the split's drag loop, which returns at
+/// mouse-up; elsewhere it passes the click on, and no width changes.
+final class WorkspaceSplitView: NSSplitView {
+    var didTrackMouse: (([CGFloat]) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        trackMouse { super.mouseDown(with: event) }
+    }
+
+    func trackMouse(_ track: () -> Void) {
+        let widths = arrangedSubviews.map(\.frame.width)
+        track()
+        didTrackMouse?(widths)
     }
 }
 

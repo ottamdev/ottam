@@ -64,6 +64,7 @@ struct WorkspaceWindowSessionTests {
         defer {
             UserDefaults.standard.removeObject(forKey: "NSSplitView Subview Frames OttamWorkspace.Split.\(id)")
             UserDefaults.standard.removeObject(forKey: "NSWindow Frame OttamWorkspace.\(id)")
+            UserDefaults.standard.removeObject(forKey: "OttamWorkspace.ToolsWidth.\(id)")
         }
         try await body(id)
     }
@@ -555,7 +556,8 @@ struct WorkspaceWindowSessionTests {
     @Test("showing the tools pane at the minimum width never grows the window (S6)")
     func toolsPaneNeverGrowsWindow() async throws {
         try await withScratchWorkspace { id in
-            // A pane widened last launch starts from the default width.
+            // The split's autosave holds a pane wider than the room; the
+            // pane shows at a fitted width instead.
             UserDefaults.standard.set([
                 "0.000000, 0.000000, 300.000000, 700.000000, NO, NO",
                 "300.000000, 0.000000, 704.000000, 700.000000, NO, NO",
@@ -582,7 +584,7 @@ struct WorkspaceWindowSessionTests {
             #expect(window.frame == frame)
             let tools = split.splitView.arrangedSubviews[2].frame.width
             #expect(tools >= split.toolsItem.minimumThickness)
-            #expect(tools <= WorkspaceSplitViewController.toolsDefaultWidth)
+            #expect(tools <= WorkspaceSplitViewController.toolsDefaultWidth(splitWidth: split.splitView.bounds.width))
         }
     }
 
@@ -808,15 +810,85 @@ struct WorkspaceWindowSessionTests {
             window.layoutIfNeeded()
             let sidebar = split.splitView.arrangedSubviews[0]
             let pane = split.splitView.arrangedSubviews[2]
-            #expect(pane.frame.width == WorkspaceSplitViewController.toolsDefaultWidth)
+            let opened = pane.frame.width
+            #expect(opened == WorkspaceSplitViewController.toolsDefaultWidth(splitWidth: split.splitView.bounds.width))
+            #expect(opened > WorkspaceSplitViewController.toolsDefaultWidths.lowerBound)
 
             split.splitView.setPosition(500, ofDividerAt: 0)
-            split.splitView.setPosition(pane.frame.minX - 500, ofDividerAt: 1)
+            split.splitView.setPosition(pane.frame.minX - 300, ofDividerAt: 1)
             window.layoutIfNeeded()
             #expect(sidebar.frame.width == 500)
-            #expect(pane.frame.width >= WorkspaceSplitViewController.toolsDefaultWidth + 500)
+            #expect(pane.frame.width >= opened + 300)
             // Main runs under both side columns; its visible width is between them.
             #expect(pane.frame.minX - sidebar.frame.maxX >= split.mainItem.minimumThickness)
+        }
+    }
+
+    /// Drags the pane's edge to `width` inside a mouse tracking session. AppKit's
+    /// drag loop ignores posted events, so a divider move stands in for it.
+    private func dragTools(_ split: WorkspaceSplitViewController, to width: CGFloat) throws {
+        let splitView = try #require(split.splitView as? WorkspaceSplitView)
+        let pane = splitView.arrangedSubviews[2]
+        splitView.trackMouse {
+            splitView.setPosition(pane.frame.maxX - width, ofDividerAt: 1)
+        }
+    }
+
+    @Test("the pane reopens at the width the user dragged it to, after a relaunch too; fits and resizes never replace it")
+    func draggedToolsWidthPersists() async throws {
+        try await withScratchWorkspace { id in
+            let conversation = ConversationID("conversation")
+            @MainActor func open() async throws -> (WorkspaceWindowController, WorkspaceWindowSession, WorkspaceSplitViewController) {
+                let opened = self.session(id)
+                let controller = WorkspaceWindowController(session: opened, registry: opened.runtime.windows)
+                let window = try #require(controller.window)
+                let split = try #require((window.contentViewController as? WorkspaceShellViewController)?.split)
+                await settleStartup(opened)
+                window.setContentSize(NSSize(width: 1800, height: 700))
+                opened.chatWorkspace.selectedConversationID = conversation
+                opened.tools.show(.review, in: conversation)
+                await settle { !split.toolsItem.isCollapsed }
+                window.layoutIfNeeded()
+                return (controller, opened, split)
+            }
+            @MainActor func reopen(_ session: WorkspaceWindowSession, _ split: WorkspaceSplitViewController) async {
+                session.tools.toggleVisibility(for: conversation)
+                await settle { split.toolsItem.isCollapsed }
+                session.tools.toggleVisibility(for: conversation)
+                await settle { !split.toolsItem.isCollapsed }
+                split.view.window?.layoutIfNeeded()
+            }
+
+            let (first, session, split) = try await open()
+            let window = try #require(first.window)
+            let pane = split.splitView.arrangedSubviews[2]
+            let defaultWidth = WorkspaceSplitViewController.toolsDefaultWidth(splitWidth: 1800)
+            #expect(pane.frame.width == defaultWidth)
+
+            // Layout that is not a drag records nothing: a programmatic
+            // divider move, a window squeeze, a fit on show.
+            split.splitView.setPosition(pane.frame.maxX - 400, ofDividerAt: 1)
+            window.setContentSize(WorkspaceShellViewController.minimumSize)
+            window.layoutIfNeeded()
+            await reopen(session, split)
+            window.setContentSize(NSSize(width: 1800, height: 700))
+            await reopen(session, split)
+            #expect(pane.frame.width == defaultWidth)
+
+            // A drag records its width, which survives a fit in a narrow window.
+            try dragTools(split, to: 700)
+            window.layoutIfNeeded()
+            #expect(pane.frame.width == 700)
+            window.setContentSize(WorkspaceShellViewController.minimumSize)
+            await reopen(session, split)
+            #expect(pane.frame.width < 700)
+            window.setContentSize(NSSize(width: 1800, height: 700))
+            await reopen(session, split)
+            #expect(pane.frame.width == 700)
+            first.close()
+
+            let (_, _, relaunched) = try await open()
+            #expect(relaunched.splitView.arrangedSubviews[2].frame.width == 700)
         }
     }
 
@@ -862,7 +934,7 @@ struct WorkspaceWindowSessionTests {
             window.layoutIfNeeded()
             let sidebar = split.splitView.arrangedSubviews[0]
             let pane = split.splitView.arrangedSubviews[2]
-            split.splitView.setPosition(pane.frame.minX - 480, ofDividerAt: 1)
+            split.splitView.setPosition(pane.frame.maxX - 800, ofDividerAt: 1)
             if sidebarWidth > 0 {
                 split.splitView.setPosition(sidebarWidth, ofDividerAt: 0)
             } else {
@@ -919,7 +991,7 @@ struct WorkspaceWindowSessionTests {
             // The pane yields to the sidebar, down to its minimum.
             #expect(sidebar.frame.width == sidebarWidth)
             #expect(pane.frame.width >= split.toolsItem.minimumThickness)
-            #expect(pane.frame.width <= WorkspaceSplitViewController.toolsDefaultWidth)
+            #expect(pane.frame.width <= WorkspaceSplitViewController.toolsDefaultWidth(splitWidth: split.splitView.bounds.width))
             #expect(pane.frame.maxX <= split.splitView.bounds.width)
             #expect(pane.frame.minX - sidebar.frame.maxX >= split.mainItem.minimumThickness)
             // None overflow; the tracking separators are never visible items.
