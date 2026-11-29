@@ -901,8 +901,11 @@ impl ModelCatalogService {
             Some(entry) if entry.adapter_version.as_deref() != adapter_version => true,
             Some(entry) if entry.models.is_empty() && entry.prompt_image.is_none() => true,
             // Entries written before defaults were captured: re-probe so the
-            // composer can resolve "Default" to a concrete model.
-            Some(entry) if entry.default_model_id.is_none() => true,
+            // composer can resolve "Default" to a concrete model. An agent
+            // that lists no models has no default to capture; ACP pairs a
+            // model list with its current model, so only a listing entry
+            // can be missing one.
+            Some(entry) if entry.default_model_id.is_none() && !entry.models.is_empty() => true,
             // Entries written before image support was captured: re-probe so
             // the composer knows whether attaching is allowed.
             Some(entry) if entry.prompt_image.is_none() => true,
@@ -930,14 +933,6 @@ impl ModelCatalogService {
                     || now.saturating_sub(selects_at) >= CATALOG_TTL.as_secs()
             }
         }
-    }
-
-    /// Listing hook retained without adapter launches. Catalog discovery is
-    /// driven by explicit instance use, not a sweep of all registered homes.
-    pub fn spawn_probes(self: &Arc<Self>, registry: &Arc<AgentRegistry>) {
-        // Listings are intentionally lazy. Keep the entrypoint for callers
-        // that refresh runtime metadata, without launching account adapters.
-        let _ = registry;
     }
 
     /// Refresh one used instance when stale, respecting backoff and the test
@@ -2777,13 +2772,6 @@ mod tests {
                     .collect(),
             );
             let catalog = Arc::new(ModelCatalogService::load(None));
-            catalog.spawn_probes(&registry);
-            tokio::task::yield_now().await;
-            assert_eq!(
-                factory.created.load(Ordering::SeqCst),
-                0,
-                "listing launches no adapters"
-            );
             let mut tasks = tokio::task::JoinSet::new();
             for id in ids {
                 let registry = registry.clone();
@@ -3097,6 +3085,24 @@ mod tests {
             }
 
             assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+        }
+
+        /// An agent that lists no models has no default to capture: its
+        /// completed probe is fresh, so re-preparing launches nothing.
+        #[tokio::test]
+        async fn a_probe_of_an_agent_without_models_stays_fresh() {
+            let mut factory = FakeProbeFactory::with_models(Vec::new());
+            factory.prompt_image = true;
+            factory.auth_state = Some(HarnessAuthState::Ready);
+            let factory = Arc::new(factory);
+            let registry = registry(factory.clone());
+            let id = AgentId::new("claude");
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            catalog.spawn_probe(&registry, &id);
+            wait_for_prompt_image(&catalog, &id).await;
+            catalog.settle_in_flight(&id).await;
+
+            assert!(!catalog.needs_probe(&id, pinned_adapter_package(&definition()).as_deref()));
         }
 
         /// A CLI home whose last probe still waits on its refresh lock would

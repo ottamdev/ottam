@@ -255,10 +255,6 @@ impl AgentRuntimeBridge {
         self.services.model_catalog()
     }
 
-    pub(super) fn spawn_model_catalog_probes(&self) {
-        self.services.spawn_model_catalog_probes();
-    }
-
     pub(super) fn plan_usage(&self) -> &Arc<crate::agent::PlanUsageService> {
         self.conversation.plan_usage()
     }

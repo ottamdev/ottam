@@ -388,7 +388,6 @@ impl AgentServer {
             // Listing launches no adapters; the response serves whatever
             // the cache has, and `engine.prepare` fills it for the engine
             // the composer uses.
-            task_bridge.spawn_model_catalog_probes();
             let probed = match task_bridge.runtime_probes().probe_all().await {
                 Ok(probed) => probed,
                 Err(error) => return core_error_response(request_id, -32000, error),
