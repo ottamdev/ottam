@@ -659,9 +659,17 @@ impl ModelCatalogService {
             let prefer_live_models = protects(prior_models_at);
             let prefer_live_selects = protects(prior_selects_at);
             let observes_models = !models.is_empty();
+            // A completed probe that lists no models confirms an empty
+            // catalog, so its models clock advances: otherwise the entry stays
+            // stale and every prepare relaunches the adapter. Retained models
+            // were not re-observed, and a live answer without models proves
+            // nothing.
+            let confirms_no_models = source == CatalogSource::Probe
+                && !observes_models
+                && existing.is_none_or(|entry| entry.models.is_empty());
             let observes_selects = session_selects.is_some();
             let accepted_probe = source == CatalogSource::Probe
-                && ((observes_models && !prefer_live_models)
+                && (((observes_models || confirms_no_models) && !prefer_live_models)
                     || (observes_selects && !prefer_live_selects));
             let prior_models_observed_at = existing.and_then(|entry| entry.models_observed_at_unix);
             let prior_selects_observed_at =
@@ -675,7 +683,7 @@ impl ModelCatalogService {
             };
             let models_observed_at_unix = observed_timestamp(
                 prior_models_observed_at,
-                observes_models,
+                observes_models || confirms_no_models,
                 prefer_live_models,
             );
             let selects_observed_at_unix = observed_timestamp(
@@ -2042,6 +2050,36 @@ mod tests {
             entry.selects_observed_at_unix = Some(stale);
         }
         assert!(catalog.needs_probe(&agent_id, pin().as_deref()));
+    }
+
+    /// A probe that lists no models refreshes an empty catalog's clock, so it
+    /// is not stale again at once; retained models it did not see stay stale.
+    #[test]
+    fn a_probe_without_models_refreshes_only_an_empty_catalog() {
+        let catalog = ModelCatalogService::load(None);
+        let make_stale = |id: &str| {
+            let stale = unix_now() - CATALOG_TTL.as_secs() - 1;
+            let mut entries = catalog.entries.lock().expect("entries lock");
+            let entry = entries.get_mut(id).expect("entry");
+            entry.probed_at_unix = stale;
+            entry.models_observed_at_unix = Some(stale);
+            entry.selects_observed_at_unix = Some(stale);
+        };
+        for (id, models) in [("empty", Vec::new()), ("listing", vec![option("sonnet")])] {
+            let agent_id = AgentId::new(id);
+            let default = models.first().map(|model| model.model_id.clone());
+            catalog.record(&agent_id, models, default, Some(true), pin(), no_selects());
+            catalog.record_auth_methods(&agent_id, Vec::new());
+            catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
+            catalog.record_advertised_features(&agent_id, BTreeMap::new());
+            make_stale(id);
+            assert!(catalog.needs_probe(&agent_id, pin().as_deref()));
+
+            catalog.record(&agent_id, Vec::new(), None, Some(true), pin(), no_selects());
+        }
+
+        assert!(!catalog.needs_probe(&AgentId::new("empty"), pin().as_deref()));
+        assert!(catalog.needs_probe(&AgentId::new("listing"), pin().as_deref()));
     }
 
     /// The reason the pin is recorded at all: a bumped adapter advertises a

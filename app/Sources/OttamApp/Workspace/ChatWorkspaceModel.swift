@@ -2733,10 +2733,11 @@ final class ChatWorkspaceModel {
             guard let self, let backend else { return }
             await self.reconcilePermissionRegistration(backend: backend, focused: true)
             guard !Task.isCancelled else { return }
-            await self.loadDetail(conversationID, backend: backend, transcript: cached == nil)
+            let loaded = await self.loadDetail(conversationID, backend: backend, transcript: cached == nil)
             // Its runs name its engine now: an existing chat's pasted image
-            // needs that engine's catalog as much as a new chat's does.
-            if !Task.isCancelled { self.prepareSubmittingEngine(backend: backend) }
+            // needs that engine's catalog as much as a new chat's does. A
+            // failed load names none, and the draft engine is not this chat's.
+            if loaded, !Task.isCancelled { self.prepareSubmittingEngine(backend: backend) }
             guard resyncs, !Task.isCancelled else { return }
             await self.resyncTranscript(conversationID, backend: backend)
         }
@@ -4363,12 +4364,14 @@ final class ChatWorkspaceModel {
     }
 
     /// `transcript` false leaves the store as it is: a cached return, whose
-    /// store kept merging deltas while out of view.
-    private func loadDetail(_ conversationID: ConversationID, backend: DiffReviewModel, transcript: Bool = true) async {
-        guard !Task.isCancelled else { return }
+    /// store kept merging deltas while out of view. True once the detail is
+    /// applied.
+    @discardableResult
+    private func loadDetail(_ conversationID: ConversationID, backend: DiffReviewModel, transcript: Bool = true) async -> Bool {
+        guard !Task.isCancelled else { return false }
         guard let workspaceID else {
             isLoadingDetail = false
-            return
+            return false
         }
         errorText = nil
         do {
@@ -4406,32 +4409,34 @@ final class ChatWorkspaceModel {
             } catch {
                 // Keep the bounded collections already returned by getConversation.
                 guard !Task.isCancelled, selectedConversationID == conversationID,
-                      self.workspaceID == workspaceID else { return }
+                      self.workspaceID == workspaceID else { return false }
                 errorText = error.localizedDescription
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             let transcript = await initialTranscriptResult
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             if case .success(let page)? = transcript {
-                guard transcriptStore.coreInstanceID == requestedInstance || transcriptStore.coreInstanceID == page.coreInstanceID else { return }
+                guard transcriptStore.coreInstanceID == requestedInstance || transcriptStore.coreInstanceID == page.coreInstanceID else { return false }
             }
             // A slow response must not clobber a newer selection.
             guard selectedConversationID == conversationID,
                   self.workspaceID == workspaceID
-            else { return }
+            else { return false }
             applyLoadedDetail(detail, transcript: transcript)
             transcriptStore.loadBodies(workspaceID: workspaceID, backend: backend)
+            return true
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             guard selectedConversationID == conversationID,
                   self.workspaceID == workspaceID
-            else { return }
+            else { return false }
             isLoadingDetail = false
             errorText = error.localizedDescription
             // A cached return keeps its transcript on screen, but its old
             // detail must not stand in again: the next return loads fresh.
             transcriptCache.session(for: conversationID)?.detail = nil
             Self.logger.error("failed to load Chat detail: \(error.localizedDescription, privacy: .private)")
+            return false
         }
     }
 
