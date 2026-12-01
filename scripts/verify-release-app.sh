@@ -198,7 +198,14 @@ while read -r relative_path; do
   verify_signature "$APP_DIR/$relative_path"
   keys="$(entitlement_keys "$APP_DIR/$relative_path")" ||
     fail "couldn't read the entitlements of $relative_path"
-  [ -z "$keys" ] || fail "unexpected entitlements on $relative_path"
+  expected="$(release_nested_entitlements "$relative_path")"
+  if [ -n "$expected" ]; then
+    [ "$(normalized_plist <<< "$(codesign -d --entitlements - --xml "$APP_DIR/$relative_path" 2>/dev/null)")" = \
+      "$(normalized_plist < "$ROOT_DIR/$expected")" ] ||
+      fail "$relative_path entitlements don't match $expected"
+  else
+    [ -z "$keys" ] || fail "unexpected entitlements on $relative_path"
+  fi
 done <<< "$NESTED_CODE"
 
 verify_signature "$APP_DIR"

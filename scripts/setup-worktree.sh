@@ -53,6 +53,11 @@ if [ -e "$MAIN_DIR/app/Vendor/ottam-ghostty" ]; then
   link app/Vendor/ottam-ghostty
 fi
 
+# Pinned cua-driver, fetched by scripts/fetch-cua-driver.sh the same way.
+if [ -e "$MAIN_DIR/app/Vendor/cua-driver" ]; then
+  link app/Vendor/cua-driver
+fi
+
 # Maintainers' private checkout, when the main checkout has one.
 if [ -e "$MAIN_DIR/private" ]; then
   link private

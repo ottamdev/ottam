@@ -29,6 +29,12 @@ jobs:
           key: ottam-ghostty-${{ hashFiles('scripts/fetch-ghosttykit.sh') }}
       - name: Fetch GhosttyKit
         run: ./scripts/fetch-ghosttykit.sh
+      - uses: actions/cache@v6
+        with:
+          path: app/Vendor/cua-driver
+          key: cua-driver-${{ hashFiles('scripts/fetch-cua-driver.sh', 'app/Signing/cua-driver.entitlements') }}
+      - name: Fetch cua-driver
+        run: ./scripts/fetch-cua-driver.sh
       - name: Install XcodeGen 2.46.0
         run: |
           archive="$RUNNER_TEMP/xcodegen-$XCODEGEN_VERSION.zip"

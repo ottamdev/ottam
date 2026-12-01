@@ -32,6 +32,20 @@ check_bundle_layout() {
   local resources_dir="$contents_dir/Resources"
   test -x "$contents_dir/MacOS/Ottam"
   test -x "$contents_dir/MacOS/ottam-core"
+  # The computer-use driver, thinned to the app's architectures and signed on
+  # its own; nothing else from upstream's tarball ships.
+  local driver="$contents_dir/MacOS/cua-driver"
+  test -x "$driver"
+  [ "$(lipo -archs "$driver")" = "$(lipo -archs "$contents_dir/MacOS/Ottam")" ]
+  codesign --verify --strict "$driver"
+  local upstream_extras
+  upstream_extras="$(find "$app_dir" \( -name 'libcua_driver_sdk.dylib' -o -name '*.node' \
+    -o -name 'cua_driver_abi.h' -o -name 'cua-cursor-theme' \))"
+  if [ -n "$upstream_extras" ]; then
+    echo "$app_dir carries cua-driver files beyond the binary:" >&2
+    echo "$upstream_extras" >&2
+    return 1
+  fi
   test -f "$contents_dir/Info.plist"
   test -f "$resources_dir/Ottam.icns"
   # CFBundleIconName resolves here; without it macOS redraws the .icns flat.

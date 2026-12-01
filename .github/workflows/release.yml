@@ -48,6 +48,8 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Fetch GhosttyKit
         run: ./scripts/fetch-ghosttykit.sh
+      - name: Fetch cua-driver
+        run: ./scripts/fetch-cua-driver.sh
 
       - name: Import release credentials
         env:

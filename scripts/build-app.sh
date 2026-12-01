@@ -145,6 +145,7 @@ CONTENTS_DIR="$APP_BUNDLE_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 GHOSTTY_RESOURCES_SOURCE="$ROOT_DIR/app/Vendor/ottam-ghostty/resources"
+CUA_DRIVER_SOURCE="$ROOT_DIR/app/Vendor/cua-driver/cua-driver"
 
 cd "$ROOT_DIR"
 
@@ -184,8 +185,10 @@ fi
 if [ -n "$RELEASE_VERSION" ]; then
   # A clean tree can't see the gitignored vendor copy, so a release refetches it.
   "$ROOT_DIR/scripts/fetch-ghosttykit.sh" --verify
+  "$ROOT_DIR/scripts/fetch-cua-driver.sh" --verify
 else
   "$ROOT_DIR/scripts/fetch-ghosttykit.sh"
+  "$ROOT_DIR/scripts/fetch-cua-driver.sh"
 fi
 
 if [ "$SKIP_BUILD" = "0" ]; then
@@ -214,6 +217,18 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$CONTENTS_DIR/Frameworks"
 
 cp "$SWIFT_EXECUTABLE" "$MACOS_DIR/$EXECUTABLE_NAME"
 cp "$CORE_EXECUTABLE" "$MACOS_DIR/ottam-core"
+# The fetched driver is universal; the bundle keeps only the architectures its
+# app runs on. Signing below replaces upstream's signature either way.
+read -r -a app_archs <<< "$(lipo -archs "$MACOS_DIR/$EXECUTABLE_NAME")"
+if [ "${#app_archs[@]}" = 1 ]; then
+  lipo "$CUA_DRIVER_SOURCE" -thin "${app_archs[0]}" -output "$MACOS_DIR/cua-driver"
+else
+  lipo_extract=()
+  for arch in "${app_archs[@]}"; do
+    lipo_extract+=(-extract "$arch")
+  done
+  lipo "$CUA_DRIVER_SOURCE" "${lipo_extract[@]}" -output "$MACOS_DIR/cua-driver"
+fi
 # Every bundle embeds Sparkle because the executable links it; only release
 # assembly gives it a feed. ditto keeps the framework's version symlinks.
 ditto "$SPARKLE_FRAMEWORK" "$CONTENTS_DIR/Frameworks/Sparkle.framework"

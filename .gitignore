@@ -42,3 +42,5 @@ ui-testing/Configuration/CaptureSigning.local.xcconfig
 app/Vendor/ottam-ghostty
 # An earlier GhosttyKit location that older checkouts may still hold.
 app/Vendor/GhosttyKit.xcframework
+# The computer-use driver from scripts/fetch-cua-driver.sh, linked the same way.
+app/Vendor/cua-driver
