@@ -1414,7 +1414,7 @@ final class TranscriptTextItemView: NSView {
     @discardableResult
     private func presentImage(id: String) -> Bool {
         let candidates = previewableSlots().map(\.quickLookImage)
-        guard candidates.contains(where: { $0.id == id }) else { return false }
+        guard candidates.contains(where: { $0.id == id }), let pressedBlockID = blockID else { return false }
         Task { [weak self] in
             let vetted = await Task.detached(priority: .userInitiated) {
                 candidates.compactMap { image in
@@ -1423,7 +1423,11 @@ final class TranscriptTextItemView: NSView {
                     }
                 }
             }.value
-            guard let self, let index = vetted.firstIndex(where: { $0.id == id }) else { return }
+            // A view reused for another block while vetting ran must not open
+            // the old block's images through the new block's callback.
+            guard let self, self.blockID == pressedBlockID,
+                  let index = vetted.firstIndex(where: { $0.id == id })
+            else { return }
             openImage(vetted, index) { [weak self] id in self?.windowFrame(ofImage: id) }
         }
         return true

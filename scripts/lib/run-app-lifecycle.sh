@@ -583,7 +583,7 @@ stop_instance() {
 # through `defaults` so cfprefsd cannot restore the old values. Isolated
 # bundles only: the canonical app's preferences are the user's.
 rotate_instance_preferences() {
-  local backup_dir="$1" host
+  local backup_dir="$1" host read_error
   case "$MODE:$BUNDLE_IDENTIFIER" in
     isolated:dev.ottam.Ottam.dev.?*) ;;
     *)
@@ -592,7 +592,16 @@ rotate_instance_preferences() {
       ;;
   esac
   for host in any current; do
-    instance_defaults "$host" read "$BUNDLE_IDENTIFIER" >/dev/null 2>&1 || continue
+    # Only a domain `defaults` reports missing is skipped ("not found", or
+    # "does not exist" on older releases); any other read failure stops
+    # --fresh rather than launching a new home with the old preferences.
+    if ! read_error="$(instance_defaults "$host" read "$BUNDLE_IDENTIFIER" 2>&1 >/dev/null)"; then
+      case "$read_error" in
+        *"not found"* | *"does not exist"*) continue ;;
+      esac
+      echo "Could not read $host-host preferences for $BUNDLE_IDENTIFIER: $read_error" >&2
+      return 1
+    fi
     # Explicit failures: under `set -e` a bare failure here would end
     # --fresh silently after the home already moved.
     if ! mkdir -p "$backup_dir" \

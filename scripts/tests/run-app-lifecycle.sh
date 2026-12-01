@@ -212,13 +212,22 @@ stop_instance >/dev/null
   prefs="$test_root/prefs"
   mkdir -p "$prefs"
   fail_export=""
+  fail_read=""
   defaults() {
     local scope=any
     if [ "$1" = -currentHost ]; then scope=current; shift; fi
     printf '%s %s %s\n' "$scope" "$1" "$2" >> "$prefs/calls"
     [ "$2" = "$BUNDLE_IDENTIFIER" ] || exit 1
     case "$1" in
-      read) [ -e "$prefs/$scope" ] ;;
+      read)
+        if [ "$fail_read" = "$scope" ]; then
+          echo "Error: Could not read preferences." >&2
+          return 1
+        fi
+        [ -e "$prefs/$scope" ] && return 0
+        echo "Error: Domain '$2' not found." >&2
+        return 1
+        ;;
       export)
         [ "$fail_export" != "$scope" ] || return 1
         [ -e "$prefs/$scope" ] && cp "$prefs/$scope" "$3"
@@ -265,7 +274,18 @@ stop_instance >/dev/null
     exit 1
   fi
   fail_export=""
-  rm "$prefs/any"
+
+  # A read that fails for any reason but a missing domain stops rotation
+  # rather than reading as absent and launching with the old preferences.
+  : > "$prefs/calls"
+  fail_read=current
+  if rotate_instance_preferences "$test_root/home.backup.unreadable" >/dev/null 2>"$prefs/stderr"; then
+    echo "an unreadable preference domain was skipped as absent" >&2
+    exit 1
+  fi
+  grep -q 'Could not read current-host preferences' "$prefs/stderr"
+  [ ! -e "$prefs/any" ] # any-host rotated before current-host failed
+  fail_read=""
 
   : > "$prefs/calls"
   if MODE=canonical rotate_instance_preferences "$backup" >/dev/null 2>&1 \
