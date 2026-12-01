@@ -18,12 +18,12 @@ jobs:
       XCODEGEN_VERSION: 2.46.0
       XCODEGEN_ZIP_SHA256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: app/Vendor/ottam-ghostty
           key: ottam-ghostty-${{ hashFiles('scripts/fetch-ghosttykit.sh') }}
@@ -64,7 +64,7 @@ jobs:
           fi
       - name: Upload directly inspectable UI evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-ui-validation-${{ github.run_id }}
           path: |

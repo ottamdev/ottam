@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Keeps workflow actions off deprecated runtimes; SHA pins in release.yml
+  # are bumped along with their version comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

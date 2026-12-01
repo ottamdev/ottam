@@ -76,4 +76,5 @@ git commit -s
 
 The sign-off is yours even when a coding agent wrote the change; agents
 following `AGENTS.md` add it by default. No automated
-check enforces it; missing sign-offs are caught in review.
+check enforces it; missing sign-offs are caught in review. Dependabot's
+action bumps carry no sign-off; the maintainer who merges one certifies it.

@@ -28,7 +28,7 @@ jobs:
       swift: ${{ steps.changes.outputs.swift }}
       docs: ${{ steps.changes.outputs.docs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Select affected checks
@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Hook, wrapper, CI, and analyzer contracts
         run: ./scripts/test-scripts.sh agent-workflows performance
       - uses: dtolnay/rust-toolchain@stable
@@ -64,7 +64,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libssl-dev pkg-config sqlite3 zsh lsof
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: needs.changes.outputs.rust == 'true'
         id: diesel
         with:
@@ -85,7 +85,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # /usr/bin first: scripts must run on the system bash 3.2 and Python 3.9.
       - name: Documentation checks (Apple Markdown parser)
         if: needs.changes.outputs.docs == 'true'
@@ -105,7 +105,7 @@ jobs:
         if: needs.changes.outputs.swift == 'true'
         with:
           workspaces: backend
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: needs.changes.outputs.swift == 'true'
         with:
           path: app/Vendor/ottam-ghostty
@@ -113,7 +113,7 @@ jobs:
       - name: Fetch GhosttyKit
         if: needs.changes.outputs.swift == 'true'
         run: ./scripts/fetch-ghosttykit.sh
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: needs.changes.outputs.swift == 'true'
         with:
           path: .build/swift-tests
@@ -125,7 +125,7 @@ jobs:
         run: ./scripts/check-protocol-alignment.sh --skip-protocol-tests
       - name: Upload Swift failure log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: swift-test-failure
           path: .build/test-app-last.log
