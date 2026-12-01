@@ -774,7 +774,15 @@ private struct ChatRoundedComposer: View {
             slots=\(claimedSlots, privacy: .public)
             """
         )
-        guard model.canAttachImages, let source else { return false }
+        guard let source else { return false }
+        guard model.canAttachImages else {
+            // Declined: the composer pastes any text that came with the image.
+            // An image alone would otherwise vanish without a word.
+            if pasteboard.string(forType: .string) == nil {
+                model.reportAttachmentProblem(model.attachDisabledReason)
+            }
+            return false
+        }
         guard hasAttachmentRoom else {
             model.reportAttachmentProblem(Self.tooManyAttachments)
             return true
