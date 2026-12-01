@@ -301,22 +301,49 @@ public final class MarkdownImageLoader {
     /// - a network volume that is already mounted is refused by its flags;
     /// - the read stops at the size cap, however the file grows.
     nonisolated static func readLocal(_ path: String, automounts: Set<String>) -> Data? {
+        guard let (descriptor, _) = openVetted(path, automounts: automounts) else { return nil }
+        defer { close(descriptor) }
+        guard let data = try? FileHandle(fileDescriptor: descriptor).read(upToCount: maxImageBytes + 1),
+              data.count <= maxImageBytes
+        else { return nil }
+        return data
+    }
+
+    /// The symlink-free path of a local image file that `readLocal` would
+    /// accept now, for handing to something that opens files unguarded, such
+    /// as Quick Look. A load passing earlier proves nothing about the path
+    /// today: a link in it may have been repointed since. Touches the disk,
+    /// so call it off the main thread.
+    nonisolated public static func vettedLocalFile(_ url: URL) -> URL? {
+        guard url.isFileURL, isLocalReadAllowed(url),
+              let (descriptor, resolved) = openVetted(url.path, automounts: automountPoints())
+        else { return nil }
+        close(descriptor)
+        return URL(fileURLWithPath: resolved)
+    }
+
+    /// Opens `path` under every `readLocal` guard short of reading it. The
+    /// caller owns the descriptor.
+    nonisolated private static func openVetted(
+        _ path: String,
+        automounts: Set<String>
+    ) -> (descriptor: Int32, resolved: String)? {
         guard let resolved = resolvedPath(path, automounts: automounts) else { return nil }
         var info = stat()
         guard lstat(resolved, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
         let descriptor = open(resolved, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
         guard descriptor >= 0 else { return nil }
-        defer { close(descriptor) }
         var volume = statfs()
         guard fstat(descriptor, &info) == 0,
               info.st_mode & S_IFMT == S_IFREG,
               info.st_size <= off_t(maxImageBytes),
               fstatfs(descriptor, &volume) == 0,
-              volume.f_flags & UInt32(MNT_LOCAL) != 0,
-              let data = try? FileHandle(fileDescriptor: descriptor).read(upToCount: maxImageBytes + 1),
-              data.count <= maxImageBytes
-        else { return nil }
-        return data
+              volume.f_flags & UInt32(MNT_LOCAL) != 0
+        else {
+            close(descriptor)
+            return nil
+        }
+        return (descriptor, resolved)
     }
 
     /// `path` with every symlink followed by `lstat` and `readlink`, one

@@ -247,6 +247,28 @@ struct MarkdownImageResolutionTests {
         #expect(MarkdownImageLoader.readLocal(folder.path + "/link.png", automounts: []) == Data("mine".utf8))
     }
 
+    /// What Quick Look gets: the link-free path, judged now rather than when
+    /// the image loaded, so a link repointed since is refused.
+    @Test("vetting at open time follows links to the real file and refuses one repointed since")
+    func vetsLocalFileAtOpenTime() throws {
+        let folder = try makeRoot()
+        let file = folder.appendingPathComponent("ok.png")
+        try Data("mine".utf8).write(to: file)
+        let link = folder.appendingPathComponent("link.png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let canonical = try #require(realpath(file.path, nil))
+        defer { free(canonical) }
+
+        #expect(MarkdownImageLoader.vettedLocalFile(link)?.path == String(cString: canonical))
+
+        let fifo = folder.appendingPathComponent("pipe.png").path
+        try #require(mkfifo(fifo, 0o600) == 0)
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: fifo)
+        #expect(MarkdownImageLoader.vettedLocalFile(link) == nil)
+        #expect(MarkdownImageLoader.vettedLocalFile(URL(string: "https://example.com/a.png")!) == nil)
+    }
+
     /// Opening a FIFO for reading blocks until a writer arrives; the load task
     /// would hang forever. A device can block or act on open.
     @Test("the read refuses a FIFO, a device and a directory without opening them")

@@ -375,6 +375,16 @@ final class MacAgentTranscriptViewController: NSViewController {
     }
 
     private let scrollView = TranscriptScrollView()
+    /// Quick Look for inline images. Its anchor is a sibling of the clip view,
+    /// not inside a text item: items are recycled as they scroll and re-hosted
+    /// while a turn streams, and the panel would lose its controller with them.
+    private let imageQuickLook = ChatAttachmentQuickLook()
+    private lazy var imageQuickLookAnchor: QuickLookAnchorView = {
+        let anchor = QuickLookAnchorView()
+        imageQuickLook.attach(anchor)
+        scrollView.addSubview(anchor)
+        return anchor
+    }()
     /// Created on the first configuration, so a host that takes no replies
     /// carries no reply layer.
     private var quoteReplyPresenter: QuoteReplyPresenter?
@@ -2748,6 +2758,16 @@ extension MacAgentTranscriptViewController: TranscriptTextCollectionItemDelegate
 
     func transcriptTextItem(_ item: TranscriptTextCollectionItem, openLink url: URL) {
         openLink(url)
+    }
+
+    func transcriptTextItem(
+        _ item: TranscriptTextCollectionItem,
+        previewImages images: [QuickLookImage],
+        startingAt index: Int,
+        sourceFrame: @escaping (String) -> NSRect?
+    ) {
+        _ = imageQuickLookAnchor // installs it on first use
+        imageQuickLook.present(images, startingAt: index, sourceFrame: sourceFrame)
     }
 }
 
