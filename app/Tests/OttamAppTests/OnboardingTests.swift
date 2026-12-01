@@ -7,13 +7,11 @@ private func agent(
     _ id: String,
     harness: String? = nil,
     homeKind: AgentHomeKind = .managed,
-    canSetLayout: Bool = true,
     installed: Bool = true,
     source: AgentAdapterSource = .npm,
     authState: AgentAuthState = .unknown
 ) -> AgentSummary {
     AgentSummary(
-        canSetLayout: canSetLayout,
         harnessID: harness ?? id,
         homeKind: homeKind,
         agentID: AgentID(id),
@@ -123,10 +121,11 @@ struct OnboardingProgressTests {
         #expect(OnboardingProgress.resumeStep(record: record, agents: [binary]) != .install)
     }
 
-    @Test("a CLI setup whose layout is not set yet resumes at Install")
+    @Test("a chosen CLI setup with only an Ottam profile resumes at Install, which adds it")
     func layoutPendingResumesAtInstall() {
         let record = OnboardingRecord(status: .inProgress, selectedHarnessIDs: ["codex"], cliSetupHarnessIDs: ["codex"])
         #expect(OnboardingProgress.resumeStep(record: record, agents: [agent("codex")]) == .install)
+        #expect(OnboardingProgress.resumeStep(record: record, agents: []) == .install)
     }
 
     @Test("installed but not signed in resumes at Sign In; all signed in goes to the named agent")
@@ -136,14 +135,44 @@ struct OnboardingProgressTests {
         #expect(OnboardingProgress.resumeStep(record: record, agents: [agent("codex", authState: .ready)]) == .namedAgent)
     }
 
-    @Test("a claimed seed keeps its home, so a CLI setup uses the existing-home instance")
-    func claimedSeed() {
+    @Test("a choice is served only by an instance in its layout")
+    func instanceMatchesLayout() {
         let agents = [
-            agent("codex", canSetLayout: false),
+            agent("codex.work", harness: "codex"),
             agent("codex.cli", harness: "codex", homeKind: .existing),
         ]
         #expect(OnboardingProgress.instance(harnessID: "codex", usesCLISetup: true, agents: agents)?.agentID == AgentID("codex.cli"))
-        #expect(OnboardingProgress.instance(harnessID: "codex", usesCLISetup: false, agents: agents)?.agentID == AgentID("codex"))
+        #expect(OnboardingProgress.instance(harnessID: "codex", usesCLISetup: false, agents: agents)?.agentID == AgentID("codex.work"))
+        #expect(OnboardingProgress.instance(harnessID: "codex", usesCLISetup: true, agents: [agents[0]]) == nil)
+        #expect(OnboardingProgress.instance(harnessID: "claude", usesCLISetup: false, agents: agents) == nil)
+    }
+
+    @Test("unchecking or switching layout drops only what onboarding created")
+    func unchosenInstances() {
+        let agents = [
+            agent("codex.mine", harness: "codex"),
+            agent("codex.made", harness: "codex"),
+            agent("claude.cli", harness: "claude", homeKind: .existing),
+        ]
+        let created = [AgentID("codex.made"), AgentID("claude.cli")]
+        let ids = { (selected: [String], cliSetup: Set<String>) in
+            OnboardingProgress.unchosen(created: created, selected: selected, cliSetup: cliSetup, agents: agents).map(\.agentID.rawValue)
+        }
+        #expect(ids(["codex", "claude"], ["claude"]).isEmpty)
+        // Unchecked: its created instance goes; one the user had stays.
+        #expect(ids(["claude"], ["claude"]) == ["codex.made"])
+        // Switched from the CLI setup to an Ottam profile.
+        #expect(ids(["codex", "claude"], []) == ["claude.cli"])
+    }
+
+    @Test("a record from before created instances were kept still resumes")
+    func legacyRecordDecodes() throws {
+        let data = Data(#"{"status":"inProgress","selectedHarnessIDs":["codex"],"cliSetupHarnessIDs":[]}"#.utf8)
+        let record = try JSONDecoder().decode(OnboardingRecord.self, from: data)
+        #expect(record.selectedHarnessIDs == ["codex"])
+        #expect(record.createdAgentIDs.isEmpty)
+        let saved = OnboardingRecord(status: .inProgress, selectedHarnessIDs: ["codex"], createdAgentIDs: [AgentID("codex.made")])
+        #expect(try JSONDecoder().decode(OnboardingRecord.self, from: JSONEncoder().encode(saved)) == saved)
     }
 
     @Test("suggestions go to the first chosen agent, not the engine list's first")

@@ -91,7 +91,13 @@ private struct RustProcessIntegrationChecks {
             try expect(snapshots.allSatisfy { $0.repoPath == repoRoot.path }, "snapshot repo path mismatch")
 
             let agents = try await client.listAgents()
-            try expect(Set(agents.agents.map(\.agentID.rawValue)) == Set(["claude", "codex", "opencode", "omp"]), "real process agent list mismatch")
+            // A new home has no instance until the user chooses one, yet lists
+            // every agent Ottam supports.
+            try expect(agents.agents.isEmpty, "real process agent list mismatch")
+            try expect(
+                Set(["claude", "codex", "opencode", "omp", "agy"]).isSubset(of: Set(agents.harnesses.map(\.harnessID))),
+                "real process harness list mismatch"
+            )
         }
 
         // Cold-start concurrency: simultaneous first requests must share one core

@@ -2786,16 +2786,6 @@ public struct AgentEmptyResult: Codable, Equatable, Sendable {
     public init() {}
 }
 
-public struct AgentSetLayoutParams: Codable, Equatable, Sendable {
-    public var agentID: AgentID
-    public var layout: AgentHomeKind
-
-    public init(agentID: AgentID, layout: AgentHomeKind) {
-        self.agentID = agentID
-        self.layout = layout
-    }
-}
-
 public struct AgentShutdownReadinessResult: Codable, Equatable, Sendable {
     public var ready: Bool
     public var waitingOn: [String]
@@ -3003,8 +2993,6 @@ public struct AgentAdapterPackage: Codable, Equatable, Sendable {
 }
 
 public struct AgentSummary: Codable, Equatable, Sendable {
-    /// Advisory snapshot; layout changes still enforce claiming transactionally.
-    public var canSetLayout: Bool?
     public var harnessID: String?
     public var label: String?
     public var homeKind: AgentHomeKind?
@@ -3029,7 +3017,6 @@ public struct AgentSummary: Codable, Equatable, Sendable {
     public var adapterPackage: AgentAdapterPackage?
 
     public init(
-        canSetLayout: Bool? = nil,
         harnessID: String? = nil,
         label: String? = nil,
         homeKind: AgentHomeKind? = nil,
@@ -3046,7 +3033,6 @@ public struct AgentSummary: Codable, Equatable, Sendable {
         adapter: AgentAdapterStatus,
         adapterPackage: AgentAdapterPackage? = nil
     ) {
-        self.canSetLayout = canSetLayout
         self.harnessID = harnessID
         self.label = label
         self.homeKind = homeKind
@@ -3065,7 +3051,6 @@ public struct AgentSummary: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case canSetLayout
         case harnessID
         case label
         case homeKind
@@ -3085,7 +3070,6 @@ public struct AgentSummary: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        canSetLayout = try container.decodeIfPresent(Bool.self, forKey: .canSetLayout)
         harnessID = try container.decodeIfPresent(String.self, forKey: .harnessID)
         label = try container.decodeIfPresent(String.self, forKey: .label)
         homeKind = try container.decodeIfPresent(AgentHomeKind.self, forKey: .homeKind)

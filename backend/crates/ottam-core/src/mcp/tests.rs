@@ -1979,7 +1979,6 @@ mod proxied {
             harness_id: HarnessId(harness.into()),
             label: harness.into(),
             home,
-            claimed: true,
         });
         definition
     }

@@ -4006,7 +4006,6 @@ mod tests {
                     ("OPENCODE_CONFIG_DIR".into(), Some("/fixture/config".into())),
                 ]),
             },
-            claimed: true,
         });
         let existing = registry
             .definition(&AgentId::new("opencode.cli"))
@@ -4032,7 +4031,6 @@ mod tests {
                     Some(r#"{"model":"go/kimi","plugins":["/mine"]}"#.into()),
                 )]),
             },
-            claimed: true,
         });
         let inline = registry
             .definition(&AgentId::new("opencode.inline"))
@@ -4065,7 +4063,6 @@ mod tests {
                     ),
                 ]),
             },
-            claimed: true,
         });
         registry
             .prepare_home(&AgentId::new("opencode.mine"))
@@ -4131,7 +4128,6 @@ mod tests {
                 path: "/fixture/.omp/agent".into(),
                 environment: BTreeMap::from([("PI_CODING_AGENT_DIR".into(), None)]),
             },
-            claimed: true,
         });
         let existing = registry
             .definition(&AgentId::new("omp.cli"))
@@ -4241,7 +4237,6 @@ mod tests {
                 path: shared.path().into(),
                 environment: BTreeMap::from([("CLAUDE_CONFIG_DIR".into(), None)]),
             },
-            claimed: false,
         });
         let definition = registry.definition(&id).unwrap();
         assert_eq!(definition.harness_id(), "claude");
@@ -4328,7 +4323,6 @@ mod tests {
                 path: custom.path().into(),
                 environment: BTreeMap::new(),
             },
-            claimed: false,
         });
         let definition = registry.definition(&existing).unwrap();
         assert_eq!(registry.agent_home(&existing), Some(custom.path().into()));
@@ -4425,7 +4419,6 @@ mod tests {
                 path: shared.path().into(),
                 environment: BTreeMap::new(),
             },
-            claimed: false,
         });
         let adapter = registry.get_or_start(&id).await.unwrap();
         let lock = shared
@@ -4581,7 +4574,6 @@ mod tests {
                 path: home.path().into(),
                 environment: BTreeMap::new(),
             },
-            claimed: true,
         });
         let initial = registry.get_or_start(&id).await.unwrap();
         registry.recheck_existing_auth(&id).await.unwrap();
@@ -4699,7 +4691,6 @@ mod tests {
                     Some(missing.to_string_lossy().into()),
                 )]),
             },
-            claimed: false,
         });
         assert!(registry.prepare_home(&id).is_err());
         assert!(!missing.exists());
@@ -4737,7 +4728,6 @@ mod tests {
             harness_id: super::super::HarnessId("codex".into()),
             label: "CLI".into(),
             home: cli,
-            claimed: false,
         });
         assert!(registry.purge_home(&id, &[]).is_err());
         assert!(home.join("credentials").exists());
@@ -4759,7 +4749,6 @@ mod tests {
                     path: alias,
                     environment: BTreeMap::new(),
                 },
-                claimed: false,
             });
             assert!(registry.purge_home(&id, &[]).is_err());
         }

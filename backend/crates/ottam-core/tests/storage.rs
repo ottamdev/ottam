@@ -235,7 +235,8 @@ async fn baseline_has_exact_target_tables_integrity_and_connection_pragmas() {
             "00000000000000",
             "00000000000001",
             "00000000000002",
-            "00000000000003"
+            "00000000000003",
+            "00000000000004"
         ]
     );
 }
@@ -277,7 +278,7 @@ async fn a_home_before_worktrees_upgrades_with_plain_sources() {
 
     assert!(home
         .path()
-        .join("ottam-before-00000000000003.sqlite")
+        .join("ottam-before-00000000000004.sqlite")
         .is_file());
     let source = database
         .run("test.afterWorktrees", move |connection| {
@@ -296,7 +297,8 @@ async fn a_home_before_worktrees_upgrades_with_plain_sources() {
             "00000000000000",
             "00000000000001",
             "00000000000002",
-            "00000000000003"
+            "00000000000003",
+            "00000000000004"
         ]
     );
 }
@@ -349,7 +351,7 @@ async fn baseline_home_upgrades_to_the_unseen_run_marker() {
     let database = Database::open(home.path().to_path_buf()).expect("upgrades the home");
     assert!(home
         .path()
-        .join("ottam-before-00000000000003.sqlite")
+        .join("ottam-before-00000000000004.sqlite")
         .is_file());
 
     let workspace_id = WorkspaceId::try_from(workspace.as_str()).unwrap();
@@ -426,7 +428,8 @@ async fn baseline_home_upgrades_to_the_unseen_run_marker() {
             "00000000000000",
             "00000000000001",
             "00000000000002",
-            "00000000000003"
+            "00000000000003",
+            "00000000000004"
         ]
     );
     assert!(untouched.is_empty(), "the upgrade leaves no marker");
@@ -503,7 +506,7 @@ async fn baseline_home_upgrades_to_session_model_columns() {
 
     assert!(home
         .path()
-        .join("ottam-before-00000000000003.sqlite")
+        .join("ottam-before-00000000000004.sqlite")
         .is_file());
     let mut connection =
         SqliteConnection::establish(path.to_string_lossy().as_ref()).expect("opens SQLite");
@@ -513,7 +516,8 @@ async fn baseline_home_upgrades_to_session_model_columns() {
             "00000000000000",
             "00000000000001",
             "00000000000002",
-            "00000000000003"
+            "00000000000003",
+            "00000000000004"
         ]
     );
     let kept = diesel::sql_query(
@@ -637,7 +641,7 @@ fn pending_migration_is_backed_up_before_it_runs() {
     assert!(Database::open(home.path().to_path_buf()).is_err());
 
     // Named for the newest migration the binary embeds.
-    let backup = home.path().join("ottam-before-00000000000003.sqlite");
+    let backup = home.path().join("ottam-before-00000000000004.sqlite");
     assert!(backup.is_file());
     let coordinated = std::fs::read_dir(home.path().join("backups"))
         .expect("lists coordinated backups")

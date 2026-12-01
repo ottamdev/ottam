@@ -204,7 +204,7 @@ private struct ChatAgentSetupLanding: View {
                         .textSelection(.enabled)
                 }
             } else {
-                Button("Open Agent Settings…") {
+                Button("Set Up an Agent…") {
                     runtime?.pendingSettingsPane = .agents
                     openWindow(id: "settings")
                 }
@@ -430,7 +430,7 @@ private struct ChatRoundedComposer: View {
                     // mounting a send button that silently refuses. A plain
                     // Button, so the macOS 26 menu-flash constraint above
                     // doesn't apply.
-                    Button("Set Up Agents") {
+                    Button("Set Up an Agent…") {
                         runtime?.pendingSettingsPane = .agents
                         openWindow(id: "settings")
                     }

@@ -51,7 +51,6 @@
     ],
     "agents": [
       {
-        "canSetLayout": true,
         "harnessID": "codex",
         "label": "Codex",
         "homeKind": "managed",

@@ -1761,7 +1761,6 @@ mod tests {
                         None,
                     )]),
                 },
-                claimed: false,
             });
         assert!(harness
             .service
@@ -1821,7 +1820,6 @@ mod tests {
             harness_id: crate::agent::HarnessId(first.0.clone()),
             label: "Second".into(),
             home: crate::agent::HomeLayout::Managed,
-            claimed: true,
         });
         let sign_in_second = |service: Arc<AgentSignInService>| {
             let agent_id = AgentID(second.0.clone());
@@ -1936,7 +1934,6 @@ mod tests {
                 path: home.path().into(),
                 environment: std::collections::BTreeMap::new(),
             },
-            claimed: false,
         });
         registry.get_or_start(&agent_id).await.unwrap();
         harness.factory.adapters()[0]

@@ -2,7 +2,7 @@
 
 Clones the source home's installed adapters and managed Node with APFS
 clonefile (`cp -c`, never a symlink: core rewrites install roots), then
-points each agent whose CLI setup is detected at that setup. Credentials stay
+adds an agent for each detected CLI setup. Credentials stay
 in the CLI's own home; managed agent homes are never copied, since their
 rotating refresh tokens would fork.
 
@@ -68,20 +68,16 @@ class Core:
 
 
 def use_cli_setups(core: Core) -> list[str]:
-    """Each detected CLI setup becomes the harness's agent: the seeded
-    unclaimed instance switches layout, as onboarding's CLI choice does."""
+    """Each detected CLI setup becomes an agent, as onboarding's CLI choice
+    makes one; a harness already attached to its setup is left alone."""
     setups = [setup for setup in core.call("agent.detectSetups")["setups"]
               if setup.get("available")]
-    agents = {agent["harnessID"]: agent for agent in core.call("agent.list")["agents"]}
+    attached = {agent["harnessID"] for agent in core.call("agent.list")["agents"]
+                if agent.get("homeKind") == "existing"}
     used = []
     for setup in setups:
         harness = setup["harnessID"]
-        agent = agents.get(harness)
-        if agent and agent.get("homeKind") == "existing":
-            pass
-        elif agent and agent.get("canSetLayout"):
-            core.call("agent.setLayout", {"agentID": agent["agentID"], "layout": "existing"})
-        else:
+        if harness not in attached:
             core.call("agent.create", {"harnessID": harness, "layout": "existing"})
         used.append(f"{setup.get('displayName', harness)} ({setup.get('path', '?')})")
     return used

@@ -479,7 +479,6 @@ pub fn engine_prepare_response_fixture() -> EnginePrepareResponse {
 
 pub fn agent_summary_fixture() -> AgentSummary {
     AgentSummary {
-        can_set_layout: Some(true),
         harness_id: Some("codex".into()),
         label: Some("Codex".into()),
         home_kind: Some(AgentHomeKind::Managed),
@@ -783,26 +782,6 @@ pub fn agent_delete_request_fixture() -> ProtocolRequest<AgentDeleteParams> {
             agent_id: AgentID("claude.profile".into()),
             purge: false,
             operation_key: "delete-profile".into(),
-        },
-    )
-}
-
-pub fn agent_set_layout_request_fixture() -> ProtocolRequest<AgentSetLayoutParams> {
-    ProtocolRequest::new(
-        RequestID::Number(422),
-        METHOD_AGENT_SET_LAYOUT,
-        AgentSetLayoutParams {
-            agent_id: AgentID("codex".into()),
-            layout: AgentHomeKind::Existing,
-        },
-    )
-}
-
-pub fn agent_set_layout_response_fixture() -> ProtocolResponse<AgentInstanceResult> {
-    ProtocolResponse::success(
-        RequestID::Number(422),
-        AgentInstanceResult {
-            agent_id: AgentID("codex".into()),
         },
     )
 }

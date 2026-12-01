@@ -312,6 +312,7 @@ impl AgentServer {
         bridge
             .model_catalog()
             .restore_probed_auth(&bridge.registry());
+        agents::seed_retirement::retire_unused_seeds(&self.database, bridge).await;
         // Before any request is read, so `attention.list` answers with the
         // unseen conversations an earlier session left.
         bridge

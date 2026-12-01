@@ -167,7 +167,6 @@ async fn payload_replay_retains_shared_adapter_after_caller_cancellation_until_r
             path: home.path().into(),
             environment: Default::default(),
         },
-        claimed: true,
     });
     let owned = fake.clone();
     let path = home.path().to_owned();
@@ -246,7 +245,6 @@ async fn payload_replay_retries_cancelled_shared_shutdown_without_starting_again
             path: home.path().into(),
             environment: Default::default(),
         },
-        claimed: true,
     });
     fake.cancel_shutdown_once.store(true, Ordering::SeqCst);
     tokio::time::timeout(

@@ -11,7 +11,6 @@ pub const METHOD_AGENT_DETECT_SETUPS: &str = "agent.detectSetups";
 pub const METHOD_AGENT_CREATE: &str = "agent.create";
 pub const METHOD_AGENT_RENAME: &str = "agent.rename";
 pub const METHOD_AGENT_DELETE: &str = "agent.delete";
-pub const METHOD_AGENT_SET_LAYOUT: &str = "agent.setLayout";
 pub const METHOD_AGENT_SHUTDOWN_READINESS: &str = "agent.shutdownReadiness";
 pub const METHOD_AGENT_PREPARE_SHUTDOWN: &str = "agent.prepareShutdown";
 pub const METHOD_AGENT_CANCEL_SHUTDOWN: &str = "agent.cancelShutdown";
@@ -55,14 +54,6 @@ pub struct AgentDeleteParams {
     #[serde(default)]
     pub purge: bool,
     pub operation_key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentSetLayoutParams {
-    #[serde(rename = "agentID")]
-    pub agent_id: AgentID,
-    pub layout: AgentHomeKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -373,9 +364,6 @@ pub struct AgentAdapterStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSummary {
-    /// Advisory snapshot; layout changes still enforce claiming transactionally.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub can_set_layout: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "harnessID")]
     pub harness_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -280,7 +280,6 @@ mod tests {
                 harness_id: crate::agent::HarnessId("codex".into()),
                 label: label.into(),
                 home: crate::agent::HomeLayout::Managed,
-                claimed: true,
             });
             harness_engine(
                 definition,

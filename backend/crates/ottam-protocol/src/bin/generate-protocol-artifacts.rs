@@ -88,8 +88,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         agent_rename_request_fixture,
         agent_delete_request_fixture,
         agent_create_response_fixture,
-        agent_set_layout_request_fixture,
-        agent_set_layout_response_fixture,
         agent_shutdown_readiness_request_fixture,
         agent_shutdown_readiness_response_fixture,
         agent_prepare_shutdown_request_fixture,

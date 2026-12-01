@@ -54,7 +54,7 @@ public actor LocalProcessConnection: AgentConnection {
         let result: Result = try await connection.request(method: method, params: params)
         if let readiness = result as? AgentShutdownReadinessResult {
             refreshProtection.update(paths: readiness.refreshLockPaths, hasSharedHomes: readiness.hasSharedHomes)
-        } else if ["agent.list", "engine.list", "agent.create", "agent.setLayout"].contains(method),
+        } else if ["agent.list", "engine.list", "agent.create"].contains(method),
                   let readiness: AgentShutdownReadinessResult = try? await connection.request(method: "agent.shutdownReadiness", params: AgentListParams()) {
             refreshProtection.update(paths: readiness.refreshLockPaths, hasSharedHomes: readiness.hasSharedHomes)
         }

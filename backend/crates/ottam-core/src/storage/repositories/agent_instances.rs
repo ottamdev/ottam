@@ -1,7 +1,7 @@
 use crate::agent::{AgentId, AgentInstance, HarnessId, HomeLayout};
 use crate::storage::StorageError;
 use diesel::prelude::*;
-use diesel::sql_types::{BigInt, Nullable, Text};
+use diesel::sql_types::{BigInt, Text};
 
 #[derive(QueryableByName)]
 struct InstanceRow {
@@ -13,8 +13,6 @@ struct InstanceRow {
     label: String,
     #[diesel(sql_type = Text)]
     home_json: String,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    claimed_at: Option<i64>,
 }
 
 impl InstanceRow {
@@ -27,14 +25,75 @@ impl InstanceRow {
             harness_id: HarnessId(self.harness_id),
             label: self.label,
             home,
-            claimed: self.claimed_at.is_some(),
         })
     }
 }
 
 pub struct AgentInstanceRepository;
 
+/// The managed profiles the baseline migration inserted for every home, with
+/// `created_at = 0`. Core no longer creates instances nobody chose; startup
+/// retires these once (`server::agents::seed_retirement`).
+const BASELINE_SEEDS: [&str; 4] = ["claude", "codex", "opencode", "omp"];
+
+/// Whether a run, session, or named agent ever referenced the instance.
+const REFERENCED: &str = "EXISTS (SELECT 1 FROM conversation_runs WHERE engine_id = agent_instances.id) \
+    OR EXISTS (SELECT 1 FROM agent_sessions WHERE engine_id = agent_instances.id) \
+    OR EXISTS (SELECT 1 FROM named_agents WHERE engine_id = agent_instances.id)";
+
 impl AgentInstanceRepository {
+    /// Live baseline seeds in their seeded managed layout that no run,
+    /// session, or named agent ever referenced.
+    pub fn unreferenced_seeds(
+        connection: &mut SqliteConnection,
+    ) -> Result<Vec<AgentInstance>, StorageError> {
+        let mut seeds = Vec::new();
+        for instance in Self::list(connection)? {
+            if BASELINE_SEEDS.contains(&instance.id.0.as_str())
+                && Self::is_unreferenced_seed(connection, &instance.id.0)?
+            {
+                seeds.push(instance);
+            }
+        }
+        Ok(seeds)
+    }
+
+    /// Hard-deletes a seed nothing referenced, rechecking in the same
+    /// transaction. Nothing points at it, so no tombstone is kept. Answers
+    /// whether a row went away.
+    pub fn retire_seed(connection: &mut SqliteConnection, id: &str) -> Result<bool, StorageError> {
+        if !BASELINE_SEEDS.contains(&id) {
+            return Ok(false);
+        }
+        connection.immediate_transaction(|connection| {
+            if !Self::is_unreferenced_seed(connection, id)? {
+                return Ok(false);
+            }
+            Ok(diesel::sql_query("DELETE FROM agent_instances WHERE id = ?")
+                .bind::<Text, _>(id)
+                .execute(connection)?
+                > 0)
+        })
+    }
+
+    fn is_unreferenced_seed(
+        connection: &mut SqliteConnection,
+        id: &str,
+    ) -> Result<bool, StorageError> {
+        #[derive(QueryableByName)]
+        struct Count {
+            #[diesel(sql_type = BigInt)]
+            count: i64,
+        }
+        let count = diesel::sql_query(format!(
+            "SELECT COUNT(*) AS count FROM agent_instances WHERE id = ? AND created_at = 0 \
+             AND deleted_at IS NULL AND home_json = '{{\"kind\":\"managed\"}}' AND NOT ({REFERENCED})"
+        ))
+        .bind::<Text, _>(id)
+        .get_result::<Count>(connection)?;
+        Ok(count.count > 0)
+    }
+
     /// Removed attachments still identify CLI homes we must never purge.
     pub fn retained_cli_homes(
         connection: &mut SqliteConnection,
@@ -88,7 +147,7 @@ impl AgentInstanceRepository {
             diesel::sql_query("INSERT INTO agent_instances (id,harness_id,label,home_json,created_at) VALUES (?,?,?,?,?)")
                 .bind::<Text,_>(&id).bind::<Text,_>(harness).bind::<Text,_>(&label)
                 .bind::<Text,_>(encode(&HomeLayout::Managed)?).bind::<BigInt,_>(chrono::Utc::now().timestamp_millis()).execute(connection)?;
-            Ok(AgentInstance { id: AgentId(id), harness_id: HarnessId(harness.into()), label, home: HomeLayout::Managed, claimed: false })
+            Ok(AgentInstance { id: AgentId(id), harness_id: HarnessId(harness.into()), label, home: HomeLayout::Managed })
         })
     }
 
@@ -173,32 +232,8 @@ impl AgentInstanceRepository {
     }
 
     pub fn list(connection: &mut SqliteConnection) -> Result<Vec<AgentInstance>, StorageError> {
-        diesel::sql_query("SELECT id, harness_id, label, home_json, claimed_at FROM agent_instances WHERE deleted_at IS NULL ORDER BY created_at, id")
+        diesel::sql_query("SELECT id, harness_id, label, home_json FROM agent_instances WHERE deleted_at IS NULL ORDER BY created_at, id")
             .load::<InstanceRow>(connection)?.into_iter().map(InstanceRow::decode).collect()
-    }
-
-    pub fn set_layout(
-        connection: &mut SqliteConnection,
-        id: &str,
-        home: &HomeLayout,
-    ) -> Result<AgentInstance, StorageError> {
-        connection.immediate_transaction(|connection| {
-            let instances = Self::list(connection)?;
-            let current = instances.iter().find(|instance| instance.id.0 == id)
-                .ok_or_else(|| StorageError::not_found("agent instance"))?;
-            validate_home(&current.harness_id.0, home)?;
-            if instances.iter().any(|instance| instance.id.0 != id && instance.harness_id == current.harness_id && same_existing_home(&current.harness_id.0, &instance.home, home)) {
-                return Err(StorageError::new("agentHomeAlreadyAdded", "This CLI setup is already added. Use its existing instance."));
-            }
-            let home_json = encode(home)?;
-            let changed = diesel::sql_query("UPDATE agent_instances SET home_json = ? WHERE id = ? AND claimed_at IS NULL AND deleted_at IS NULL")
-                .bind::<Text, _>(home_json).bind::<Text, _>(id).execute(connection)?;
-            if changed == 0 {
-                return Err(StorageError::new("agentLayoutClaimed", "This setup already has conversations and must keep its home. Use its current instance or add a different supported setup."));
-            }
-            Self::list(connection)?.into_iter().find(|instance| instance.id.0 == id)
-                .ok_or_else(|| StorageError::not_found("agent instance"))
-        })
     }
 
     /// The same transaction serializes duplicate additions from different windows.
@@ -234,7 +269,7 @@ impl AgentInstanceRepository {
                 .bind::<Text, _>(&id).bind::<Text, _>(harness_id).bind::<Text, _>(&label)
                 .bind::<Text, _>(encode(home)?).bind::<BigInt, _>(chrono::Utc::now().timestamp_millis())
                 .execute(connection)?;
-            Ok(AgentInstance { id: AgentId(id), harness_id: HarnessId(harness_id.into()), label, home: home.clone(), claimed: false })
+            Ok(AgentInstance { id: AgentId(id), harness_id: HarnessId(harness_id.into()), label, home: home.clone() })
         })
     }
 }
@@ -471,18 +506,9 @@ mod tests {
     }
 
     #[test]
-    fn agent_instances_preserve_seeds_and_reuse_same_home() {
+    fn add_existing_reuses_the_same_home() {
         let mut connection = database();
-        let seeds = AgentInstanceRepository::list(&mut connection).unwrap();
-        let mut harnesses: Vec<_> = seeds
-            .iter()
-            .map(|instance| instance.harness_id.0.as_str())
-            .collect();
-        harnesses.sort_unstable();
-        assert_eq!(harnesses, ["claude", "codex", "omp", "opencode"]);
-        assert!(seeds
-            .iter()
-            .all(|instance| instance.home == HomeLayout::Managed && !instance.claimed));
+        let before = AgentInstanceRepository::list(&mut connection).unwrap().len();
         let home = tempfile::tempdir().unwrap();
         let first = AgentInstanceRepository::add_existing(
             &mut connection,
@@ -500,73 +526,62 @@ mod tests {
         .unwrap();
         assert_eq!(first, duplicate);
         assert_eq!(
-            AgentInstanceRepository::list(&mut connection)
-                .unwrap()
-                .len(),
-            5
+            AgentInstanceRepository::list(&mut connection).unwrap().len(),
+            before + 1
         );
     }
 
     #[test]
-    fn agent_instances_claim_runs_and_sessions_before_layout_can_change() {
+    fn only_unreferenced_managed_seeds_are_retirement_candidates() {
         let mut connection = database();
-        connection.batch_execute("INSERT INTO conversation_runs (id,workspace_id,conversation_id,engine_id,status,queued_at,origin) VALUES ('r','w','c','codex','queued',42,'user');").unwrap();
         let home = tempfile::tempdir().unwrap();
-        assert!(AgentInstanceRepository::set_layout(
-            &mut connection,
-            "codex",
-            &existing(home.path(), None)
-        )
-        .is_err());
-        connection.batch_execute("INSERT INTO agent_sessions (id,workspace_id,conversation_id,engine_id,source_scope_fingerprint,status,created_at,last_used_at) VALUES ('s','w','c','claude','scope','active',43,43);").unwrap();
-        assert!(AgentInstanceRepository::set_layout(
-            &mut connection,
-            "claude",
-            &existing(home.path(), None)
-        )
-        .is_err());
-        let instances = AgentInstanceRepository::list(&mut connection).unwrap();
-        assert!(instances
-            .iter()
-            .filter(|instance| !matches!(instance.harness_id.0.as_str(), "opencode" | "omp"))
-            .all(|instance| instance.claimed));
+        let existing_home = encode(&existing(home.path(), None)).unwrap();
+        connection.batch_execute(&format!("
+            INSERT INTO conversation_runs (id,workspace_id,conversation_id,engine_id,status,queued_at,origin) VALUES ('r','w','c','omp','completed',42,'user');
+            INSERT INTO agent_sessions (id,workspace_id,conversation_id,engine_id,source_scope_fingerprint,status,created_at,last_used_at) VALUES ('s','w','c','claude','scope','active',43,43);
+            INSERT INTO named_agents (id,name,engine_id,created_at,updated_at) VALUES ('n','Ada','opencode',44,44);
+            UPDATE agent_instances SET home_json='{existing_home}' WHERE id='codex';
+        ")).unwrap();
+        assert!(AgentInstanceRepository::unreferenced_seeds(&mut connection)
+            .unwrap()
+            .is_empty());
+        for id in ["claude", "codex", "opencode", "omp"] {
+            assert!(!AgentInstanceRepository::retire_seed(&mut connection, id).unwrap());
+        }
+        assert_eq!(AgentInstanceRepository::list(&mut connection).unwrap().len(), 4);
     }
 
     #[test]
-    fn concurrent_conversation_claim_prevents_layout_change_atomically() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("claims.sqlite");
-        let url = path.to_string_lossy().into_owned();
-        let mut connection = SqliteConnection::establish(&url).unwrap();
-        connection
-            .run_pending_migrations(crate::storage::database::MIGRATIONS)
-            .unwrap();
-        connection.batch_execute("PRAGMA busy_timeout=3000; INSERT INTO workspaces VALUES ('w','Workspace',0,0,0,NULL); INSERT INTO conversations (id,workspace_id,working_root_kind,title,created_at,updated_at) VALUES ('c','w','workspaceFiles','Conversation',0,0);").unwrap();
-        let (claimed_tx, claimed_rx) = std::sync::mpsc::channel();
-        let writer = std::thread::spawn(move || {
-            let mut writer = SqliteConnection::establish(&url).unwrap();
-            writer.batch_execute("PRAGMA busy_timeout=3000;").unwrap();
-            writer.immediate_transaction::<_, diesel::result::Error, _>(|writer| {
-                writer.batch_execute("INSERT INTO conversation_runs (id,workspace_id,conversation_id,engine_id,status,queued_at,origin) VALUES ('r','w','c','codex','queued',42,'user');")?;
-                claimed_tx.send(()).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                Ok(())
-            }).unwrap();
-        });
-        claimed_rx.recv().unwrap();
-        let result = AgentInstanceRepository::set_layout(
-            &mut connection,
-            "codex",
-            &existing(root.path(), None),
-        );
-        writer.join().unwrap();
-        assert!(result.is_err());
-        let codex = AgentInstanceRepository::list(&mut connection)
+    fn retiring_an_untouched_seed_removes_its_row_and_spares_chosen_profiles() {
+        let mut connection = database();
+        let chosen =
+            AgentInstanceRepository::create_managed(&mut connection, "codex", "Codex").unwrap_err();
+        assert_eq!(chosen.kind, "duplicateAgentLabel");
+        let candidates: Vec<_> = AgentInstanceRepository::unreferenced_seeds(&mut connection)
             .unwrap()
             .into_iter()
-            .find(|instance| instance.id.0 == "codex")
-            .unwrap();
-        assert!(codex.claimed);
-        assert_eq!(codex.home, HomeLayout::Managed);
+            .map(|instance| instance.id.0)
+            .collect();
+        assert_eq!(candidates, ["claude", "codex", "omp", "opencode"]);
+        for id in &candidates {
+            assert!(AgentInstanceRepository::retire_seed(&mut connection, id).unwrap());
+        }
+        assert!(AgentInstanceRepository::list(&mut connection).unwrap().is_empty());
+        assert!(!AgentInstanceRepository::is_deleted(&mut connection, "codex").unwrap());
+        let profile =
+            AgentInstanceRepository::create_managed(&mut connection, "codex", "Codex").unwrap();
+        assert!(!AgentInstanceRepository::retire_seed(&mut connection, &profile.id.0).unwrap());
+        assert_eq!(
+            AgentInstanceRepository::list(&mut connection).unwrap(),
+            [profile]
+        );
+    }
+
+    #[test]
+    fn a_deleted_seed_is_not_retired_again() {
+        let mut connection = database();
+        AgentInstanceRepository::delete(&mut connection, "codex").unwrap();
+        assert!(!AgentInstanceRepository::retire_seed(&mut connection, "codex").unwrap());
+        assert!(AgentInstanceRepository::is_deleted(&mut connection, "codex").unwrap());
     }
 }

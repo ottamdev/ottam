@@ -1,5 +1,5 @@
 use super::AgentRuntimeBridge;
-use crate::agent::{setup_detection, AgentId, HomeLayout};
+use crate::agent::{setup_detection, AgentId};
 use crate::server::{
     outbound::ConnectionId,
     request_params::{decode_params, InvalidParamsLog},
@@ -180,15 +180,7 @@ impl AgentServer {
                             ),
                         };
                     }
-                    change_layout(
-                        database,
-                        task_bridge,
-                        request.id,
-                        None,
-                        params.harness_id,
-                        params.layout,
-                    )
-                    .await
+                    add_cli_setup(database, task_bridge, request.id, params.harness_id).await
                 }
                 METHOD_AGENT_RENAME => {
                     let params = match decode_params::<AgentRenameParams>(
@@ -241,33 +233,6 @@ impl AgentServer {
                         Err(response) => return response,
                     };
                     delete_instance(database, task_bridge, request.id, params).await
-                }
-                METHOD_AGENT_SET_LAYOUT => {
-                    let params = match decode_params::<AgentSetLayoutParams>(
-                        &request,
-                        InvalidParamsLog::Silent,
-                    ) {
-                        Ok(params) => params,
-                        Err(response) => return response,
-                    };
-                    let definition = match task_bridge
-                        .registry()
-                        .definition(&AgentId(params.agent_id.0.clone()))
-                    {
-                        Ok(definition) => definition,
-                        Err(error) => {
-                            return super::wire::harness_error_response(request.id, error)
-                        }
-                    };
-                    change_layout(
-                        database,
-                        task_bridge,
-                        request.id,
-                        Some(params.agent_id),
-                        definition.harness_id().into(),
-                        params.layout,
-                    )
-                    .await
                 }
                 _ => error_response(request.id, -32601, "Unknown instance method"),
             }
@@ -386,101 +351,39 @@ async fn delete_instance(
     }
 }
 
-async fn change_layout(
+/// Attaches the user's detected CLI setup, or answers the instance already
+/// attached to that home.
+async fn add_cli_setup(
     database: Database,
     bridge: Arc<AgentRuntimeBridge>,
     request_id: RequestID,
-    agent_id: Option<AgentID>,
     harness: String,
-    layout: AgentHomeKind,
 ) -> Value {
     let Some(title) = crate::agent::existing_setup(&harness).map(|setup| setup.title) else {
         return error_response(request_id, -32602, "Unsupported setup harness");
     };
-    let home = if layout == AgentHomeKind::Existing {
-        let harness = harness.clone();
-        match tokio::task::spawn_blocking(move || setup_detection::detect(&harness)).await {
-            Ok(Ok(setup)) if setup.summary.available => setup.layout,
-            Ok(Ok(_)) => {
-                return error_response(
-                    request_id,
-                    -32000,
-                    "Your CLI setup is missing or unreadable.",
-                )
-            }
-            Ok(Err(error)) => return super::wire::harness_error_response(request_id, error),
-            Err(_) => return error_response(request_id, -32000, "Setup detection failed"),
+    let detect = harness.clone();
+    let home = match tokio::task::spawn_blocking(move || setup_detection::detect(&detect)).await {
+        Ok(Ok(setup)) if setup.summary.available => setup.layout,
+        Ok(Ok(_)) => {
+            return error_response(request_id, -32000, "Your CLI setup is missing or unreadable.")
         }
-    } else {
-        HomeLayout::Managed
+        Ok(Err(error)) => return super::wire::harness_error_response(request_id, error),
+        Err(_) => return error_response(request_id, -32000, "Setup detection failed"),
     };
     let registry = bridge.registry();
-    let _sign_in = if let Some(id) = &agent_id {
-        let sign_in = match bridge.sign_in_service() {
-            Ok(service) => service,
-            Err(error) => return super::wire::harness_error_response(request_id, error),
-        };
-        Some(match sign_in.guard_removal(id).await {
-            Ok(guard) => guard,
-            Err(error) => return super::wire::harness_error_response(request_id, error),
-        })
-    } else {
-        None
-    };
-    let _admission = if let Some(id) = &agent_id {
-        Some(
-            registry
-                .instance_admission(&AgentId(id.0.clone()))
-                .lock_owned()
-                .await,
-        )
-    } else {
-        None
-    };
     let _change = registry.instance_changes.lock().await;
     if let Err(error) = registry.validate_attachment(&home) {
         return super::wire::harness_error_response(request_id, error);
     }
-    if let Some(id) = &agent_id {
-        let check_id = id.0.clone();
-        let eligible = database
-            .run("agent.layout.check", move |connection| {
-                Ok(AgentInstanceRepository::list(connection)?
-                    .into_iter()
-                    .any(|instance| instance.id.0 == check_id && !instance.claimed))
-            })
-            .await;
-        let eligible = match eligible {
-            Ok(value) => value,
-            Err(error) => return error_response(request_id, -32000, error.to_string()),
-        };
-        if !eligible {
-            return error_response(
-                request_id,
-                -32000,
-                if layout == AgentHomeKind::Managed {
-                    "This CLI instance already has conversations and must keep its home. Use Create another profile on the provider page."
-                } else {
-                    "This instance already has conversations. Add your CLI setup instead."
-                },
-            );
-        }
-        if let Err(error) = registry.shutdown(&AgentId(id.0.clone())).await {
-            return super::wire::harness_error_response(request_id, error);
-        }
-    }
     let result = database
-        .run("agent.layout.change", move |connection| {
-            if let Some(id) = agent_id {
-                AgentInstanceRepository::set_layout(connection, &id.0, &home)
-            } else {
-                AgentInstanceRepository::add_existing(
-                    connection,
-                    &harness,
-                    &format!("{title} — Your setup"),
-                    &home,
-                )
-            }
+        .run("agent.create.existing", move |connection| {
+            AgentInstanceRepository::add_existing(
+                connection,
+                &harness,
+                &format!("{title} — Your setup"),
+                &home,
+            )
         })
         .await;
     match result {

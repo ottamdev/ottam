@@ -207,7 +207,6 @@ pub(super) fn map_definition(
     }
     let presentation = &definition.presentation;
     AgentSummary {
-        can_set_layout: None,
         harness_id: Some(definition.harness_id().into()),
         label: definition.instance_label(),
         home_kind: Some(if definition.existing_home().is_some() {
