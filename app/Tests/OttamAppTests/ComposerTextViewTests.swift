@@ -86,6 +86,93 @@ struct ComposerTextViewTests {
     }
 }
 
+/// Pasting into the composer when the attachment handler declines the image,
+/// as it does for an agent that takes no images. Each test uses a private
+/// pasteboard, never the user's clipboard.
+@Suite("Composer paste")
+@MainActor
+struct ComposerPasteTests {
+    /// Configured like the real composer: plain text, no graphics.
+    private func plainEditor() -> (editor: ComposerTextView, window: NSWindow) {
+        let frame = NSRect(x: 0, y: 0, width: 400, height: 100)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let editor = ComposerTextView(frame: frame)
+        editor.isRichText = false
+        editor.importsGraphics = false
+        window.contentView?.addSubview(editor)
+        window.makeFirstResponder(editor)
+        return (editor, window)
+    }
+
+    private func pasteboard(image: Bool, text: String?) throws -> NSPasteboard {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("ottam.test.paste.\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        if image {
+            let bitmap = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            #expect(pasteboard.setData(png, forType: .png))
+        }
+        if let text { #expect(pasteboard.setString(text, forType: .string)) }
+        return pasteboard
+    }
+
+    private func containsAttachment(_ editor: ComposerTextView) -> Bool {
+        guard let storage = editor.textStorage else { return false }
+        return storage.containsAttachments(in: NSRange(location: 0, length: storage.length))
+    }
+
+    @Test("a declined image with no text inserts nothing, and Paste stays offered")
+    func declinedImageInsertsNothing() throws {
+        let (editor, window) = plainEditor()
+        defer { window.close() }
+        let board = try pasteboard(image: true, text: nil)
+        defer { board.releaseGlobally() }
+        var offered = 0
+        editor.onAttach = { _ in offered += 1; return false }
+
+        editor.paste(from: board)
+
+        #expect(offered == 1)
+        #expect(editor.string.isEmpty)
+        #expect(!containsAttachment(editor))
+        // Narrowed only for the declined paste: ⌘V must still be offered for
+        // the next screenshot.
+        #expect(editor.readablePasteboardTypes.contains(.png))
+    }
+
+    @Test("a declined image pastes only the text it came with")
+    func declinedImageKeepsText() throws {
+        let (editor, window) = plainEditor()
+        defer { window.close() }
+        let board = try pasteboard(image: true, text: "caption")
+        defer { board.releaseGlobally() }
+        editor.onAttach = { _ in false }
+
+        editor.paste(from: board)
+
+        #expect(editor.string == "caption")
+        #expect(!containsAttachment(editor))
+    }
+
+    @Test("a claimed image inserts nothing into the text")
+    func claimedImageStaysOutOfText() throws {
+        let (editor, window) = plainEditor()
+        defer { window.close() }
+        let board = try pasteboard(image: true, text: "caption")
+        defer { board.releaseGlobally() }
+        editor.onAttach = { _ in true }
+
+        editor.paste(from: board)
+
+        #expect(editor.string.isEmpty)
+    }
+}
+
 @Suite("Composer primary action")
 @MainActor
 struct ChatComposerActionTests {

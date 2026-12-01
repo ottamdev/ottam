@@ -7,13 +7,35 @@ import SwiftUI
 /// can zoom out of the card the user actually clicked rather than fading in.
 let chatAttachmentRowSpace = "chat.attachmentRow"
 
-/// Drives the shared system Quick Look panel for one row of attachments.
+/// One local image file for the panel. `id` identifies the thing that was
+/// clicked, so clicking it again closes the panel and the zoom knows its origin.
+struct QuickLookImage: Equatable {
+    let id: String
+    let url: URL
+    let title: String
+}
+
+extension QuickLookImage {
+    /// Attachments are already real files at canonical paths.
+    init(_ attachment: ConversationAttachment) {
+        id = attachment.attachmentID.rawValue
+        url = URL(fileURLWithPath: attachment.path)
+        title = switch attachment.sourceKind {
+        case .pasted: "Pasted image"
+        default: (attachment.originPath as NSString?)?.lastPathComponent ?? "Attached image"
+        }
+    }
+}
+
+/// Drives the shared system Quick Look panel for one set of images: a row of
+/// attachments, or the transcript's inline Markdown images.
 ///
 /// `QLPreviewPanel` is controlled through the responder chain, not by direct
 /// ownership: the panel walks up from the key window's first responder looking
-/// for something that answers `acceptsPreviewPanelControl`. So the row plants an
-/// invisible `NSView` (`QuickLookAnchor` below) in the hierarchy and makes it
-/// first responder on click; this object holds the state that view vends.
+/// for something that answers `acceptsPreviewPanelControl`. So the owner plants
+/// an invisible `QuickLookAnchorView` in the hierarchy (through `QuickLookAnchor`
+/// in SwiftUI, `attach(_:)` in AppKit) and it becomes first responder on click;
+/// this object holds the state that view vends.
 @MainActor
 @Observable
 final class ChatAttachmentQuickLook {
@@ -21,40 +43,60 @@ final class ChatAttachmentQuickLook {
     /// by each card as it lays out, read once when the panel opens.
     var cardFrames: [String: CGRect] = [:]
 
-    fileprivate var items: [QuickLookAttachmentItem] = []
+    fileprivate var items: [QuickLookPreviewItem] = []
+    /// Zoom origin in window coordinates, asked for each time the panel
+    /// zooms, from an AppKit caller with no SwiftUI coordinate space to
+    /// report into. Nil from it means the image is no longer on screen, so
+    /// the panel fades. Replaces `cardFrames` when set.
+    @ObservationIgnored fileprivate var sourceFrame: ((String) -> NSRect?)?
     fileprivate var startIndex = 0
     fileprivate weak var anchor: QuickLookAnchorView?
 
+    /// Whether the shared panel is up, whoever controls it. Checked without
+    /// creating the panel.
+    static var isPanelVisible: Bool {
+        QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared()?.isVisible == true
+    }
+
     func present(_ attachments: [ConversationAttachment], startingAt index: Int) {
-        // Hand the panel the whole row, not just the clicked card, so the arrow
+        present(attachments.map(QuickLookImage.init), startingAt: index)
+    }
+
+    func present(
+        _ images: [QuickLookImage],
+        startingAt index: Int,
+        sourceFrame: ((String) -> NSRect?)? = nil
+    ) {
+        guard !images.isEmpty else { return }
+        // Hand the panel the whole set, not just the clicked image, so the arrow
         // keys move between a message's images the way they do in Finder.
-        let boundedIndex = max(0, min(index, attachments.count - 1))
-        let requestedID = attachments.indices.contains(boundedIndex)
-            ? attachments[boundedIndex].attachmentID.rawValue
-            : nil
-        let togglesCurrentItem = requestedID.map { anchor?.isPresenting(attachmentID: $0) ?? false }
-            ?? false
-        items = attachments.map(QuickLookAttachmentItem.init)
+        let boundedIndex = max(0, min(index, images.count - 1))
+        let togglesCurrentItem = anchor?.isPresenting(itemID: images[boundedIndex].id) ?? false
+        items = images.map(QuickLookPreviewItem.init)
+        self.sourceFrame = sourceFrame
         startIndex = boundedIndex
         anchor?.present(toggleCurrentItem: togglesCurrentItem)
     }
+
+    /// Installs an AppKit host's anchor. It must live in a view that outlasts
+    /// the preview: a reused collection item would drop the panel mid-preview.
+    func attach(_ view: QuickLookAnchorView) {
+        view.controller = self
+        anchor = view
+    }
 }
 
-/// One image, as Quick Look wants it. Attachments are already real files at
-/// canonical paths, which is the only thing `QLPreviewItem` needs.
-private final class QuickLookAttachmentItem: NSObject, QLPreviewItem {
+/// One image, as Quick Look wants it: a file URL is all `QLPreviewItem` needs.
+private final class QuickLookPreviewItem: NSObject, QLPreviewItem {
     let previewItemURL: URL?
     let previewItemTitle: String?
-    /// Kept so the anchor can map an item back to its card for the zoom origin.
-    let attachmentID: String
+    /// Kept so the anchor can map an item back to its source for the zoom origin.
+    let itemID: String
 
-    init(_ attachment: ConversationAttachment) {
-        previewItemURL = URL(fileURLWithPath: attachment.path)
-        previewItemTitle = switch attachment.sourceKind {
-        case .pasted: "Pasted image"
-        default: (attachment.originPath as NSString?)?.lastPathComponent ?? "Attached image"
-        }
-        attachmentID = attachment.attachmentID.rawValue
+    init(_ image: QuickLookImage) {
+        previewItemURL = image.url
+        previewItemTitle = image.title
+        itemID = image.id
     }
 }
 
@@ -68,14 +110,12 @@ struct QuickLookAnchor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> QuickLookAnchorView {
         let view = QuickLookAnchorView()
-        view.controller = controller
-        controller.anchor = view
+        controller.attach(view)
         return view
     }
 
     func updateNSView(_ view: QuickLookAnchorView, context: Context) {
-        view.controller = controller
-        controller.anchor = view
+        controller.attach(view)
     }
 }
 
@@ -90,14 +130,14 @@ final class QuickLookAnchorView: NSView, QLPreviewPanelDataSource, QLPreviewPane
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    func isPresenting(attachmentID: String) -> Bool {
+    func isPresenting(itemID: String) -> Bool {
         guard let panel = QLPreviewPanel.shared(),
               panel.isVisible,
               panel.dataSource as AnyObject? === self,
               let items = controller?.items,
               items.indices.contains(panel.currentPreviewItemIndex)
         else { return false }
-        return items[panel.currentPreviewItemIndex].attachmentID == attachmentID
+        return items[panel.currentPreviewItemIndex].itemID == itemID
     }
 
     func present(toggleCurrentItem: Bool) {
@@ -111,7 +151,11 @@ final class QuickLookAnchorView: NSView, QLPreviewPanelDataSource, QLPreviewPane
             return
         }
         if window?.firstResponder !== self {
-            previousResponder = window?.firstResponder
+            // Taking over from another anchor (another row, or the
+            // transcript's inline images) inherits what that one would have
+            // restored, so focus never lands back on an invisible anchor.
+            let current = window?.firstResponder
+            previousResponder = (current as? QuickLookAnchorView)?.previousResponder ?? current
             window?.makeFirstResponder(self)
         }
         if panel.isVisible {
@@ -137,6 +181,19 @@ final class QuickLookAnchorView: NSView, QLPreviewPanelDataSource, QLPreviewPane
         panel.currentPreviewItemIndex = controller?.startIndex ?? 0
     }
 
+    /// The anchor stays first responder while it controls the panel, so after
+    /// a click back in the window Esc arrives here rather than at the panel.
+    override func cancelOperation(_ sender: Any?) {
+        guard let panel = QLPreviewPanel.shared(),
+              panel.isVisible,
+              panel.dataSource as AnyObject? === self
+        else {
+            super.cancelOperation(sender)
+            return
+        }
+        panel.orderOut(nil)
+    }
+
     // MARK: - Responder-chain control
 
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
@@ -148,12 +205,15 @@ final class QuickLookAnchorView: NSView, QLPreviewPanelDataSource, QLPreviewPane
     }
 
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-        panel.dataSource = nil
-        panel.delegate = nil
-        if let previousResponder {
+        if panel.dataSource as AnyObject? === self { panel.dataSource = nil }
+        if panel.delegate as AnyObject? === self { panel.delegate = nil }
+        // Restore focus only while it is still ours. When another anchor is
+        // taking over it already holds first responder, and restoring here
+        // would pull focus out from under it and leave the panel ownerless.
+        if let previousResponder, window?.firstResponder === self {
             window?.makeFirstResponder(previousResponder)
-            self.previousResponder = nil
         }
+        previousResponder = nil
     }
 
     // MARK: - Data source
@@ -175,10 +235,11 @@ final class QuickLookAnchorView: NSView, QLPreviewPanelDataSource, QLPreviewPane
         _ panel: QLPreviewPanel!,
         sourceFrameOnScreenFor item: (any QLPreviewItem)!
     ) -> NSRect {
-        guard let item = item as? QuickLookAttachmentItem,
-              let frame = controller?.cardFrames[item.attachmentID],
-              let window
-        else { return .zero }
+        guard let item = item as? QuickLookPreviewItem, let controller, let window else { return .zero }
+        if let sourceFrame = controller.sourceFrame {
+            return sourceFrame(item.itemID).map(window.convertToScreen) ?? .zero
+        }
+        guard let frame = controller.cardFrames[item.itemID] else { return .zero }
         return window.convertToScreen(convert(frame, to: nil))
     }
 }

@@ -38,7 +38,7 @@ Options:
   --isolated    Force the stable worktree-specific development instance
   --status      Report only this checkout's selected instance
   --stop        Stop only this checkout's selected instance
-  --fresh       Recoverably rotate isolated state, then launch
+  --fresh       Recoverably rotate isolated state and preferences, then launch
   --onboarding  Show first-launch onboarding: skip seeding, OTTAM_ONBOARDING=1
   --chooser     Land in the Welcome window instead of the workspace
   --release     Build the staged app optimized (no DEBUG testing hooks)
@@ -241,10 +241,14 @@ fi
 if [ "$COMMAND" = "fresh" ]; then
   [ "$MODE" = "isolated" ] || fail_usage "--fresh is available only for isolated instances."
   stop_instance
+  BACKUP_DIR="$INSTANCE_ROOT/home.backup.$(date -u +%Y%m%dT%H%M%SZ)"
   if [ -d "$STATE_DIR" ]; then
-    BACKUP_DIR="$INSTANCE_ROOT/home.backup.$(date -u +%Y%m%dT%H%M%SZ)"
     mv "$STATE_DIR" "$BACKUP_DIR"
     echo "Rotated prior state to $BACKUP_DIR"
+  fi
+  if ! rotate_instance_preferences "$BACKUP_DIR"; then
+    echo "--fresh stopped before launch; anything already rotated is in $BACKUP_DIR." >&2
+    exit 1
   fi
 fi
 

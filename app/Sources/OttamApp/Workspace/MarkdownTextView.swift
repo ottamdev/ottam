@@ -363,6 +363,10 @@ final class ComposerTextView: NSTextView {
     /// *only* TIFF on the pasteboard.
     private static let attachableTypes: [NSPasteboard.PasteboardType] = [.png, .tiff, .fileURL]
 
+    /// Off only while a paste the attachment handler declined goes on to the
+    /// text system, so it can read text but never the image itself.
+    private var offersImageTypes = true
+
     /// Widened so AppKit will *offer* us the paste in the first place.
     ///
     /// `NSTextView` validates the Paste menu item by asking whether the
@@ -372,7 +376,9 @@ final class ComposerTextView: NSTextView {
     /// `paste(_:)`. Declaring the image types re-enables the item; `paste(_:)`
     /// below intercepts them before the text system tries to insert anything.
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-        super.readablePasteboardTypes + ComposerTextView.attachableTypes
+        offersImageTypes
+            ? super.readablePasteboardTypes + ComposerTextView.attachableTypes
+            : super.readablePasteboardTypes
     }
 
     /// Belt and braces for the same problem: some validation paths consult the
@@ -389,18 +395,32 @@ final class ComposerTextView: NSTextView {
     /// text system never offers image types to the reading path, so a pasted
     /// screenshot would be dropped before the composer could see it.
     override func paste(_ sender: Any?) {
-        let claimed = onAttach?(NSPasteboard.general) ?? false
+        paste(from: .general)
+    }
+
+    /// The whole of `paste(_:)`, on any pasteboard.
+    ///
+    /// A declined paste goes on to the text system without the image types:
+    /// they are readable only so Paste is offered at all, and the plain-text
+    /// view would otherwise insert the image inline, despite
+    /// `isRichText = false` and `importsGraphics = false`. So an image the
+    /// agent can't take leaves only the text it came with, if any.
+    func paste(from pasteboard: NSPasteboard) {
+        let claimed = onAttach?(pasteboard) ?? false
         ComposerTextView.logger.notice(
             """
             composer paste: hasHandler=\(self.onAttach != nil, privacy: .public) \
             claimed=\(claimed, privacy: .public) \
-            types=\(NSPasteboard.general.types?.map(\.rawValue).joined(separator: ",") ?? "nil", privacy: .public)
+            types=\(pasteboard.types?.map(\.rawValue).joined(separator: ",") ?? "nil", privacy: .public)
             """
         )
         if claimed {
             return
         }
-        super.paste(sender)
+        offersImageTypes = false
+        defer { offersImageTypes = true }
+        // What `NSTextView.paste(_:)` does, aimed at this pasteboard.
+        readSelection(from: pasteboard)
     }
 
     fileprivate static let logger = Logger(

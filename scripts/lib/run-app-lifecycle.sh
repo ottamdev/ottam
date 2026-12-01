@@ -576,3 +576,54 @@ stop_instance() {
   echo "Stopped owned PID: $pid"
   return 0
 }
+
+# Preferences live per bundle, outside the home, so rotating the home alone
+# leaves them naming state the new home never had (a saved agent pick then
+# reads as a removed agent). Export each domain into the backup, then delete
+# through `defaults` so cfprefsd cannot restore the old values. Isolated
+# bundles only: the canonical app's preferences are the user's.
+rotate_instance_preferences() {
+  local backup_dir="$1" host read_error
+  case "$MODE:$BUNDLE_IDENTIFIER" in
+    isolated:dev.ottam.Ottam.dev.?*) ;;
+    *)
+      echo "Refusing to rotate preferences for $BUNDLE_IDENTIFIER." >&2
+      return 64
+      ;;
+  esac
+  for host in any current; do
+    # Only a domain `defaults` reports missing is skipped ("Domain … not
+    # found", or "… does not exist" on older releases). Any other read
+    # failure, a missing `defaults` command included, stops --fresh rather
+    # than launching a new home with the old preferences.
+    if ! read_error="$(instance_defaults "$host" read "$BUNDLE_IDENTIFIER" 2>&1 >/dev/null)"; then
+      case "$read_error" in
+        *"Domain "*" not found"* | *"Domain "*" does not exist"*) continue ;;
+      esac
+      echo "Could not read $host-host preferences for $BUNDLE_IDENTIFIER: $read_error" >&2
+      return 1
+    fi
+    # Explicit failures: under `set -e` a bare failure here would end
+    # --fresh silently after the home already moved.
+    if ! mkdir -p "$backup_dir" \
+        || ! instance_defaults "$host" export "$BUNDLE_IDENTIFIER" "$backup_dir/preferences-$host-host.plist"; then
+      echo "Could not back up $host-host preferences for $BUNDLE_IDENTIFIER; left them in place." >&2
+      return 1
+    fi
+    if ! instance_defaults "$host" delete "$BUNDLE_IDENTIFIER"; then
+      echo "Backed up but could not delete $host-host preferences for $BUNDLE_IDENTIFIER." >&2
+      return 1
+    fi
+    echo "Rotated $host-host preferences to $backup_dir"
+  done
+}
+
+instance_defaults() {
+  local host="$1"
+  shift
+  if [ "$host" = current ]; then
+    defaults -currentHost "$@"
+  else
+    defaults "$@"
+  fi
+}

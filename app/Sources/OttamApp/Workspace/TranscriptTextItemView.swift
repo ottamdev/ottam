@@ -877,13 +877,12 @@ enum FileReference {
     }
 }
 
-private final class TranscriptLinkAccessibilityElement: NSAccessibilityElement {
-    var press: (() -> Void)?
+/// A link or image inside transcript text. `press` reports whether it acted.
+private final class TranscriptPressableAccessibilityElement: NSAccessibilityElement {
+    var press: (() -> Bool)?
 
     override func accessibilityPerformPress() -> Bool {
-        guard let press else { return false }
-        press()
-        return true
+        press?() ?? false
     }
 }
 
@@ -906,6 +905,10 @@ final class TranscriptTextItemView: NSView {
     var onSelectionCancelled: (() -> Void)?
     var onAttachmentLayoutChanged: (() -> Void)?
     var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// A click on a previewable image: every previewable image in this block,
+    /// the clicked one's index, and a lookup for an image's current frame in
+    /// window coordinates (nil once it is off screen or this view is reused).
+    var openImage: ([QuickLookImage], Int, @escaping (String) -> NSRect?) -> Void = { _, _, _ in }
 
     private var blockID: TranscriptBlockID?
     private var artifact: TranscriptTextRenderArtifact?
@@ -915,6 +918,8 @@ final class TranscriptTextItemView: NSView {
     private var selectedRange = NSRange(location: 0, length: 0)
     private var isDraggingSelection = false
     private var mouseDownIndex = 0
+    /// The previewable image the press began on, if any.
+    private var mouseDownImageID: String?
     /// Where the press began, in window coordinates, until the pointer moves
     /// past `selectionDragThreshold`; nil once the press is a drag.
     private var selectionDragOrigin: NSPoint?
@@ -930,7 +935,12 @@ final class TranscriptTextItemView: NSView {
         let lines: [(line: CTLine, origin: CGPoint)]
         let hasAttachments: Bool
     }
-    private var attributedLayoutCache: (size: CGSize, layout: CoreTextLayout)?
+    private var attributedLayoutCache: (size: CGSize, layout: CoreTextLayout)? {
+        didSet { imageSlotCache = nil }
+    }
+    /// Image frames for hit-testing, derived from `attributedLayoutCache` so
+    /// hovering does not walk every line on each mouse move.
+    private var imageSlotCache: (rect: NSRect, slots: [ImageSlot])?
     private var semanticAccessibilityChildren: [SemanticAccessibilityChild] = []
     private let imageLoader = MarkdownImageLoader()
 
@@ -947,6 +957,7 @@ final class TranscriptTextItemView: NSView {
         }
         return count
     }
+    var debugPreviewableImageFrames: [NSRect] { previewableSlots().map(\.frame) }
     var debugArtifactIdentity: ObjectIdentifier? { artifact.map(ObjectIdentifier.init) }
     var debugFadeOverlayIdentities: Set<ObjectIdentifier> {
         Set(fadeOverlays.values.map(ObjectIdentifier.init))
@@ -1056,6 +1067,8 @@ final class TranscriptTextItemView: NSView {
         onSelectionCancelled = nil
         onAttachmentLayoutChanged = nil
         openLink = { NSWorkspace.shared.open($0) }
+        openImage = { _, _, _ in }
+        mouseDownImageID = nil
         blockID = nil
         artifact = nil
         text = nil
@@ -1284,7 +1297,8 @@ final class TranscriptTextItemView: NSView {
             NSCursor.arrow.set()
             return
         }
-        (isOverLink(at: point) ? NSCursor.pointingHand : NSCursor.iBeam).set()
+        let clickable = isOverLink(at: point) || previewableSlot(at: point) != nil
+        (clickable ? NSCursor.pointingHand : NSCursor.iBeam).set()
     }
 
     /// After a drag ends the pointer may sit over a different block. That
@@ -1343,8 +1357,10 @@ final class TranscriptTextItemView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard attributed.length > 0 else { return }
         finalizeFades()
-        let index = characterIndex(at: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        let index = characterIndex(at: point)
         mouseDownIndex = index
+        mouseDownImageID = event.clickCount == 1 ? previewableSlot(at: point)?.id : nil
         let initialRange: NSRange?
         if event.clickCount == 2 {
             initialRange = wordRange(at: index)
@@ -1373,11 +1389,15 @@ final class TranscriptTextItemView: NSView {
         onSelectionEnded?(event)
         isDraggingSelection = false
         applyHoverCursorAfterRelease(with: event)
+        let pressedImageID = mouseDownImageID
+        mouseDownImageID = nil
+        guard event.clickCount == 1, selectedRange.length == 0 else { return }
+        let point = convert(event.locationInWindow, from: nil)
         // The press must land on the link's glyphs: one forwarded from a gap
-        // or gutter snaps to the nearest character, which may be a link.
-        if event.clickCount == 1, selectedRange.length == 0,
-           mouseDownIndex < attributed.length,
-           isOverLink(at: convert(event.locationInWindow, from: nil)),
+        // or gutter snaps to the nearest character, which may be a link. A
+        // linked image follows its link.
+        if mouseDownIndex < attributed.length,
+           isOverLink(at: point),
            let target = attributed.attribute(.link, at: mouseDownIndex, effectiveRange: nil) {
             if let url = TranscriptLinkTarget.resolve(
                 target,
@@ -1385,7 +1405,135 @@ final class TranscriptTextItemView: NSView {
             ) {
                 openLink(url)
             }
+        } else if let pressedImageID, previewableSlot(at: point)?.id == pressedImageID {
+            presentImage(id: pressedImageID)
         }
+    }
+
+    // MARK: Image preview
+
+    /// One drawn image attachment and where it sits.
+    private struct ImageSlot {
+        let attachment: MarkdownImageAttachment
+        let id: String
+        let frame: NSRect
+        let isLinked: Bool
+
+        /// Whether Quick Look can open it: a loaded local file that is not a
+        /// link (a linked image follows its link). Remote and `data:` images
+        /// have no file. The path is vetted again at open time.
+        var isPreviewable: Bool {
+            !isLinked && attachment.imageSize != nil && attachment.url.isFileURL
+        }
+
+        var quickLookImage: QuickLookImage {
+            let url = attachment.url
+            return QuickLookImage(
+                id: id,
+                url: url,
+                title: attachment.altText.isEmpty ? url.lastPathComponent : attachment.altText
+            )
+        }
+    }
+
+    /// Every laid-out image, in reading order. Cached with the layout, so
+    /// the hover path costs a lookup rather than a walk of every line.
+    private func imageSlots() -> [ImageSlot] {
+        guard let blockID, let rect = currentTextRect else { return [] }
+        if let imageSlotCache, imageSlotCache.rect == rect { return imageSlotCache.slots }
+        guard let layout = coreTextLayout(for: attributed, in: rect) else { return [] }
+        var slots: [ImageSlot] = []
+        if layout.hasAttachments {
+            let ordinals = imageOrdinals()
+            forEachAttachment(layout: layout.lines, textRect: rect) { attachment, range, frame in
+                guard let ordinal = ordinals[range.location] else { return }
+                slots.append(ImageSlot(
+                    attachment: attachment,
+                    id: Self.imageID(blockID: blockID, ordinal: ordinal),
+                    frame: frame,
+                    isLinked: attributed.attribute(.link, at: range.location, effectiveRange: nil) != nil
+                ))
+            }
+        }
+        // After the layout call: building a layout resets this cache.
+        imageSlotCache = (rect, slots)
+        return slots
+    }
+
+    private func previewableSlots() -> [ImageSlot] {
+        imageSlots().filter(\.isPreviewable)
+    }
+
+    private func previewableSlot(at point: NSPoint) -> ImageSlot? {
+        guard attributed.length > 0 else { return nil }
+        return imageSlots().first { $0.isPreviewable && $0.frame.contains(point) }
+    }
+
+    /// Each image attachment's position among the block's images, keyed by
+    /// character offset. Ordinals survive reprojection while a reply streams;
+    /// offsets do not (an earlier `**` closing removes characters), and an
+    /// image whose ID moved would switch the preview instead of closing it.
+    private func imageOrdinals() -> [Int: Int] {
+        var ordinals: [Int: Int] = [:]
+        attributed.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: attributed.length)
+        ) { value, range, _ in
+            if value is MarkdownImageAttachment { ordinals[range.location] = ordinals.count }
+        }
+        return ordinals
+    }
+
+    private static func imageID(blockID: TranscriptBlockID, ordinal: Int) -> String {
+        "\(blockID):image-\(ordinal)"
+    }
+
+    /// While Quick Look is key, the first click back in the transcript would
+    /// otherwise only make its window key, so switching images took two
+    /// clicks. Only then: in an inactive app the click activates, and in a
+    /// window that is merely not key it focuses, as everywhere else.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard NSApp.isActive, ChatAttachmentQuickLook.isPanelVisible, let event else { return false }
+        return previewableSlot(at: convert(event.locationInWindow, from: nil)) != nil
+    }
+
+    /// Opens the block's previewable images at `id`. Each path is vetted again
+    /// first, off the main thread: the load passing earlier says nothing about
+    /// where its links point now, and Quick Look opens files unguarded. True
+    /// if `id` names a previewable image, whether or not it then vets.
+    @discardableResult
+    private func presentImage(id: String) -> Bool {
+        let candidates = previewableSlots().map(\.quickLookImage)
+        guard candidates.contains(where: { $0.id == id }) else { return false }
+        Task { [weak self] in
+            let vetted = await Task.detached(priority: .userInitiated) {
+                candidates.compactMap { image in
+                    MarkdownImageLoader.vettedLocalFile(image.url).map {
+                        QuickLookImage(id: image.id, url: $0, title: image.title)
+                    }
+                }
+            }.value
+            // Open only if the view still shows the images that were vetted:
+            // while vetting ran it may have been reused (no slots), shown
+            // another block (other IDs), or had one of this block's images
+            // replaced. The same images again are the same preview.
+            guard let self,
+                  self.previewableSlots().map(\.quickLookImage) == candidates,
+                  let index = vetted.firstIndex(where: { $0.id == id })
+            else { return }
+            openImage(vetted, index) { [weak self] id in self?.windowFrame(ofImage: id) }
+        }
+        return true
+    }
+
+    /// Where an image is now, for the panel's zoom. Nil once it has scrolled
+    /// out of view or this view shows another block, so the panel fades.
+    private func windowFrame(ofImage id: String) -> NSRect? {
+        guard window != nil,
+              let slot = imageSlots().first(where: { $0.id == id }),
+              slot.frame.intersects(visibleRect)
+        else { return nil }
+        return convert(slot.frame, to: nil)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -1438,20 +1586,37 @@ final class TranscriptTextItemView: NSView {
                   let value,
                   let url = TranscriptLinkTarget.resolve(value, relativeTo: artifact?.resourceRoot)
             else { return }
-            let element = TranscriptLinkAccessibilityElement()
+            let element = TranscriptPressableAccessibilityElement()
             element.setAccessibilityRole(.link)
             element.setAccessibilityParent(self)
             element.setAccessibilityLabel(attributed.attributedSubstring(from: range).string)
             element.setAccessibilityURL(url)
-            element.press = { [weak self] in self?.openLink(url) }
+            element.press = { [weak self] in
+                self?.openLink(url)
+                return self != nil
+            }
             semanticAccessibilityChildren.append(.init(range: range, element: element))
         }
+        let ordinals = imageOrdinals()
         attributed.enumerateAttribute(
             .attachment,
             in: NSRange(location: 0, length: attributed.length)
         ) { [weak self] value, range, _ in
             guard let self, let image = value as? MarkdownImageAttachment else { return }
-            let element = NSAccessibilityElement()
+            // Only an image a click would preview advertises a press: a
+            // linked one acts through its link element, and a remote one has
+            // no file. Whether it loaded is decided at press time.
+            let isLinked = attributed.attribute(.link, at: range.location, effectiveRange: nil) != nil
+            let element: NSAccessibilityElement
+            if image.url.isFileURL, !isLinked, let blockID, let ordinal = ordinals[range.location] {
+                let pressable = TranscriptPressableAccessibilityElement()
+                let id = Self.imageID(blockID: blockID, ordinal: ordinal)
+                pressable.setAccessibilityHelp("Opens a full-size preview")
+                pressable.press = { [weak self] in self?.presentImage(id: id) ?? false }
+                element = pressable
+            } else {
+                element = NSAccessibilityElement()
+            }
             element.setAccessibilityRole(.image)
             element.setAccessibilityParent(self)
             element.setAccessibilityLabel(image.altText.isEmpty ? "Image" : image.altText)
@@ -1635,25 +1800,46 @@ final class TranscriptTextItemView: NSView {
         textRect rect: NSRect,
         dirtyRect: NSRect
     ) {
+        forEachAttachment(
+            layout: layout,
+            textRect: rect,
+            includingLine: { $0.intersects(dirtyRect) }
+        ) { attachment, _, frame in
+            attachment.image?.draw(in: frame)
+        }
+    }
+
+    /// Every image attachment with its frame in this view's coordinates.
+    /// Drawing and hit-testing both go through here, so the clickable area is
+    /// exactly the drawn pixels.
+    private func forEachAttachment(
+        layout: [(line: CTLine, origin: CGPoint)],
+        textRect rect: NSRect,
+        includingLine: (NSRect) -> Bool = { _ in true },
+        _ body: (MarkdownImageAttachment, NSRange, NSRect) -> Void
+    ) {
         for (line, origin) in layout {
-            guard lineRect((line, origin), in: rect).intersects(dirtyRect) else { continue }
+            guard includingLine(lineRect((line, origin), in: rect)) else { continue }
             let runs = CTLineGetGlyphRuns(line) as NSArray
             for case let run as CTRun in runs {
                 let attributes = CTRunGetAttributes(run) as NSDictionary
                 guard let attachment = attributes[NSAttributedString.Key.attachment]
-                    as? MarkdownImageAttachment,
-                      let image = attachment.image
+                    as? MarkdownImageAttachment
                 else { continue }
                 let range = CTRunGetStringRange(run)
                 let x = CTLineGetOffsetForStringIndex(line, range.location, nil)
                 let size = attachment.displaySize(containerWidth: rect.width)
                 let baselineY = rect.maxY - origin.y
-                image.draw(in: NSRect(
-                    x: rect.minX + origin.x + x,
-                    y: baselineY - size.height,
-                    width: size.width,
-                    height: size.height
-                ))
+                body(
+                    attachment,
+                    NSRange(location: range.location, length: range.length),
+                    NSRect(
+                        x: rect.minX + origin.x + x,
+                        y: baselineY - size.height,
+                        width: size.width,
+                        height: size.height
+                    )
+                )
             }
         }
     }
@@ -2052,6 +2238,12 @@ protocol TranscriptTextCollectionItemDelegate: AnyObject {
         toggleExpansionFor blockID: TranscriptBlockID
     )
     func transcriptTextItem(_ item: TranscriptTextCollectionItem, openLink url: URL)
+    func transcriptTextItem(
+        _ item: TranscriptTextCollectionItem,
+        previewImages images: [QuickLookImage],
+        startingAt index: Int,
+        sourceFrame: @escaping (String) -> NSRect?
+    )
 }
 
 @MainActor
@@ -2203,6 +2395,15 @@ final class TranscriptTextCollectionItem: NSCollectionViewItem {
         textItemView.openLink = { [weak self] url in
             guard let self else { return }
             self.delegate?.transcriptTextItem(self, openLink: url)
+        }
+        textItemView.openImage = { [weak self] images, index, sourceFrame in
+            guard let self else { return }
+            self.delegate?.transcriptTextItem(
+                self,
+                previewImages: images,
+                startingAt: index,
+                sourceFrame: sourceFrame
+            )
         }
     }
 

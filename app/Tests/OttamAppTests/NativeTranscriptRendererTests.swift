@@ -2331,6 +2331,209 @@ struct NativeTranscriptRendererTests {
         #expect(abs(failedHeight - provisionalHeight) < 0.5)
     }
 
+    /// A view showing `markdown` as block `blockID`, every image marked loaded
+    /// at 120×80, hosted in a real window so clicks and conversions work.
+    @MainActor
+    private final class ImagePreviewHarness {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let view = TranscriptTextItemView(frame: NSRect(x: 0, y: 0, width: 700, height: 400))
+        var opened: (images: [QuickLookImage], index: Int, sourceFrame: (String) -> NSRect?)?
+
+        init() {
+            window.contentView = view
+        }
+
+        /// Returns where the first image attachment sits in the text.
+        @discardableResult
+        func show(_ markdown: String, blockID: TranscriptBlockID) throws -> Int? {
+            let node = try #require(MarkdownBlockTreeParser.nodes(from: markdown, syntax: .full).first)
+            let artifact = TranscriptTextRenderArtifact(
+                blockID: blockID,
+                text: TranscriptBlock.Text(
+                    source: markdown,
+                    syntax: .full,
+                    container: nil,
+                    node: node
+                ),
+                width: 700,
+                theme: .ottam(.builtIn),
+                resourceRoot: nil
+            )
+            // Loaded up front, so remote and linked images are excluded for
+            // what they are rather than for still loading.
+            var firstLocation: Int?
+            artifact.attributed.enumerateAttribute(
+                .attachment,
+                in: NSRange(location: 0, length: artifact.attributed.length)
+            ) { value, range, _ in
+                guard let image = value as? MarkdownImageAttachment else { return }
+                firstLocation = firstLocation ?? range.location
+                image.finishLoading(
+                    image: NSImage(size: NSSize(width: 1, height: 1)),
+                    size: CGSize(width: 120, height: 80)
+                )
+            }
+            view.configure(artifact: artifact)
+            // Installed with each configuration, as the collection item does.
+            view.openImage = { [unowned self] in opened = ($0, $1, $2) }
+            return firstLocation
+        }
+
+        func click(_ point: NSPoint) throws {
+            let location = view.convert(point, to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type,
+                    location: location,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                ))
+                type == .leftMouseDown ? view.mouseDown(with: event) : view.mouseUp(with: event)
+            }
+        }
+
+        /// Opening hops off the main thread to vet the path.
+        func awaitOpened() async -> (images: [QuickLookImage], index: Int, sourceFrame: (String) -> NSRect?)? {
+            for _ in 0..<200 where opened == nil {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            defer { opened = nil }
+            return opened
+        }
+    }
+
+    private static func writeImageFixture() throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ottam-preview-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let image = NSImage(size: NSSize(width: 4, height: 4))
+        image.lockFocus()
+        NSColor.systemBlue.setFill()
+        NSRect(x: 0, y: 0, width: 4, height: 4).fill()
+        image.unlockFocus()
+        let tiff = try #require(image.tiffRepresentation)
+        let png = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+        try png.write(to: root.appendingPathComponent("shot.png"))
+        return root
+    }
+
+    @Test("clicking a loaded local image previews its vetted path; remote images and text do not")
+    func clickingLoadedLocalImagePreviewsIt() async throws {
+        let root = try Self.writeImageFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("shot.png").path
+        let harness = ImagePreviewHarness()
+        try harness.show(
+            "See ![shot](\(path)) and ![remote](https://example.com/r.png)",
+            blockID: TranscriptBlockID(itemID: "reply", generation: 1)
+        )
+        let view = harness.view
+
+        let frames = view.debugPreviewableImageFrames
+        try #require(frames.count == 1)
+        let frame = frames[0]
+        #expect(frame.size == CGSize(width: 120, height: 80))
+
+        try harness.click(NSPoint(x: frame.minX - 30, y: frame.maxY - 4))
+        #expect(await harness.awaitOpened() == nil)
+
+        try harness.click(NSPoint(x: frame.midX, y: frame.midY))
+        let result = try #require(await harness.awaitOpened())
+        // The vetted, symlink-free path: the temporary directory sits behind
+        // `/var` → `/private/var`.
+        let canonical = try #require(realpath(path, nil))
+        defer { free(canonical) }
+        #expect(result.images.map(\.url.path) == [String(cString: canonical)])
+        #expect(result.images.first?.title == "shot")
+        #expect(result.index == 0)
+        let id = try #require(result.images.first?.id)
+        #expect(result.sourceFrame(id) == view.convert(frame, to: nil))
+        #expect(result.sourceFrame("elsewhere") == nil)
+
+        let children = try #require(view.accessibilityChildren())
+            .compactMap { $0 as? NSAccessibilityElement }
+            .filter { $0.accessibilityRole() == .image }
+        try #require(children.count == 2)
+        #expect(children[0].accessibilityPerformPress())
+        #expect(await harness.awaitOpened()?.images.first?.id == id)
+        // A remote image is a plain element, so it advertises no press it
+        // cannot perform (pressing one anyway raises, as AppKit's does).
+        #expect(type(of: children[1]) == NSAccessibilityElement.self)
+    }
+
+    @Test("an image keeps its preview identity when earlier markup resolves mid-stream")
+    func imagePreviewIdentitySurvivesReprojection() async throws {
+        let root = try Self.writeImageFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("shot.png").path
+        let blockID = TranscriptBlockID(itemID: "reply", generation: 1)
+        let harness = ImagePreviewHarness()
+
+        func clickImage() async throws -> String? {
+            let frame = try #require(harness.view.debugPreviewableImageFrames.first)
+            try harness.click(NSPoint(x: frame.midX, y: frame.midY))
+            return await harness.awaitOpened()?.images.first?.id
+        }
+
+        let streaming = try harness.show("**note ![shot](\(path))", blockID: blockID)
+        let first = try await clickImage()
+        // The closing `**` arrives: the markers disappear, so the image's
+        // character offset moves, but it is the same image.
+        let resolved = try harness.show("**note** ![shot](\(path))", blockID: blockID)
+        #expect(streaming != resolved)
+        let second = try await clickImage()
+        #expect(first != nil)
+        #expect(first == second)
+    }
+
+    @Test("a click whose image changes or whose view is reused before vetting ends opens nothing")
+    func stalePreviewCompletionIsDropped() async throws {
+        let root = try Self.writeImageFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shot = root.appendingPathComponent("shot.png")
+        let other = root.appendingPathComponent("other.png")
+        try FileManager.default.copyItem(at: shot, to: other)
+        let blockID = TranscriptBlockID(itemID: "reply", generation: 1)
+        let harness = ImagePreviewHarness()
+
+        // Vetting hops off the main actor, so changes made right after the
+        // click land before its completion runs.
+        func clickThen(_ change: () throws -> Void) async throws -> URL? {
+            let frame = try #require(harness.view.debugPreviewableImageFrames.first)
+            try harness.click(NSPoint(x: frame.midX, y: frame.midY))
+            try change()
+            return await harness.awaitOpened()?.images.first?.url
+        }
+
+        try harness.show("![shot](\(shot.path))", blockID: blockID)
+        // Same block, same ordinal, a different image.
+        #expect(try await clickThen { try harness.show("![other](\(other.path))", blockID: blockID) } == nil)
+        // The clicked image is unchanged, but the block's second one is not:
+        // the panel would page into a stale list.
+        try harness.show("![shot](\(shot.path)) ![shot](\(shot.path))", blockID: blockID)
+        #expect(try await clickThen {
+            try harness.show("![shot](\(shot.path)) ![other](\(other.path))", blockID: blockID)
+        } == nil)
+        // Reused for another block, whose callback is now installed.
+        #expect(try await clickThen {
+            harness.view.prepareForReuse()
+            try harness.show("![other](\(other.path))", blockID: TranscriptBlockID(itemID: "next", generation: 1))
+        } == nil)
+        // Unchanged still opens, so the guard is not dropping everything.
+        try harness.show("![other](\(other.path))", blockID: blockID)
+        #expect(try await clickThen {}?.lastPathComponent == "other.png")
+    }
+
     @Test("a loaded image refreshes artifact geometry when rematerialized after recycling")
     func rematerializedLoadedImageRefreshesGeometry() throws {
         let node = try #require(
