@@ -2482,6 +2482,12 @@ struct NativeTranscriptRendererTests {
         try harness.show("![shot](\(shot.path))", blockID: blockID)
         // Same block, same ordinal, a different image.
         #expect(try await clickThen { try harness.show("![other](\(other.path))", blockID: blockID) } == nil)
+        // The clicked image is unchanged, but the block's second one is not:
+        // the panel would page into a stale list.
+        try harness.show("![shot](\(shot.path)) ![shot](\(shot.path))", blockID: blockID)
+        #expect(try await clickThen {
+            try harness.show("![shot](\(shot.path)) ![other](\(other.path))", blockID: blockID)
+        } == nil)
         // Reused for another block, whose callback is now installed.
         #expect(try await clickThen {
             harness.view.prepareForReuse()

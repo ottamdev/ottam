@@ -1414,7 +1414,7 @@ final class TranscriptTextItemView: NSView {
     @discardableResult
     private func presentImage(id: String) -> Bool {
         let candidates = previewableSlots().map(\.quickLookImage)
-        guard let pressedURL = candidates.first(where: { $0.id == id })?.url else { return false }
+        guard candidates.contains(where: { $0.id == id }) else { return false }
         Task { [weak self] in
             let vetted = await Task.detached(priority: .userInitiated) {
                 candidates.compactMap { image in
@@ -1423,11 +1423,12 @@ final class TranscriptTextItemView: NSView {
                     }
                 }
             }.value
-            // Open only if the pressed image is still here, unchanged: while
-            // vetting ran the view may have been reused (no slots), shown
-            // another block (other IDs), or had this block's image replaced.
+            // Open only if the view still shows the images that were vetted:
+            // while vetting ran it may have been reused (no slots), shown
+            // another block (other IDs), or had one of this block's images
+            // replaced. The same images again are the same preview.
             guard let self,
-                  self.previewableSlots().first(where: { $0.id == id })?.attachment.url == pressedURL,
+                  self.previewableSlots().map(\.quickLookImage) == candidates,
                   let index = vetted.firstIndex(where: { $0.id == id })
             else { return }
             openImage(vetted, index) { [weak self] id in self?.windowFrame(ofImage: id) }
