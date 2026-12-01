@@ -5,15 +5,14 @@ use super::super::types::{
 };
 use super::features::{air_capabilities, client_supports, AcpFeature};
 use crate::diagnostics::{dropped_paths, record_unhandled, shape};
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthMethodTerminal, ClientCapabilities, ContentBlock,
     ElicitationCapabilities, ElicitationFormCapabilities, FileSystemCapabilities, ImageContent,
-    Implementation, InitializeRequest, InitializeResponse, RequestPermissionOutcome,
-    SelectedPermissionOutcome, SessionNotification, SessionUpdate, StopReason, TextContent,
+    Implementation, InitializeRequest, RequestPermissionOutcome, SelectedPermissionOutcome,
+    SessionNotification, SessionUpdate, StopReason, SubagentCapabilities, TextContent,
 };
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, ErrorCode};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(super) const CLIENT_NAME: &str = "ottam";
@@ -153,35 +152,10 @@ pub(super) const OPENCODE_CHILD_SESSION_UPDATES: &str = "opencode/child-session-
 /// `terminal/*` method family so agents can run their own tool terminals,
 /// which Ottam does not. Setting it would invite mid-run requests we can
 /// only fail. `elicitation.form` is the question panel; `elicitation.url`
-/// (MCP OAuth) is unimplemented. Plan operations,
-/// compaction, and notices sit behind SDK features core leaves off, and `nes`
-/// behind one the SDK does not forward. `SdkStatus` records which is which.
-/// `initialize` as sent: [`initialize_request`] plus the client capabilities
-/// newer than the pinned schema, which its typed `ClientCapabilities` cannot
-/// hold. Each is still a [`CLIENT_FEATURES`](super::features::CLIENT_FEATURES)
-/// row, so the table stays the one source of what the wire advertises.
-#[derive(Debug, Clone, Serialize, Deserialize, agent_client_protocol::JsonRpcRequest)]
-#[serde(transparent)]
-#[request(method = "initialize", response = InitializeResponse)]
-pub(super) struct InitializeWire {
-    params: Value,
-}
-
-pub(super) fn initialize_wire() -> InitializeWire {
-    let mut params = to_json(&initialize_request());
-    if client_supports(AcpFeature::Subagents) {
-        if let Some(capabilities) = params
-            .get_mut("clientCapabilities")
-            .and_then(Value::as_object_mut)
-        {
-            capabilities.insert("subagents".into(), Value::Object(Default::default()));
-        }
-    }
-    InitializeWire { params }
-}
-
+/// (MCP OAuth) is unimplemented. `SdkStatus` records which unsupported rows
+/// the SDK could carry and which sit behind features core leaves off.
 pub(super) fn initialize_request() -> InitializeRequest {
-    let mut meta = agent_client_protocol::schema::v1::Meta::new();
+    let mut meta = agent_client_protocol::v1::schema::Meta::new();
     if client_supports(AcpFeature::AuthTerminal) {
         // `auth.terminal` and this flag gate the same thing for
         // `claude-agent-acp` — it withholds every terminal auth method unless
@@ -213,6 +187,9 @@ pub(super) fn initialize_request() -> InitializeRequest {
     if client_supports(AcpFeature::ElicitationForm) {
         capabilities = capabilities
             .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
+    }
+    if client_supports(AcpFeature::Subagents) {
+        capabilities = capabilities.subagents(SubagentCapabilities::new());
     }
     InitializeRequest::new(ProtocolVersion::V1)
         .client_info(
@@ -370,11 +347,15 @@ pub(super) fn normalize_update(update: &SessionUpdate) -> HarnessUpdateKind {
         SessionUpdate::ConfigOptionUpdate(_) => other_update("config_option_update", update),
         SessionUpdate::SessionInfoUpdate(_) => other_update("session_info_update", update),
         SessionUpdate::UsageUpdate(_) => other_update("usage_update", update),
-        _ => other_update("unknown", update),
+        _ => other_update(UNMODELED_UPDATE, update),
     }
 }
 
-/// Decodes an AIR `async_task_*` `session/update`. SDK 2.2's `SessionUpdate`
+/// The `Other` kind of a variant the schema parses but core doesn't model.
+/// `decode_session_update` drops these like a kind the schema doesn't know.
+const UNMODELED_UPDATE: &str = "unknown";
+
+/// Decodes an AIR `async_task_*` `session/update`. The SDK's `SessionUpdate`
 /// has no catch-all, so these tags never reach `normalize_update`; the actor
 /// claims them raw. `None` declines: not `session/update`, another tag, or no
 /// session to attribute it to. A malformed lifecycle frame becomes `Other`, so
@@ -416,7 +397,7 @@ pub(super) fn decode_async_task_update(
 
 /// Decodes an AIR native subagent `session/update` (`subagent_spawned`,
 /// `subagent_state_update`), the pins' draft of ACP's subagent RFD. Like the
-/// async task frames, SDK 2.2 has no variant for them. `None` declines. A
+/// async task frames, the SDK has no variant for them. `None` declines. A
 /// malformed frame becomes `Other`, counted rather than lost.
 ///
 /// Upstream's merged shape (`subagent_update` upserts plus
@@ -466,8 +447,10 @@ pub(super) fn decode_subagent_update(
 /// Decodes one `session/update` for `agent`, or records why core drops it.
 ///
 /// A frame the typed parse rejects is recorded as `update:<tag>` when the SDK
-/// doesn't know its kind, and `malformed:<tag>` otherwise. It is never
-/// forwarded, so its payload stays off the live broadcast. In debug builds a
+/// doesn't know its kind, and `malformed:<tag>` otherwise. A kind the SDK
+/// parses but `normalize_update` doesn't model is recorded as `update:<tag>`
+/// too. None of these is forwarded, so the payload stays off the live
+/// broadcast. In debug builds a
 /// frame that parses but loses fields to the typed model is forwarded and
 /// recorded as `field:<tag>`, with the lost paths as its shape.
 pub(super) fn decode_session_update(
@@ -485,6 +468,12 @@ pub(super) fn decode_session_update(
         .unwrap_or("none");
     match serde_json::from_value::<SessionNotification>(params.clone()) {
         Ok(notification) => {
+            let update = normalize_update(&notification.update);
+            if matches!(&update, HarnessUpdateKind::Other { kind, .. } if kind == UNMODELED_UPDATE)
+            {
+                record_unhandled(agent, &format!("update:{tag}"), || shape(params));
+                return None;
+            }
             if cfg!(debug_assertions) {
                 let mut dropped = dropped_paths(params, &to_json(&notification), &|path, value| {
                     is_omitted_default(tag, path, value)
@@ -496,7 +485,7 @@ pub(super) fn decode_session_update(
             }
             Some((
                 HarnessSessionId::new(notification.session_id.0.to_string()),
-                normalize_update(&notification.update),
+                update,
             ))
         }
         Err(error) => {
@@ -652,7 +641,7 @@ pub(super) fn refresh_lock_turn(
                 failure.severity == "error" && failure.message.contains(REFRESH_LOCK_PHRASE)
             });
     blocked.then(|| {
-        let mut error = agent_client_protocol::Error::from(ErrorCode::InternalError);
+        let mut error = agent_client_protocol::Error::from(ErrorCode::INTERNAL_ERROR);
         error.data = Some(serde_json::json!({ "errorKind": REFRESH_LOCK_ERROR_KIND }));
         error
     })
@@ -691,7 +680,7 @@ fn is_remote_session_busy(error: &agent_client_protocol::Error) -> bool {
 pub(super) fn map_acp_error(error: &agent_client_protocol::Error) -> HarnessError {
     // Cancellation is checked first: a turn the user cancelled is cancelled
     // regardless of what category the adapter had already attached to it.
-    if error.code == ErrorCode::RequestCancelled {
+    if error.code == ErrorCode::REQUEST_CANCELLED {
         return HarnessError::new(
             HarnessErrorKind::RequestCancelled,
             sanitize_error_message(&error.message),
@@ -709,7 +698,7 @@ pub(super) fn map_acp_error(error: &agent_client_protocol::Error) -> HarnessErro
             sanitize_error_message(&error.message),
         );
     }
-    let kind = if error.code == ErrorCode::AuthRequired || adapter_error_kind_requires_auth(error) {
+    let kind = if error.code == ErrorCode::AUTH_REQUIRED || adapter_error_kind_requires_auth(error) {
         HarnessErrorKind::AuthRequired
     } else {
         HarnessErrorKind::Protocol
@@ -787,11 +776,11 @@ pub(super) fn map_observed_prompt(
 
 pub(super) fn harness_to_acp_error(error: HarnessError) -> agent_client_protocol::Error {
     let code = match error.kind {
-        HarnessErrorKind::AuthRequired => ErrorCode::AuthRequired,
-        HarnessErrorKind::RequestCancelled => ErrorCode::RequestCancelled,
-        _ => ErrorCode::InternalError,
+        HarnessErrorKind::AuthRequired => ErrorCode::AUTH_REQUIRED,
+        HarnessErrorKind::RequestCancelled => ErrorCode::REQUEST_CANCELLED,
+        _ => ErrorCode::INTERNAL_ERROR,
     };
-    agent_client_protocol::Error::new(i32::from(code), error.message)
+    agent_client_protocol::Error::new(code, error.message)
 }
 
 pub(super) fn sanitize_error_message(message: &str) -> String {
@@ -817,7 +806,7 @@ fn line_direction_name(direction: agent_client_protocol::LineDirection) -> &'sta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::{ContentChunk, RequestPermissionResponse};
+    use agent_client_protocol::v1::schema::{ContentChunk, RequestPermissionResponse};
 
     /// Core started from a Claude Code session keeps that session's
     /// variables from its agents, but not the ones the launch sets itself.
@@ -872,7 +861,7 @@ mod tests {
         let fixtures: Vec<Value> =
             serde_json::from_str(include_str!("../fixtures/session-signals.json")).unwrap();
         let failure = crate::agent::metadata::session_signal(&fixtures[5]);
-        let response: agent_client_protocol::schema::v1::PromptResponse = serde_json::from_value(
+        let response: agent_client_protocol::v1::schema::PromptResponse = serde_json::from_value(
             serde_json::json!({"stopReason":"end_turn","_meta":fixtures[5]["_meta"]}),
         )
         .unwrap();
@@ -964,7 +953,7 @@ mod tests {
         // The server adopts harness session titles by reading `payload["title"]`
         // (see forward_conversation_update); this pins the normalized payload shape.
         let update = SessionUpdate::SessionInfoUpdate(
-            agent_client_protocol::schema::v1::SessionInfoUpdate::new().title("Thread summary"),
+            agent_client_protocol::v1::schema::SessionInfoUpdate::new().title("Thread summary"),
         );
         match normalize_update(&update) {
             HarnessUpdateKind::Other { kind, payload } => {
@@ -978,7 +967,7 @@ mod tests {
     /// Builds the shape `claude-agent-acp` actually sends for a signed-out
     /// account: a generic internal error carrying the real category in `data`.
     fn internal_error_with_kind(kind: &str) -> agent_client_protocol::Error {
-        let mut error = agent_client_protocol::Error::from(ErrorCode::InternalError);
+        let mut error = agent_client_protocol::Error::from(ErrorCode::INTERNAL_ERROR);
         error.data = Some(serde_json::json!({ "errorKind": kind }));
         error
     }
@@ -1029,7 +1018,7 @@ mod tests {
     /// advice as if it were the agent speaking.
     #[test]
     fn a_blocked_token_refresh_is_its_own_kind() {
-        let mut error = agent_client_protocol::Error::from(ErrorCode::InternalError);
+        let mut error = agent_client_protocol::Error::from(ErrorCode::INTERNAL_ERROR);
         error.message = "Internal error: Failed to refresh OAuth token: another Claude Code \
                          process is refreshing it or exited mid-refresh. This is usually \
                          transient; retry in a minute, and if it persists close other Claude \
@@ -1109,7 +1098,7 @@ mod tests {
     /// any agent's server error and stays a failure.
     #[test]
     fn omp_busy_rejection_maps_to_session_busy_on_the_prompt_path() {
-        let mut error = agent_client_protocol::Error::from(ErrorCode::from(-32003));
+        let mut error = agent_client_protocol::Error::from(ErrorCode::new(-32003));
         error.message = "Session is busy".to_string();
         error.data =
             Some(serde_json::json!({"reason": "session_busy", "hint": "steer|followUp|wait"}));
@@ -1126,7 +1115,7 @@ mod tests {
 
     #[test]
     fn cancellation_wins_over_an_attached_auth_error_kind() {
-        let mut error = agent_client_protocol::Error::from(ErrorCode::RequestCancelled);
+        let mut error = agent_client_protocol::Error::from(ErrorCode::REQUEST_CANCELLED);
         error.data = Some(serde_json::json!({ "errorKind": "authentication_failed" }));
         assert_eq!(
             map_acp_error(&error).kind,
@@ -1138,16 +1127,16 @@ mod tests {
     fn absent_or_malformed_error_data_falls_back_to_the_code() {
         assert_eq!(
             map_acp_error(&agent_client_protocol::Error::from(
-                ErrorCode::InternalError
+                ErrorCode::INTERNAL_ERROR
             ))
             .kind,
             HarnessErrorKind::Protocol
         );
-        let mut error = agent_client_protocol::Error::from(ErrorCode::InternalError);
+        let mut error = agent_client_protocol::Error::from(ErrorCode::INTERNAL_ERROR);
         error.data = Some(serde_json::json!({ "errorKind": 7 }));
         assert_eq!(map_acp_error(&error).kind, HarnessErrorKind::Protocol);
         assert_eq!(
-            map_acp_error(&agent_client_protocol::Error::from(ErrorCode::AuthRequired)).kind,
+            map_acp_error(&agent_client_protocol::Error::from(ErrorCode::AUTH_REQUIRED)).kind,
             HarnessErrorKind::AuthRequired
         );
     }

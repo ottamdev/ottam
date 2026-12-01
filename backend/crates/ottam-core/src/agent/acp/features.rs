@@ -2,7 +2,7 @@
 //! agent advertised, and what Ottam's client implements.
 //!
 //! Rows were swept from `agent-client-protocol-schema` 1.4 (`src/v1`) and
-//! re-swept at 1.9 (`agent-client-protocol` 2.2): the method-name constants,
+//! last re-swept at 1.22 (`agent-client-protocol` 5.6): the method-name constants,
 //! the `SessionUpdate` variants, the agent and client request/notification
 //! enums, the capability structs, and the vendor `_meta` namespaces
 //! `crate::agent::metadata` already knows. Re-run that sweep when the
@@ -18,7 +18,7 @@
 //! later spec flips a row here and the wire follows. Nothing infers support
 //! from which code paths happen to consume an update.
 
-use agent_client_protocol::schema::v1::{AuthMethod, InitializeResponse};
+use agent_client_protocol::v1::schema::{AuthMethod, InitializeResponse};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -55,8 +55,24 @@ pub enum AcpFeature {
     SessionClose,
     #[serde(rename = "session.additionalDirectories")]
     SessionAdditionalDirectories,
+    /// A client-supplied system prompt on `session/new`.
+    #[serde(rename = "session.systemPrompt")]
+    SessionSystemPrompt,
+    /// `session/archive`, `session/unarchive`, and the `session/list` filter.
+    #[serde(rename = "session.archive")]
+    SessionArchive,
+    #[serde(rename = "session.status")]
+    SessionStatus,
+    #[serde(rename = "session.options")]
+    SessionOptions,
+    /// `session/set_title`.
+    #[serde(rename = "session.title")]
+    SessionTitle,
     #[serde(rename = "auth.logout")]
     AuthLogout,
+    /// `auth/status` and the standard `auth/status_update` notification.
+    #[serde(rename = "auth.status")]
+    AuthStatus,
     /// `providers/list`, `providers/set`, `providers/disable`.
     #[serde(rename = "providers")]
     Providers,
@@ -74,12 +90,6 @@ pub enum AcpFeature {
     SessionSetMode,
     #[serde(rename = "session/set_config_option")]
     SessionSetConfigOption,
-    /// Next-edit suggestions (`nes/start`, `nes/suggest`, `nes/accept`, …).
-    #[serde(rename = "nes/*")]
-    Nes,
-    /// `document/didOpen`, `didChange`, `didClose`, `didSave`, `didFocus`.
-    #[serde(rename = "document/*")]
-    DocumentSync,
 
     // Session update kinds the agent sends.
     #[serde(rename = "agent_message_chunk")]
@@ -158,6 +168,12 @@ pub enum AcpFeature {
     /// only to a client that advertises `subagents`.
     #[serde(rename = "subagents")]
     Subagents,
+    /// `prompt_suggestions_update` session updates.
+    #[serde(rename = "session.promptSuggestions")]
+    SessionPromptSuggestions,
+    /// `cursor_update` session updates.
+    #[serde(rename = "session.cursors")]
+    SessionCursors,
 
     // Extensions outside the schema: adapter `_meta` conventions and AIR.
     /// Terminal auth methods, plus the `terminal-auth` `_meta` flag that
@@ -296,7 +312,13 @@ impl AcpFeature {
         Self::SessionResume,
         Self::SessionClose,
         Self::SessionAdditionalDirectories,
+        Self::SessionSystemPrompt,
+        Self::SessionArchive,
+        Self::SessionStatus,
+        Self::SessionOptions,
+        Self::SessionTitle,
         Self::AuthLogout,
+        Self::AuthStatus,
         Self::Providers,
         Self::Authenticate,
         Self::SessionNew,
@@ -304,8 +326,6 @@ impl AcpFeature {
         Self::SessionCancel,
         Self::SessionSetMode,
         Self::SessionSetConfigOption,
-        Self::Nes,
-        Self::DocumentSync,
         Self::AgentMessageChunk,
         Self::AgentThoughtChunk,
         Self::UserMessageChunk,
@@ -332,6 +352,8 @@ impl AcpFeature {
         Self::SessionCompaction,
         Self::SessionNotices,
         Self::Subagents,
+        Self::SessionPromptSuggestions,
+        Self::SessionCursors,
         Self::AuthTerminal,
         Self::TerminalOutputMeta,
         Self::AuthStatusUpdate,
@@ -372,16 +394,20 @@ impl AcpFeature {
             | Self::SessionResume
             | Self::SessionClose
             | Self::SessionAdditionalDirectories
+            | Self::SessionSystemPrompt
+            | Self::SessionArchive
+            | Self::SessionStatus
+            | Self::SessionOptions
+            | Self::SessionTitle
             | Self::AuthLogout
+            | Self::AuthStatus
             | Self::Providers => AgentCapability,
             Self::Authenticate
             | Self::SessionNew
             | Self::SessionPrompt
             | Self::SessionCancel
             | Self::SessionSetMode
-            | Self::SessionSetConfigOption
-            | Self::Nes
-            | Self::DocumentSync => AgentMethod,
+            | Self::SessionSetConfigOption => AgentMethod,
             Self::AgentMessageChunk
             | Self::AgentThoughtChunk
             | Self::UserMessageChunk
@@ -407,7 +433,9 @@ impl AcpFeature {
             | Self::PlanOperations
             | Self::SessionCompaction
             | Self::SessionNotices
-            | Self::Subagents => ClientCapability,
+            | Self::Subagents
+            | Self::SessionPromptSuggestions
+            | Self::SessionCursors => ClientCapability,
             Self::AuthTerminal
             | Self::TerminalOutputMeta
             | Self::AuthStatusUpdate
@@ -435,10 +463,9 @@ impl AcpFeature {
 
     /// The SDK layer. Feature names are cargo features of the schema crate;
     /// `enabled` mirrors `agent-client-protocol` in `ottam-core/Cargo.toml`.
-    /// `agent-client-protocol` 2.2 (schema 1.9) forwards every unstable
-    /// feature except `nes`. Terminal auth, elicitation, and tool-call names
-    /// are stable there; `session.resume` and `session.close` were already
-    /// stable, and only `fork` is gated.
+    /// `agent-client-protocol` 5.6 (schema 1.22) forwards every v1 unstable
+    /// feature. Plan operations, subagent sessions, compaction, notices, and
+    /// client system prompts are stable there.
     pub fn sdk_status(self) -> SdkStatus {
         use SdkStatus::*;
         match self {
@@ -458,25 +485,33 @@ impl AcpFeature {
                 feature: "unstable_llm_providers",
                 enabled: false,
             },
-            Self::Nes | Self::DocumentSync => SchemaOnly {
-                feature: "unstable_nes",
-            },
-            Self::PlanOperations => Unstable {
-                feature: "unstable_plan_operations",
+            Self::SessionArchive => Unstable {
+                feature: "unstable_session_archive",
                 enabled: false,
             },
-            Self::SessionCompaction => Unstable {
-                feature: "unstable_session_compaction",
+            Self::SessionStatus => Unstable {
+                feature: "unstable_session_status",
                 enabled: false,
             },
-            Self::SessionNotices => Unstable {
-                feature: "unstable_session_notices",
+            Self::SessionOptions => Unstable {
+                feature: "unstable_session_options",
                 enabled: false,
             },
-            // Newer than the pinned schema; core decodes the raw frames
-            // (`subagent_sessions`), as it does AIR's.
-            Self::Subagents | Self::SubagentUpdate | Self::SessionMessage => SchemaOnly {
-                feature: "unstable_subagents",
+            Self::SessionTitle => Unstable {
+                feature: "unstable_session_set_title",
+                enabled: false,
+            },
+            Self::AuthStatus => Unstable {
+                feature: "unstable_auth_status",
+                enabled: false,
+            },
+            Self::SessionPromptSuggestions => Unstable {
+                feature: "unstable_prompt_suggestions",
+                enabled: false,
+            },
+            Self::SessionCursors => Unstable {
+                feature: "unstable_session_cursors",
+                enabled: false,
             },
             Self::TerminalOutputMeta
             | Self::AuthStatusUpdate
@@ -580,7 +615,13 @@ pub const CLIENT_FEATURES: &[(AcpFeature, ClientSupport)] = {
         (SessionResume, Unsupported),
         (SessionClose, Supported),
         (SessionAdditionalDirectories, Unsupported),
+        (SessionSystemPrompt, Unsupported),
+        (SessionArchive, Unsupported),
+        (SessionStatus, Unsupported),
+        (SessionOptions, Unsupported),
+        (SessionTitle, Unsupported),
         (AuthLogout, Unsupported),
+        (AuthStatus, Unsupported),
         (Providers, Unsupported),
         (Authenticate, Supported),
         (SessionNew, Supported),
@@ -591,8 +632,6 @@ pub const CLIENT_FEATURES: &[(AcpFeature, ClientSupport)] = {
             Partial("mode is set through session/set_config_option"),
         ),
         (SessionSetConfigOption, Supported),
-        (Nes, Unsupported),
-        (DocumentSync, Unsupported),
         (AgentMessageChunk, Supported),
         (AgentThoughtChunk, Supported),
         (UserMessageChunk, Supported),
@@ -622,6 +661,8 @@ pub const CLIENT_FEATURES: &[(AcpFeature, ClientSupport)] = {
         (SessionCompaction, Unsupported),
         (SessionNotices, Unsupported),
         (Subagents, Supported),
+        (SessionPromptSuggestions, Unsupported),
+        (SessionCursors, Unsupported),
         (AuthTerminal, Supported),
         (TerminalOutputMeta, Supported),
         (AuthStatusUpdate, Supported),
@@ -773,6 +814,10 @@ pub(super) fn advertised_features(
             AcpFeature::SessionAdditionalDirectories,
             session.additional_directories.is_some(),
         ),
+        (
+            AcpFeature::SessionSystemPrompt,
+            session.system_prompt.is_some(),
+        ),
         (AcpFeature::AuthLogout, capabilities.auth.logout.is_some()),
         // `authenticate` is a baseline method; a non-empty `authMethods`
         // list says sign-in is needed, not that the method exists, so it
@@ -818,21 +863,12 @@ mod tests {
         }
     }
 
-    /// Rows newer than the pinned schema that core still supports, because
-    /// it decodes their frames as raw JSON (`subagent_sessions`) instead of
-    /// through the SDK's types.
-    const RAW_DECODED: &[AcpFeature] = &[
-        AcpFeature::Subagents,
-        AcpFeature::SubagentUpdate,
-        AcpFeature::SessionMessage,
-    ];
-
     /// A `Supported` row whose SDK surface is compiled out would advertise
     /// something the client cannot even decode.
     #[test]
     fn client_features_supported_rows_are_compiled_in() {
         for (feature, support) in CLIENT_FEATURES {
-            if *support != ClientSupport::Supported || RAW_DECODED.contains(feature) {
+            if *support != ClientSupport::Supported {
                 continue;
             }
             assert!(
@@ -880,23 +916,15 @@ mod tests {
             client_supports(AcpFeature::ElicitationUrl),
             "ElicitationUrl disagrees with CLIENT_FEATURES"
         );
-        // Newer than the schema, so only the wire request carries it; the
-        // rest of that request is the typed one.
-        let mut wire = serde_json::to_value(super::super::protocol::initialize_wire()).unwrap();
-        let subagents = wire["clientCapabilities"]
-            .as_object_mut()
-            .unwrap()
-            .remove("subagents");
         assert_eq!(
-            subagents == Some(json!({})),
+            capabilities.get("subagents") == Some(&json!({})),
             client_supports(AcpFeature::Subagents),
             "Subagents disagrees with CLIENT_FEATURES"
         );
-        assert_eq!(wire, request);
-        // Unsupported rows with their SDK feature compiled out (plan
-        // operations, nes) stay off the wire.
+        // Unsupported rows stay off the wire.
         assert!(capabilities.get("plan").is_none());
-        assert!(capabilities.get("nes").is_none());
+        assert!(capabilities.pointer("/session/promptSuggestions").is_none());
+        assert!(capabilities.pointer("/session/cursors").is_none());
         // Opt-in update families the adapters gate on these flags: absent,
         // so both keep their pre-RFD text fallbacks.
         assert!(capabilities.pointer("/session/compaction").is_none());

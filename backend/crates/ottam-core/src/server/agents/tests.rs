@@ -244,14 +244,14 @@ fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
         row(&stopped, "elicitation.form").sdk_status,
         ottam_protocol::AgentFeatureSdkStatus::Stable
     );
-    let compaction = row(&stopped, "session.compaction");
+    let archive = row(&stopped, "session.archive");
     assert_eq!(
-        compaction.sdk_status,
+        archive.sdk_status,
         ottam_protocol::AgentFeatureSdkStatus::UnstableOff
     );
     assert_eq!(
-        compaction.sdk_detail.as_deref(),
-        Some("unstable_session_compaction")
+        archive.sdk_detail.as_deref(),
+        Some("unstable_session_archive")
     );
 
     let unprobed = super::wire::map_definition(

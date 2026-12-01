@@ -150,7 +150,7 @@ async fn payload_terminal_chunks_append_and_survive_local_reload() {
 /// terminal chunk, and Claude's edit only as a diff block.
 #[tokio::test]
 async fn payload_recorded_air_tool_calls_keep_terminal_bytes_and_diffs() {
-    use agent_client_protocol::schema::v1::{SessionNotification, SessionUpdate};
+    use agent_client_protocol::v1::schema::{SessionNotification, SessionUpdate};
     // Claude 0.94 and later drop the command's trailing newline.
     for (recording, listed) in [
         (

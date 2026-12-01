@@ -1,4 +1,4 @@
-//! ACP Subagent Sessions (the RFD in schema 1.10, newer than the pin): an
+//! ACP Subagent Sessions (the RFD merged in schema 1.10): an
 //! agent announces each child on its parent's session with
 //! `subagent_update`, then streams the child's own updates under the child's
 //! session id. Core already threads AIR's draft of the same idea

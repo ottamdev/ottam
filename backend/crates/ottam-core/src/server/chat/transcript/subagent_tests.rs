@@ -16,7 +16,7 @@ async fn replay(
     run: &ConversationRunID,
     turn: &str,
 ) {
-    use agent_client_protocol::schema::v1::{ContentBlock, SessionNotification, SessionUpdate};
+    use agent_client_protocol::v1::schema::{ContentBlock, SessionNotification, SessionUpdate};
     let recording: Value = serde_json::from_str(RECORDING).unwrap();
     for message in recording[turn].as_array().unwrap() {
         if message["method"] != "session/update" {

@@ -2,7 +2,7 @@ use super::super::types::{
     AgentModelOption, AgentModelSelects, AgentSelectOption, AgentSessionSelects, HarnessError,
     HarnessErrorKind, HarnessSessionId, ModelSwitch, SessionConfigRequest,
 };
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
     SessionConfigSelectOptions, SetSessionConfigOptionRequest,
 };
@@ -694,9 +694,9 @@ mod tests {
                 if let Some(answer) = switch_answer {
                     Ok(answer)
                 } else if should_fail {
-                    Err(agent_client_protocol::Error::from(ErrorCode::InternalError))
+                    Err(agent_client_protocol::Error::from(ErrorCode::INTERNAL_ERROR))
                 } else {
-                    let agent_client_protocol::schema::v1::SessionConfigOptionValue::ValueId {
+                    let agent_client_protocol::v1::schema::SessionConfigOptionValue::ValueId {
                         value,
                     } = request.value
                     else {
@@ -711,7 +711,7 @@ mod tests {
                         request.config_id,
                         "Mode",
                         value,
-                        Vec::<agent_client_protocol::schema::v1::SessionConfigSelectOption>::new(),
+                        Vec::<agent_client_protocol::v1::schema::SessionConfigSelectOption>::new(),
                     )
                     .category(SessionConfigOptionCategory::Mode)])
                 }
@@ -900,7 +900,7 @@ mod tests {
 
     #[test]
     fn model_select_extraction_prefers_category_and_flattens_groups() {
-        use agent_client_protocol::schema::v1::{
+        use agent_client_protocol::v1::schema::{
             SessionConfigOption, SessionConfigSelectGroup, SessionConfigSelectOption,
         };
 
@@ -992,7 +992,7 @@ mod tests {
     /// snapshot records "none" as empty lists so it is cacheable either way.
     #[test]
     fn session_selects_capture_mode_and_thought_level() {
-        use agent_client_protocol::schema::v1::{SessionConfigOption, SessionConfigSelectOption};
+        use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigSelectOption};
 
         let options = vec![
             SessionConfigOption::select(
@@ -1134,7 +1134,7 @@ mod tests {
             values
                 .iter()
                 .map(|value| {
-                    agent_client_protocol::schema::v1::SessionConfigSelectOption::new(
+                    agent_client_protocol::v1::schema::SessionConfigSelectOption::new(
                         (*value).to_string(),
                         (*value).to_string(),
                     )
