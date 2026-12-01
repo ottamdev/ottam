@@ -376,7 +376,8 @@ pub fn worktree_base_branches(
         }
     }
 
-    let default_branch_ref = detect_default_branch_ref(&local, &remote, origin_head_target.as_deref());
+    let default_branch_ref =
+        detect_default_branch_ref(repo_path, &local, &remote, origin_head_target.as_deref())?;
     let current_ref = current_branch.as_deref().map(|name| format!("refs/heads/{name}"));
 
     let mut ordered = Vec::with_capacity(local.len() + remote.len());
@@ -411,33 +412,47 @@ pub fn worktree_base_branches(
     })
 }
 
+/// The default branch is named by `origin/HEAD`, else `main`, else `master`.
+/// Between the local branch and its `origin/` counterpart, the local one wins
+/// only when it already contains the remote tip: a local `main` nobody pulls
+/// while work merges on the remote would otherwise seed stale worktrees.
 fn detect_default_branch_ref(
+    repo_path: &str,
     local: &[ottam_protocol::WorktreeBaseBranch],
     remote: &[ottam_protocol::WorktreeBaseBranch],
     origin_head_target: Option<&str>,
-) -> Option<String> {
-    if let Some(target) = origin_head_target {
-        if let Some(name) = target.strip_prefix("refs/remotes/origin/") {
-            let local_ref = format!("refs/heads/{name}");
-            if local.iter().any(|branch| branch.ref_name == local_ref) {
-                return Some(local_ref);
-            }
-        }
-        if remote.iter().any(|branch| branch.ref_name == target) {
-            return Some(target.to_string());
+) -> Result<Option<String>, CoreError> {
+    let has_local = |reference: &str| local.iter().any(|branch| branch.ref_name == reference);
+    let has_remote = |reference: &str| remote.iter().any(|branch| branch.ref_name == reference);
+
+    let origin_head_name = origin_head_target.and_then(|t| t.strip_prefix("refs/remotes/origin/"));
+    if let (Some(target), None) = (origin_head_target, origin_head_name) {
+        if has_remote(target) {
+            return Ok(Some(target.to_string()));
         }
     }
-    for candidate in ["refs/heads/main", "refs/heads/master"] {
-        if local.iter().any(|branch| branch.ref_name == candidate) {
-            return Some(candidate.to_string());
-        }
+    for name in origin_head_name.into_iter().chain(["main", "master"]) {
+        let local_ref = format!("refs/heads/{name}");
+        let remote_ref = format!("refs/remotes/origin/{name}");
+        let chosen = match (has_local(&local_ref), has_remote(&remote_ref)) {
+            (true, true) if is_ancestor(repo_path, &remote_ref, &local_ref)? => local_ref,
+            (_, true) => remote_ref,
+            (true, false) => local_ref,
+            (false, false) => continue,
+        };
+        return Ok(Some(chosen));
     }
-    for candidate in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
-        if remote.iter().any(|branch| branch.ref_name == candidate) {
-            return Some(candidate.to_string());
-        }
-    }
-    None
+    Ok(None)
+}
+
+/// Whether `ancestor` is reachable from `descendant` (true when they are equal).
+fn is_ancestor(repo_path: &str, ancestor: &str, descendant: &str) -> Result<bool, CoreError> {
+    let result = run_git_with_allowed_exit_codes(
+        repo_path,
+        &["merge-base", "--is-ancestor", ancestor, descendant],
+        &[0, 1],
+    )?;
+    Ok(result.status_code == Some(0))
 }
 
 /// The commit a local branch points at, or `None` when there is no such branch.
@@ -1015,8 +1030,8 @@ mod tests {
         let names: Vec<&str> = listed.branches.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, vec!["feat/work", "master", "ottam/managed-1234"]);
 
-        // `origin/HEAD` pointing to `refs/remotes/origin/trunk` prefers local
-        // `refs/heads/trunk` when present, else falls back to the remote ref.
+        // `origin/HEAD` pointing to `refs/remotes/origin/trunk` names the
+        // default; the remote ref stands in while there is no local `trunk`.
         git(repo, &["update-ref", "refs/remotes/origin/trunk", &base]);
         git(repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
         let remote_default = worktree_base_branches(&path).expect("remote origin/HEAD");
@@ -1029,9 +1044,29 @@ mod tests {
             .iter()
             .all(|b| b.ref_name != "refs/remotes/origin/HEAD"));
 
+        // Local `trunk` wins while it contains the remote tip (equal or ahead).
         git(repo, &["branch", "trunk", &base]);
         let local_default = worktree_base_branches(&path).expect("local origin/HEAD");
         assert_eq!(local_default.default_branch_ref.as_deref(), Some("refs/heads/trunk"));
+
+        let default_ref = |label: &str| {
+            worktree_base_branches(&path).expect(label).default_branch_ref
+        };
+        let child = |parent: &str, message: &str| {
+            git(repo, &["commit-tree", &format!("{parent}^{{tree}}"), "-p", parent, "-m", message])
+        };
+        let local_ahead = child(&base, "local ahead");
+        git(repo, &["update-ref", "refs/heads/trunk", &local_ahead]);
+        assert_eq!(default_ref("local ahead").as_deref(), Some("refs/heads/trunk"));
+
+        // A remote that moved past a stale local branch wins, as does a
+        // remote that diverged from it.
+        let remote_ahead = child(&base, "remote ahead");
+        git(repo, &["update-ref", "refs/remotes/origin/trunk", &remote_ahead]);
+        assert_eq!(default_ref("diverged").as_deref(), Some("refs/remotes/origin/trunk"));
+        git(repo, &["update-ref", "refs/heads/trunk", &base]);
+        assert_eq!(default_ref("local behind").as_deref(), Some("refs/remotes/origin/trunk"));
+        git(repo, &["update-ref", "refs/remotes/origin/trunk", &base]);
 
         // Detached HEAD exposes short commit hash while preserving branches.
         git(repo, &["checkout", "--quiet", "--detach", &base]);
