@@ -106,8 +106,6 @@ pub fn protocol_schema_bundle() -> Value {
             "agentRenameResponse": response_schema_value::<crate::AgentInstanceResult>(),
             "agentDeleteRequest": schema_value::<crate::ProtocolRequest<crate::AgentDeleteParams>>(),
             "agentDeleteResponse": response_schema_value::<crate::AgentEmptyResult>(),
-            "agentSetLayoutRequest": schema_value::<crate::ProtocolRequest<crate::AgentSetLayoutParams>>(),
-            "agentSetLayoutResponse": response_schema_value::<crate::AgentInstanceResult>(),
             "agentShutdownReadinessResponse": response_schema_value::<crate::AgentShutdownReadinessResult>(),
             "agentShutdownReadinessRequest": schema_value::<crate::ProtocolRequest<crate::AgentListParams>>(),
             "agentPrepareShutdownRequest": schema_value::<crate::ProtocolRequest<crate::AgentShutdownOperationParams>>(),

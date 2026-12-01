@@ -20,6 +20,8 @@ final class OnboardingModel {
     /// Harness IDs in the order the picker lists them.
     private(set) var selected: [String]
     private(set) var cliSetup: Set<String>
+    /// Instances this onboarding created, recorded as each is made.
+    @ObservationIgnored private var created: [AgentID]
     private(set) var errorText: String?
     private(set) var isPreparing = false
     /// Agents whose sign-in recheck is in flight, so their row can show a
@@ -39,6 +41,7 @@ final class OnboardingModel {
         let record = runtime.onboardingStore.load()
         selected = record?.selectedHarnessIDs ?? []
         cliSetup = Set(record?.cliSetupHarnessIDs ?? [])
+        created = record?.createdAgentIDs ?? []
     }
 
     /// The agents the picker offers, in core's order.
@@ -175,15 +178,14 @@ final class OnboardingModel {
         !selected.isEmpty && !isPreparing
             && selected.allSatisfy { harnessID in
                 guard let agent = instance(harnessID) else { return false }
-                return OnboardingProgress.isInstalled(agent)
-                    && !OnboardingProgress.needsLayout(agent, usesCLISetup: cliSetup.contains(harnessID))
-                    && EngineRuntimeProblem(adapterOf: agent) == nil
+                return OnboardingProgress.isInstalled(agent) && EngineRuntimeProblem(adapterOf: agent) == nil
             }
     }
 
-    /// Sets each chosen agent's home layout, then starts installs. Seeded
-    /// instances switch layout while unclaimed; a claimed one keeps its home,
-    /// and the other layout becomes a new instance beside it.
+    /// Removes what onboarding created for agents no longer chosen, creates
+    /// one instance per choice that has none in its layout, then starts
+    /// installs. Each creation is recorded at once, so a retry or a resumed
+    /// launch finds the instance instead of making a second.
     private func prepareInstall() async {
         isPreparing = true
         errorText = nil
@@ -195,29 +197,18 @@ final class OnboardingModel {
             isPreparing = false
             return
         }
-        for harnessID in selected {
-            let wantsCLI = cliSetup.contains(harnessID)
-            guard let agent = instance(harnessID) else {
-                // The seed is claimed by the other layout and no instance of
-                // this one exists yet.
-                do {
-                    if wantsCLI {
-                        _ = try await agents.addExistingSetup(harnessID: harnessID)
-                    } else {
-                        _ = try await agents.createProfile(harnessID: harnessID, label: "Ottam profile")
-                    }
-                } catch {
-                    errorText = error.localizedDescription
-                }
-                continue
-            }
-            guard OnboardingProgress.needsLayout(agent, usesCLISetup: wantsCLI) else { continue }
+        await removeUnchosen()
+        for harnessID in selected where instance(harnessID) == nil {
             do {
-                if agent.canSetLayout == true {
-                    _ = try await agents.useLayout(agentID: agent.agentID, layout: wantsCLI ? .existing : .managed)
-                } else if wantsCLI {
-                    _ = try await agents.addExistingSetup(harnessID: harnessID)
+                let agentID = if cliSetup.contains(harnessID) {
+                    try await agents.addExistingSetup(harnessID: harnessID)
+                } else {
+                    // Named for the product, as the profile a seeded home
+                    // already shows.
+                    try await agents.createProfile(harnessID: harnessID, label: harness(harnessID)?.displayName ?? harnessID)
                 }
+                if !created.contains(agentID) { created.append(agentID) }
+                save()
             } catch {
                 errorText = error.localizedDescription
             }
@@ -248,6 +239,25 @@ final class OnboardingModel {
         }
     }
 
+    /// Deletes the instances onboarding created that no choice uses now. An
+    /// Ottam profile goes with its home; a CLI setup only detaches, and core
+    /// never purges a CLI home.
+    private func removeUnchosen() async {
+        let unchosen = OnboardingProgress.unchosen(created: created, selected: selected, cliSetup: cliSetup, agents: agents.agents)
+        for agent in unchosen {
+            do {
+                try await agents.deleteProfile(agentID: agent.agentID, purge: agent.homeKind != .existing)
+                created.removeAll { $0 == agent.agentID }
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+        // Forget what is already gone, so the record holds only live IDs.
+        let live = Set(agents.agents.map(\.agentID))
+        created.removeAll { !live.contains($0) }
+        if !unchosen.isEmpty { save() }
+    }
+
     func retryNode() { runtime.runtimeInstall.install() }
 
     func retry(_ harnessID: String) {
@@ -257,12 +267,14 @@ final class OnboardingModel {
 
     func cancel(_ harnessID: String) { runtime.agentInstall.cancel(agentID: AgentID(harnessID)) }
 
-    /// Drops a chosen agent, so one that will not install never blocks the rest.
+    /// Drops a chosen agent, so one that will not install never blocks the
+    /// rest, along with the instance onboarding created for it.
     func remove(_ harnessID: String) {
         runtime.agentInstall.cancel(agentID: AgentID(harnessID))
         selected.removeAll { $0 == harnessID }
         cliSetup.remove(harnessID)
         save()
+        Task { await removeUnchosen() }
         if selected.isEmpty { enter(.chooseAgents) }
     }
 
@@ -365,7 +377,7 @@ final class OnboardingModel {
     // MARK: Steps
 
     private var record: OnboardingRecord {
-        OnboardingRecord(status: .inProgress, selectedHarnessIDs: selected, cliSetupHarnessIDs: selected.filter(cliSetup.contains))
+        OnboardingRecord(status: .inProgress, selectedHarnessIDs: selected, cliSetupHarnessIDs: selected.filter(cliSetup.contains), createdAgentIDs: created)
     }
 
     @discardableResult

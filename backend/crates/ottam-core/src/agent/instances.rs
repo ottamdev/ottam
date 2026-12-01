@@ -97,7 +97,6 @@ pub struct AgentInstance {
     pub harness_id: HarnessId,
     pub label: String,
     pub home: HomeLayout,
-    pub claimed: bool,
 }
 
 impl AgentDefinition {
@@ -326,7 +325,6 @@ mod tests {
                     harness_id: HarnessId("omp".into()),
                     label: label.into(),
                     home: HomeLayout::Managed,
-                    claimed: false,
                 })
                 .instance_label()
         };

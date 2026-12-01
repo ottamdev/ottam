@@ -145,10 +145,6 @@ public final class OttamCoreProcessClient: @unchecked Sendable {
         let _: AgentEmptyResult = try await connection.request(method: "agent.delete", params: AgentDeleteParams(agentID: agentID, purge: purge, operationKey: operationKey))
     }
 
-    public func setAgentLayout(agentID: AgentID, layout: AgentHomeKind) async throws -> AgentInstanceResult {
-        try await connection.request(method: "agent.setLayout", params: AgentSetLayoutParams(agentID: agentID, layout: layout))
-    }
-
     public func agentShutdownReadiness() async throws -> AgentShutdownReadinessResult {
         try await connection.request(method: "agent.shutdownReadiness", params: AgentListParams())
     }

@@ -31,7 +31,6 @@ impl AgentServer {
                 | ottam_protocol::METHOD_AGENT_CREATE
                 | ottam_protocol::METHOD_AGENT_RENAME
                 | ottam_protocol::METHOD_AGENT_DELETE
-                | ottam_protocol::METHOD_AGENT_SET_LAYOUT
                 | ottam_protocol::METHOD_AGENT_SHUTDOWN_READINESS
                 | ottam_protocol::METHOD_AGENT_PREPARE_SHUTDOWN
                 | ottam_protocol::METHOD_AGENT_CANCEL_SHUTDOWN
@@ -54,7 +53,6 @@ impl AgentServer {
                     };
                 let request_id = request.id;
                 let task_bridge = Arc::clone(&bridge);
-                let database = self.database.clone();
                 bridge.spawn_response(origin, request_id.clone(), async move {
                     let registry = task_bridge.registry();
                     if params.refresh_runtime.unwrap_or(false) {
@@ -106,22 +104,6 @@ impl AgentServer {
                             runtime_update.as_ref(),
                         );
                         agents.push(summary);
-                    }
-                    let instances = match database
-                        .run(
-                            "agent.list.instances",
-                            crate::storage::repositories::AgentInstanceRepository::list,
-                        )
-                        .await
-                    {
-                        Ok(instances) => instances,
-                        Err(error) => return error_response(request_id, -32000, error.to_string()),
-                    };
-                    for agent in &mut agents {
-                        agent.can_set_layout = instances
-                            .iter()
-                            .find(|instance| instance.id.0 == agent.agent_id.0)
-                            .map(|instance| !instance.claimed);
                     }
                     success_response(request_id, AgentListResult { harnesses, agents })
                 });

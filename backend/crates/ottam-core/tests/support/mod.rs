@@ -459,29 +459,61 @@ pub struct CoreProcess {
     has_answered: bool,
 }
 
+/// The managed profiles the baseline migration inserts into every home.
+pub const BASELINE_SEEDS: [&str; 4] = ["claude", "codex", "opencode", "omp"];
+
+/// Startup retires every baseline seed nothing has touched, and a seed whose
+/// home exists counts as touched. Most tests drive the seeds as fixture
+/// agents, so a home that has never started gets their home directories
+/// first: an upgraded home whose seeds are in use. A test of the fresh-home
+/// roster starts with [`CoreProcess::fresh_in_home`] instead.
+fn keep_baseline_seeds(ottam_home: &Path) {
+    if ottam_home.join("ottam.sqlite").exists() {
+        return;
+    }
+    for seed in BASELINE_SEEDS {
+        std::fs::create_dir_all(ottam_home.join("agents").join(seed).join("home"))
+            .expect("creates a seed home");
+    }
+}
+
 impl CoreProcess {
     pub fn new() -> Self {
         let ottam_home = TempDir::new().expect("creates OTTAM_HOME");
         let ottam_home_path = ottam_home.path().to_path_buf();
+        keep_baseline_seeds(&ottam_home_path);
         Self::spawn(&ottam_home_path, None, Some(ottam_home), Vec::new())
     }
 
     pub fn new_in_home(ottam_home: &Path) -> Self {
+        keep_baseline_seeds(ottam_home);
         Self::spawn(ottam_home, None, None, Vec::new())
     }
 
     pub fn new_in_home_with_env(ottam_home: &Path, env: Vec<(String, String)>) -> Self {
+        keep_baseline_seeds(ottam_home);
         Self::spawn(ottam_home, None, None, env)
     }
 
     pub fn new_in_home_with_current_dir(ottam_home: &Path, current_dir: &Path) -> Self {
+        keep_baseline_seeds(ottam_home);
         Self::spawn(ottam_home, Some(current_dir), None, Vec::new())
     }
 
     pub fn new_with_env(env: Vec<(String, String)>) -> Self {
         let ottam_home = TempDir::new().expect("creates OTTAM_HOME");
         let ottam_home_path = ottam_home.path().to_path_buf();
+        keep_baseline_seeds(&ottam_home_path);
         Self::spawn(&ottam_home_path, None, Some(ottam_home), env)
+    }
+
+    /// A home exactly as a new user's starts: its untouched seeds retire.
+    pub fn fresh_in_home(ottam_home: &Path) -> Self {
+        Self::spawn(ottam_home, None, None, Vec::new())
+    }
+
+    pub fn fresh_in_home_with_env(ottam_home: &Path, env: Vec<(String, String)>) -> Self {
+        Self::spawn(ottam_home, None, None, env)
     }
 
     fn spawn(

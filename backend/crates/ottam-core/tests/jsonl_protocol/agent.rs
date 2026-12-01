@@ -25,8 +25,11 @@ fn run_to_completion(core: &mut CoreProcess, project_id: &str, engine_id: &str, 
 #[test]
 fn managed_profiles_create_rename_delete_and_restart_preserve_siblings() {
     let home = tempfile::tempdir().unwrap();
-    let mut core = CoreProcess::new_in_home(home.path());
+    let mut core = CoreProcess::fresh_in_home(home.path());
     core.initialize();
+    // A new home has no instances until the user chooses one.
+    let initial = core.send(json!({"id":899,"method":"agent.list","params":{}}));
+    assert_eq!(initial["result"]["agents"], json!([]));
     // agy moves its home with a flag, not a variable, and still gets profiles.
     for provider in ["codex", "claude", "opencode", "omp", "agy"] {
         let installation = home
@@ -37,14 +40,14 @@ fn managed_profiles_create_rename_delete_and_restart_preserve_siblings() {
             .join("sentinel");
         std::fs::create_dir_all(&installation).unwrap();
         std::fs::write(installation.join("keep"), b"installation").unwrap();
-        let seed = home.path().join("agents").join(provider).join("home");
-        std::fs::create_dir_all(&seed).unwrap();
-        std::fs::write(seed.join("sentinel"), b"original").unwrap();
+        let other = home.path().join("agents").join(provider).join("home");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("sentinel"), b"original").unwrap();
         let created = core.send(json!({"id":900,"method":"agent.create","params":{"harnessID":provider,"layout":"managed","label":" Work "}}));
         assert_success_response(&created, &json!(900));
         let id = created["result"]["agentID"].as_str().unwrap().to_owned();
         let profile = home.path().join("agents").join(&id).join("home");
-        // Nothing is copied from the seed home; OpenCode's profile holds only
+        // Nothing is copied from another home; OpenCode's profile holds only
         // its config directory with Ottam's service setting and its empty
         // data and state homes.
         let mut entries: Vec<_> = std::fs::read_dir(&profile)
@@ -77,7 +80,7 @@ fn managed_profiles_create_rename_delete_and_restart_preserve_siblings() {
         } else {
             assert!(entries.is_empty(), "{entries:?}");
         }
-        assert_eq!(std::fs::read(seed.join("sentinel")).unwrap(), b"original");
+        assert_eq!(std::fs::read(other.join("sentinel")).unwrap(), b"original");
         let duplicate = core.send(json!({"id":901,"method":"agent.create","params":{"harnessID":provider,"layout":"managed","label":"work"}}));
         assert_error_response(&duplicate, &json!(901), -32000, "name");
         let rename = core.send(
@@ -92,12 +95,6 @@ fn managed_profiles_create_rename_delete_and_restart_preserve_siblings() {
         let removed =
             core.send(json!({"id":904,"method":"agent.authState","params":{"agentID":id}}));
         assert_error_response(&removed, &json!(904), -32000, "removed");
-        // agy has no seeded default instance to delete.
-        if provider != "agy" {
-            let seed_deleted = core.send(json!({"id":905,"method":"agent.delete","params":{"agentID":provider,"purge":true,"operationKey":format!("seed-{provider}")}}));
-            assert_success_response(&seed_deleted, &json!(905));
-            assert!(!seed.exists());
-        }
         assert!(installation.join("keep").exists());
     }
     // A harness that cannot move its home, or none at all, gets no profile.
@@ -106,7 +103,7 @@ fn managed_profiles_create_rename_delete_and_restart_preserve_siblings() {
         assert_error_response(&refused, &json!(id), -32602, "Unsupported profile provider");
     }
     core.shutdown();
-    let mut restarted = CoreProcess::new_in_home(home.path());
+    let mut restarted = CoreProcess::fresh_in_home(home.path());
     restarted.initialize();
     let agents = restarted.send(json!({"id":906,"method":"agent.list","params":{}}));
     assert_eq!(agents["result"]["agents"], json!([]));
@@ -139,9 +136,39 @@ fn managed_profiles_create_rename_delete_and_restart_preserve_siblings() {
     restarted.shutdown();
 }
 
+#[test]
+fn upgrade_retires_only_untouched_seeds_once() {
+    let home = tempfile::tempdir().unwrap();
+    // A seed whose home exists was signed in or started, so it stays.
+    let codex_home = home.path().join("agents").join("codex").join("home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    let listed = |core: &mut CoreProcess| -> Vec<String> {
+        core.send(json!({"id":920,"method":"agent.list","params":{}}))["result"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|agent| agent["agentID"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut core = CoreProcess::fresh_in_home(home.path());
+    core.initialize();
+    assert_eq!(listed(&mut core), ["codex"]);
+    core.shutdown();
+    // Retirement runs once: a kept seed is never reconsidered, even once
+    // its home is gone, and a later home appearing brings nothing back.
+    std::fs::remove_dir_all(&codex_home).unwrap();
+    std::fs::create_dir_all(home.path().join("agents").join("claude").join("home")).unwrap();
+    for _ in 0..2 {
+        let mut core = CoreProcess::fresh_in_home(home.path());
+        core.initialize();
+        assert_eq!(listed(&mut core), ["codex"]);
+        core.shutdown();
+    }
+}
+
 #[cfg(unix)]
 #[test]
-fn shared_home_shutdown_cancel_and_claiming_remain_observable_over_jsonl() {
+fn shared_home_shutdown_and_cancel_remain_observable_over_jsonl() {
     use std::os::unix::fs::PermissionsExt;
     let runtime = FakeAcpRuntime::new();
     let shared = tempfile::tempdir().unwrap();
@@ -158,11 +185,24 @@ fn shared_home_shutdown_cancel_and_claiming_remain_observable_over_jsonl() {
         ),
     ]);
     let ottam_home = tempfile::tempdir().unwrap();
-    let mut core = CoreProcess::new_in_home_with_env(ottam_home.path(), environment.clone());
+    let mut core = CoreProcess::fresh_in_home_with_env(ottam_home.path(), environment.clone());
     core.initialize();
-    let changed = core.send(json!({"id": 800, "method": "agent.setLayout", "params": {"agentID": "claude", "layout": "existing"}}));
-    assert_success_response(&changed, &json!(800));
-    let purge = core.send(json!({"id": 890, "method": "agent.delete", "params": {"agentID": "claude", "purge": true, "operationKey": "never-purge-cli"}}));
+    // Choosing the CLI setup creates exactly one instance, and choosing it
+    // again answers the same one.
+    let created = core.send(json!({"id": 800, "method": "agent.create", "params": {"harnessID": "claude", "layout": "existing"}}));
+    assert_success_response(&created, &json!(800));
+    let cli = created["result"]["agentID"].as_str().unwrap().to_owned();
+    let again = core.send(json!({"id": 809, "method": "agent.create", "params": {"harnessID": "claude", "layout": "existing"}}));
+    assert_eq!(again["result"]["agentID"], cli);
+    let listed = core.send(json!({"id": 810, "method": "agent.list", "params": {}}));
+    let ids: Vec<_> = listed["result"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| agent["agentID"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [cli.as_str()]);
+    let purge = core.send(json!({"id": 890, "method": "agent.delete", "params": {"agentID": cli, "purge": true, "operationKey": "never-purge-cli"}}));
     assert_error_response(&purge, &json!(890), -32602, "CLI home");
     assert!(shared.path().exists());
     let lock = shared.path().join(".oauth_refresh.lock");
@@ -178,24 +218,7 @@ fn shared_home_shutdown_cancel_and_claiming_remain_observable_over_jsonl() {
     repo.commit_all("initial");
     let opened = core.open_path(repo.path());
     let project_id = opened["project"]["projectID"].as_str().unwrap();
-    let claude = |value: &serde_json::Value| {
-        value["result"]["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|agent| agent["agentID"] == "claude")
-            .unwrap()["canSetLayout"]
-            .clone()
-    };
-    let before = core.send(json!({"id": 810, "method": "agent.list", "params": {}}));
-    assert_eq!(claude(&before), true);
-    run_to_completion(&mut core, project_id, "claude", "start the adapter");
-    let after = core.send(json!({"id": 811, "method": "agent.list", "params": {}}));
-    assert_eq!(
-        claude(&after),
-        false,
-        "claiming must be read from storage, not the stale registry definition"
-    );
+    run_to_completion(&mut core, project_id, &cli, "start the adapter");
     std::fs::create_dir(&lock).unwrap();
     core.write_message(
         json!({"id": 803, "method": "agent.prepareShutdown", "params": {"operationKey": "held"}}),
@@ -207,14 +230,14 @@ fn shared_home_shutdown_cancel_and_claiming_remain_observable_over_jsonl() {
     );
     assert_success_response(&cancelled, &json!(805));
     let auth =
-        core.send(json!({"id": 806, "method": "agent.authState", "params": {"agentID": "claude"}}));
+        core.send(json!({"id": 806, "method": "agent.authState", "params": {"agentID": cli}}));
     assert_eq!(auth["result"]["adapter"]["lifecycle"], "ready");
     assert!(lock.exists(), "cancellation must preserve the shared lock");
-    core.write_message(json!({"id":891,"method":"agent.delete","params":{"agentID":"claude","purge":false,"operationKey":"cancel-profile-delete"}}));
+    core.write_message(json!({"id":891,"method":"agent.delete","params":{"agentID":cli,"purge":false,"operationKey":"cancel-profile-delete"}}));
     let cancelled = core.send(json!({"id":892,"method":"agent.cancelShutdown","params":{"operationKey":"cancel-profile-delete"}}));
     assert_success_response(&cancelled, &json!(892));
     let retained =
-        core.send(json!({"id":893,"method":"agent.authState","params":{"agentID":"claude"}}));
+        core.send(json!({"id":893,"method":"agent.authState","params":{"agentID":cli}}));
     assert_eq!(retained["result"]["adapter"]["lifecycle"], "ready");
     assert!(lock.exists());
     std::fs::remove_dir(&lock).unwrap();
@@ -222,7 +245,7 @@ fn shared_home_shutdown_cancel_and_claiming_remain_observable_over_jsonl() {
     assert_success_response(&prepared, &json!(807));
     let cancelled = core.send(json!({"id": 808, "method": "agent.cancelShutdown", "params": {"operationKey": "finished"}}));
     assert_success_response(&cancelled, &json!(808));
-    run_to_completion(&mut core, project_id, "claude", "still opens sessions");
+    run_to_completion(&mut core, project_id, &cli, "still opens sessions");
     core.shutdown();
 
     // Represent models learned during a prior real session. A shared home's
@@ -230,9 +253,9 @@ fn shared_home_shutdown_cancel_and_claiming_remain_observable_over_jsonl() {
     // gated off here), so it must retain them.
     use ottam_core::agent::{AgentId, AgentRegistry, ModelCatalogService};
     let catalog_path = ottam_home.path().join("model-catalog.json");
-    let id = AgentId::new("claude");
+    let id = AgentId::new(cli.clone());
     let package = AgentRegistry::default()
-        .definition(&id)
+        .definition(&AgentId::new("claude"))
         .unwrap()
         .adapter
         .unwrap();
@@ -247,9 +270,9 @@ fn shared_home_shutdown_cancel_and_claiming_remain_observable_over_jsonl() {
         Some(format!("{}@{}", package.name, package.version)),
         None,
     );
-    let mut core = CoreProcess::new_in_home_with_env(ottam_home.path(), environment);
+    let mut core = CoreProcess::fresh_in_home_with_env(ottam_home.path(), environment);
     core.initialize();
-    let refreshed = core.send(json!({"id": 812, "method": "agent.authState", "params": {"agentID": "claude", "refresh": true}}));
+    let refreshed = core.send(json!({"id": 812, "method": "agent.authState", "params": {"agentID": cli, "refresh": true}}));
     assert_success_response(&refreshed, &json!(812));
     // Initialize observation persists auth/capability changes, but never erases
     // session models. Inspect the cache via its public API after graceful exit.

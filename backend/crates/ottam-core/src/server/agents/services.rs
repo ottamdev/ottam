@@ -531,7 +531,6 @@ mod runtime_probe_tests {
                     harness_id: HarnessId(harness.into()),
                     label: format!("Profile {index}"),
                     home: HomeLayout::Managed,
-                    claimed: true,
                 });
             }
         }
@@ -575,7 +574,6 @@ mod runtime_probe_tests {
             harness_id: HarnessId("claude".into()),
             label: "Work".into(),
             home: HomeLayout::Managed,
-            claimed: false,
         }]);
         let sweep = RuntimeProbeSweep::new(
             registry.clone(),

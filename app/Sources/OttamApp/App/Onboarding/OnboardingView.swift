@@ -400,10 +400,7 @@ private struct OnboardingInstallRow: View {
         let name = model.harness(harnessID)?.displayName ?? harnessID
         // `agent.list` reports the install before its progress stream ends, so
         // caption and status both go by this, not by the stream's phase.
-        let installed = agent.map {
-            OnboardingProgress.isInstalled($0)
-                && !OnboardingProgress.needsLayout($0, usesCLISetup: model.usesCLISetup(harnessID))
-        } ?? false
+        let installed = agent.map(OnboardingProgress.isInstalled) ?? false
         OnboardingStatusRow(name: name) {
             AgentIconView(brand: model.harness(harnessID)?.brand, name: name, size: 28)
         } caption: {

@@ -3044,7 +3044,6 @@ fn existing_claude_definition(home: &std::path::Path) -> AgentDefinition {
             path: home.into(),
             environment: BTreeMap::from([("CLAUDE_CONFIG_DIR".into(), None)]),
         },
-        claimed: false,
     });
     definition
 }

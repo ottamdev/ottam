@@ -141,6 +141,22 @@ extension ScenarioExecution {
             .write(toFile: readme, atomically: true, encoding: .utf8)
     }
 
+    /// Core retires each baseline seed nothing has touched on a home's first
+    /// start, and a seed whose home exists counts as touched. Scenarios drive
+    /// the built-in agents, so the run home is an upgraded one whose seeds are
+    /// in use: their homes exist before the first launch.
+    func keepBaselineSeeds(paths: RunPaths) throws {
+        guard !FileManager.default.fileExists(
+            atPath: paths.home.appendingPathComponent("ottam.sqlite").path
+        ) else { return }
+        for seed in ["claude", "codex", "opencode", "omp"] {
+            try FileManager.default.createDirectory(
+                at: paths.home.appendingPathComponent("agents/\(seed)/home", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+    }
+
     /// Installs that predate their pins: Claude's adapter at 0.0.9 and a
     /// managed Node v24.0.0. Neither is real — the adapter is never launched
     /// in a UI run, and the Node shims only answer the `--version` probes and
@@ -233,6 +249,7 @@ extension ScenarioExecution {
         paths: RunPaths
     ) throws {
         let requirements = Set(scenario.launchConfiguration.fixtureRequirements)
+        try keepBaselineSeeds(paths: paths)
         if requirements.contains(.incompatibleStorage) {
             // A migration newer than this binary in the runner's disposable home.
             // No live app data is opened or reset by this fixture.

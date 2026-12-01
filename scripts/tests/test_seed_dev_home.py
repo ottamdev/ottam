@@ -28,9 +28,8 @@ answers = {
         {"harnessID": "omp", "displayName": "Oh-My-Pi", "path": "/cli/omp", "available": False},
     ]},
     "agent.list": {"agents": [
-        {"agentID": "claude", "harnessID": "claude", "homeKind": "managed", "canSetLayout": True},
-        {"agentID": "codex", "harnessID": "codex", "homeKind": "managed", "canSetLayout": False},
-        {"agentID": "omp", "harnessID": "omp", "homeKind": "managed", "canSetLayout": True},
+        {"agentID": "claude.work", "harnessID": "claude", "homeKind": "managed"},
+        {"agentID": "codex.cli", "harnessID": "codex", "homeKind": "existing"},
     ]},
 }
 print(json.dumps(answers.get(method, {"agentID": params.get("agentID", "new")})))
@@ -79,7 +78,7 @@ class SeedDevHome(unittest.TestCase):
         self.assertFalse((self.home / "agents/claude/home").exists())
         self.assertFalse((self.home / "agents/claude/adapter/0.100.0").is_symlink())
 
-    def test_moves_available_setups_onto_agents_in_the_target_home(self):
+    def test_adds_an_agent_for_each_unattached_setup_in_the_target_home(self):
         self.assertEqual(self.run_seed().returncode, 0)
         calls = self.calls()
         self.assertTrue(all(call["argv"] == ["--spawn-home", str(self.home),
@@ -88,13 +87,13 @@ class SeedDevHome(unittest.TestCase):
             [(call["method"], call["params"]) for call in calls],
             [("agent.detectSetups", {}),
              ("agent.list", {}),
-             ("agent.setLayout", {"agentID": "claude", "layout": "existing"}),
-             ("agent.create", {"harnessID": "codex", "layout": "existing"})])
+             # An Ottam profile is no CLI setup; codex already has one.
+             ("agent.create", {"harnessID": "claude", "layout": "existing"})])
 
     def test_a_refused_call_fails_the_seed(self):
-        completed = self.run_seed(FAKE_INSPECT_FAIL="agent.setLayout")
+        completed = self.run_seed(FAKE_INSPECT_FAIL="agent.create")
         self.assertEqual(completed.returncode, 1)
-        self.assertIn("agent.setLayout failed: core refused", completed.stderr)
+        self.assertIn("agent.create failed: core refused", completed.stderr)
 
 
 if __name__ == "__main__":

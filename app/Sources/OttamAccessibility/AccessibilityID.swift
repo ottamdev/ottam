@@ -187,7 +187,7 @@ public enum AccessibilityID {
     public static let chatRuntimeCheckAgain = "chat.runtime-check-again"
     public static let chatSelectionRecovery = "chat.selection-recovery"
     public static let chatSelectionSendAgain = "chat.selection-send-again"
-    /// The "Set Up Agents" capsule that replaces the send button when no
+    /// The "Set Up an Agent…" capsule that replaces the send button when no
     /// engine is usable. Navigation, not submission — never reuse chatSubmit.
     public static let chatSetUpAgents = "chat.set-up-agents"
 

@@ -13,8 +13,27 @@ struct OnboardingRecord: Codable, Equatable {
     var selectedHarnessIDs: [String] = []
     /// Of those, the ones using the CLI's own setup instead of an Ottam profile.
     var cliSetupHarnessIDs: [String] = []
+    /// Instances onboarding created, so unchecking an agent removes only
+    /// what onboarding added for it.
+    var createdAgentIDs: [AgentID] = []
 
     static let complete = OnboardingRecord(status: .complete)
+
+    init(status: Status, selectedHarnessIDs: [String] = [], cliSetupHarnessIDs: [String] = [], createdAgentIDs: [AgentID] = []) {
+        self.status = status
+        self.selectedHarnessIDs = selectedHarnessIDs
+        self.cliSetupHarnessIDs = cliSetupHarnessIDs
+        self.createdAgentIDs = createdAgentIDs
+    }
+
+    /// A record written before a field existed still resumes.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        status = try container.decode(Status.self, forKey: .status)
+        selectedHarnessIDs = try container.decodeIfPresent([String].self, forKey: .selectedHarnessIDs) ?? []
+        cliSetupHarnessIDs = try container.decodeIfPresent([String].self, forKey: .cliSetupHarnessIDs) ?? []
+        createdAgentIDs = try container.decodeIfPresent([AgentID].self, forKey: .createdAgentIDs) ?? []
+    }
 }
 
 /// Owns `$OTTAM_HOME/onboarding.json`. The app writes it, like

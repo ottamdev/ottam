@@ -864,6 +864,16 @@ impl ModelCatalogService {
         }
     }
 
+    /// Whether any probe ever recorded the agent signed in, whatever adapter
+    /// pin recorded it.
+    pub(crate) fn recorded_signed_in(&self, agent_id: &AgentId) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&agent_id.0)
+            .is_some_and(|entry| entry.auth_state == Some(HarnessAuthState::Ready))
+    }
+
     /// Drop everything known about one agent — the cached catalog and the
     /// probe backoff. For an uninstall: what the removed adapter advertised
     /// says nothing about whatever gets installed next, and a pin-identical
@@ -2772,7 +2782,6 @@ mod tests {
                         harness_id: crate::agent::HarnessId("claude".into()),
                         label: id.0.clone(),
                         home: crate::agent::HomeLayout::Managed,
-                        claimed: false,
                     })
                     .collect(),
             );
@@ -2892,7 +2901,6 @@ mod tests {
                     path: home.into(),
                     environment: BTreeMap::from([("CLAUDE_CONFIG_DIR".into(), None)]),
                 },
-                claimed: false,
             });
             id
         }
@@ -3026,7 +3034,6 @@ mod tests {
                         harness_id: crate::agent::HarnessId("claude".into()),
                         label: id.0.clone(),
                         home: crate::agent::HomeLayout::Managed,
-                        claimed: false,
                     })
                     .collect(),
             );

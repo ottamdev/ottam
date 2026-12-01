@@ -8,7 +8,6 @@ diesel::table! {
         home_json -> Text,
         created_at -> BigInt,
         deleted_at -> Nullable<BigInt>,
-        claimed_at -> Nullable<BigInt>,
     }
 }
 

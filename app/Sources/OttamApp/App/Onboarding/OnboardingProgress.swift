@@ -14,24 +14,29 @@ enum OnboardingStep: Int, Comparable, CaseIterable {
 /// Onboarding's reading of `agent.list`, kept free of views and controllers
 /// so resume and readiness are testable.
 enum OnboardingProgress {
-    /// The instance onboarding sets up for a harness. A CLI setup prefers the
-    /// harness's existing-home instance; otherwise the seeded instance (whose
-    /// ID is the harness ID) is the one to use while its layout can still
-    /// change, then any managed instance of that harness.
+    /// The instance that serves a choice: the harness's first instance in the
+    /// chosen layout, its CLI setup or an Ottam profile. Nil until onboarding
+    /// creates it.
     static func instance(harnessID: String, usesCLISetup: Bool, agents: [AgentSummary]) -> AgentSummary? {
-        let ofHarness = agents.filter { ($0.harnessID ?? $0.agentID.rawValue) == harnessID }
-        let seed = ofHarness.first { $0.agentID.rawValue == harnessID }
-        if usesCLISetup {
-            return ofHarness.first { $0.homeKind == .existing } ?? seed
+        agents.first { agent in
+            (agent.harnessID ?? agent.agentID.rawValue) == harnessID
+                && matchesLayout(agent, usesCLISetup: usesCLISetup)
         }
-        if let seed, seed.homeKind != .existing || seed.canSetLayout == true { return seed }
-        return ofHarness.first { $0.homeKind != .existing }
     }
 
-    /// Whether the instance's home layout still has to be set for this choice.
-    static func needsLayout(_ agent: AgentSummary, usesCLISetup: Bool) -> Bool {
-        let wanted: AgentHomeKind = usesCLISetup ? .existing : .managed
-        return (agent.homeKind ?? .managed) != wanted
+    static func matchesLayout(_ agent: AgentSummary, usesCLISetup: Bool) -> Bool {
+        (agent.homeKind == .existing) == usesCLISetup
+    }
+
+    /// Instances onboarding created that no current choice uses: their agent
+    /// was unchecked, or switched to the other layout.
+    static func unchosen(created: [AgentID], selected: [String], cliSetup: Set<String>, agents: [AgentSummary]) -> [AgentSummary] {
+        agents.filter { agent in
+            guard created.contains(agent.agentID) else { return false }
+            let harnessID = agent.harnessID ?? agent.agentID.rawValue
+            return !selected.contains(harnessID)
+                || !matchesLayout(agent, usesCLISetup: cliSetup.contains(harnessID))
+        }
     }
 
     static func isInstalled(_ agent: AgentSummary) -> Bool {
@@ -77,11 +82,7 @@ enum OnboardingProgress {
         guard chosen.allSatisfy({ $0 != nil }) else { return .install }
         let instances = chosen.compactMap(\.self)
         // Install is where Node installs, so a missing runtime resumes there.
-        if instances.contains(where: {
-            !isInstalled($0)
-                || needsLayout($0, usesCLISetup: record.cliSetupHarnessIDs.contains($0.harnessID ?? $0.agentID.rawValue))
-                || EngineRuntimeProblem(adapterOf: $0) != nil
-        }) {
+        if instances.contains(where: { !isInstalled($0) || EngineRuntimeProblem(adapterOf: $0) != nil }) {
             return .install
         }
         if instances.contains(where: { !isSignedIn($0) }) { return .signIn }

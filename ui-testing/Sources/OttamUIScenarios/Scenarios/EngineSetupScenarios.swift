@@ -59,7 +59,7 @@ extension UIScenarioDefinition {
         )
         // Nothing installed means no sign-in to finish: the landing points at
         // Settings rather than reopening setup.
-        try await context.assert(.labelContains(context.element(id: AccessibilityID.chatSetUpAgents), "Open Agent Settings"))
+        try await context.assert(.labelContains(context.element(id: AccessibilityID.chatSetUpAgents), "Set Up an Agent"))
     }
     /// The picker while a runtime probe outruns the list budget, and the flip
     /// when it answers.

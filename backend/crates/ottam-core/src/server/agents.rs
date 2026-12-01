@@ -32,6 +32,7 @@ mod instance_requests;
 mod native_subagents;
 mod permission;
 mod requests;
+pub(super) mod seed_retirement;
 mod services;
 mod task_index;
 mod wire;

@@ -237,8 +237,6 @@ struct FixtureGateChecks {
             request("agent-rename-request.json", AgentRenameParams.self),
             request("agent-delete-request.json", AgentDeleteParams.self),
             response("agent-create-response.json", AgentInstanceResult.self),
-            request("agent-set-layout-request.json", AgentSetLayoutParams.self),
-            response("agent-set-layout-response.json", AgentInstanceResult.self),
             request("agent-shutdown-readiness-request.json", AgentListParams.self),
             response("agent-shutdown-readiness-response.json", AgentShutdownReadinessResult.self),
             request("agent-prepare-shutdown-request.json", AgentShutdownOperationParams.self),

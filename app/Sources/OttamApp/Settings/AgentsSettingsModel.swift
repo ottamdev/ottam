@@ -78,12 +78,6 @@ final class AgentsSettingsModel {
         await load()
     }
 
-    func useLayout(agentID: AgentID, layout: AgentHomeKind) async throws -> AgentID {
-        let result = try await client.setAgentLayout(agentID: agentID, layout: layout)
-        await load()
-        if layout == .existing { await probeSignInIfInstalled(result.agentID) }
-        return result.agentID
-    }
     /// Loads overlap — the pane, sidebar search, and removal each start one —
     /// so loading lasts until the last of them finishes.
     var isLoading: Bool { loadsInFlight > 0 }
