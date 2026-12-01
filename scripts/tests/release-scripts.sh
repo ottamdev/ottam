@@ -327,11 +327,22 @@ release_detach_disk_image "$test_root/mounted"
 [ ! -d "$test_root/mounted" ] || fail "the image didn't eject"
 
 extra_root="$test_root/extra"
-mkdir -p "$extra_root/Ottam.app" "$extra_root/.fseventsd"
+mkdir -p "$extra_root/Ottam.app"
 release_stage_disk_image "$extra_root" "$repo_root"
-cp "$repo_root/$RELEASE_DISK_IMAGE_LAYOUT/DS_Store" "$extra_root/.DS_Store"
+release_add_disk_image_layout "$repo_root" "$extra_root" || fail "couldn't add the layout to a folder"
+problem="$(release_check_disk_image "$extra_root" "$repo_root")" ||
+  fail "a staged folder with the layout failed its check: $problem"
+: > "$extra_root/stray"
 problem="$(release_check_disk_image "$extra_root" "$repo_root")" && fail "an extra item passed"
-grep -q ".fseventsd" <<< "$problem" || fail "the extra item wasn't named: $problem"
+grep -q "stray" <<< "$problem" || fail "the extra item wasn't named: $problem"
+rm "$extra_root/stray"
+# An fseventsd log beside no_log is refused, and disabling the log removes it.
+: > "$extra_root/.fseventsd/0000000000000001"
+problem="$(release_check_disk_image "$extra_root" "$repo_root")" && fail "an fseventsd log passed"
+grep -q "0000000000000001" <<< "$problem" || fail "the fseventsd log wasn't named: $problem"
+release_disable_fsevents_log "$extra_root" || fail "release_disable_fsevents_log failed"
+problem="$(release_check_disk_image "$extra_root" "$repo_root")" ||
+  fail "a disabled fseventsd log failed its check: $problem"
 
 # --- the verifier requires the release identity on the image
 

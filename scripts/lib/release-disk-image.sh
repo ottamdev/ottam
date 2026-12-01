@@ -17,32 +17,54 @@ release_quietly() {
 }
 
 # Adds what sits beside Ottam.app in every image to the folder $1, from the
-# repository at $2. The layout itself (.DS_Store) is added separately.
+# repository at $2. diskutil drops .DS_Store and .fseventsd from an image made
+# from a folder, so release_create_disk_image adds those on the mounted image.
 release_stage_disk_image() {
   ln -s /Applications "$1/Applications"
   mkdir "$1/.background"
   cp "$2/$RELEASE_DISK_IMAGE_LAYOUT/background.tiff" "$1/.background/background.tiff"
 }
 
+# Leaves the mounted volume $1's .fseventsd holding only an empty no_log, which
+# tells fseventsd to keep no log on that volume.
+release_disable_fsevents_log() {
+  mkdir -p "$1/.fseventsd" &&
+    find "$1/.fseventsd" -mindepth 1 -maxdepth 1 ! -name no_log -exec rm -rf {} + &&
+    : > "$1/.fseventsd/no_log"
+}
+
+# Mounts the writable image $1 at $2, runs the rest of the arguments, and
+# ejects it; fails if the command or the eject does.
+release_with_writable_image() {
+  local raw="$1" mount="$2" status=0
+  shift 2
+  mkdir -p "$mount" || return 1
+  release_quietly diskutil image attach --nobrowse --mountPoint "$mount" "$raw" || return 1
+  "$@" || status=1
+  release_detach_disk_image "$mount"
+  [ ! -d "$mount" ] || { echo "Couldn't eject $mount." >&2; return 1; }
+  return "$status"
+}
+
+# Copies the layout committed in the repository at $1 into the mounted image $2.
+release_add_disk_image_layout() {
+  cp "$1/$RELEASE_DISK_IMAGE_LAYOUT/DS_Store" "$2/.DS_Store" &&
+    release_disable_fsevents_log "$2"
+}
+
 # Builds the release image at $2 from a folder ($1) holding Ottam.app, with the
-# layout committed in the repository at $3. diskutil leaves .DS_Store out of
-# an image made from a folder, so the layout goes into a writable image that
-# is then compressed (APFS, lzfse, as Sparkle recommends). fseventsd may log
-# to the writable mount; that log is removed before the eject.
+# layout committed in the repository at $3. The layout goes into a writable
+# image that is then compressed (APFS, lzfse, as Sparkle recommends).
+# fseventsd reads no_log when a volume mounts, so the first mount can still
+# leave a log at its eject; a second mount, which reads no_log, removes it.
 release_create_disk_image() {
   local root="$1" output="$2" repo="$3" raw="$2.raw.dmg" mount="$2.mount"
   release_stage_disk_image "$root" "$repo" || return 1
   release_quietly diskutil image create from --format RAW --volumeName "$RELEASE_VOLUME_NAME" \
     "$root" "$raw" || return 1
-  mkdir -p "$mount" || return 1
-  release_quietly diskutil image attach --nobrowse --mountPoint "$mount" "$raw" || return 1
-  if ! cp "$repo/$RELEASE_DISK_IMAGE_LAYOUT/DS_Store" "$mount/.DS_Store" ||
-    ! rm -rf "$mount/.fseventsd"; then
-    release_detach_disk_image "$mount"
+  release_with_writable_image "$raw" "$mount" release_add_disk_image_layout "$repo" "$mount" ||
     return 1
-  fi
-  release_detach_disk_image "$mount"
-  [ ! -d "$mount" ] || { echo "Couldn't eject $mount." >&2; return 1; }
+  release_with_writable_image "$raw" "$mount" release_disable_fsevents_log "$mount" || return 1
   release_quietly diskutil image create from --format ULFO "$raw" "$output" || return 1
   rm -f "$raw"
 }
@@ -61,14 +83,21 @@ release_disk_image_layout() {
 }
 
 # Checks a mounted image ($1) holds exactly Ottam.app, the Applications link,
-# and the layout committed in the repository at $2; prints what's wrong.
+# the layout committed in the repository at $2, and an fseventsd folder that
+# disables its log; prints what's wrong.
 release_check_disk_image() {
   local layout expected
   layout="$(release_disk_image_layout "$1")"
-  expected="$(printf '%s\n' .DS_Store .background "Applications -> /Applications" Ottam.app)"
+  expected="$(printf '%s\n' .DS_Store .background .fseventsd "Applications -> /Applications" Ottam.app)"
   if [ "$layout" != "$expected" ]; then
     echo "the disk image should hold Ottam.app, an Applications link, and its layout, not:"
     echo "$layout"
+    return 1
+  fi
+  if [ "$(release_disk_image_layout "$1/.fseventsd")" != no_log ] ||
+      [ ! -f "$1/.fseventsd/no_log" ] || [ -s "$1/.fseventsd/no_log" ]; then
+    echo "the disk image's .fseventsd should hold only an empty no_log, not:"
+    release_disk_image_layout "$1/.fseventsd"
     return 1
   fi
   if ! cmp -s "$1/.DS_Store" "$2/$RELEASE_DISK_IMAGE_LAYOUT/DS_Store" ||
