@@ -98,6 +98,42 @@ struct NativeTranscriptRendererTests {
         #expect(text.source == "just a quote")
     }
 
+    @Test("a fence stays inside the bubble as wrapped code, never a card")
+    func bubbleFenceUsesParagraphs() throws {
+        let theme = MarkdownTheme.ottam(.builtIn)
+        func text(_ source: String) throws -> TranscriptBlock.Text {
+            let blocks = TranscriptBlockProjector().project([
+                TranscriptItem(id: "fence", content: .markdown(source, syntax: .inline, container: .bubble))
+            ])
+            #expect(blocks.count == 1)
+            guard case .text(let text) = try #require(blocks.first).content else {
+                throw CancellationError()
+            }
+            return text
+        }
+
+        let lone = try text("```\nlet x = 1\n```")
+        #expect(lone.node == nil, "a lone fence takes the paragraphs path, not the code card")
+        #expect(lone.paragraphs.map(\.kind) == [.codeBlock(languageHint: nil, code: "let x = 1")])
+
+        let mixed = try text("look:\n```swift\nlet x = 1\nlet y = 2\n```\nthanks")
+        #expect(mixed.source == "look:\nlet x = 1\nlet y = 2\nthanks")
+        let attributed = TranscriptTextMeasurement.attributedString(for: mixed, theme: theme)
+        #expect(attributed.string == mixed.source)
+        let code = try #require(TranscriptTextMeasurement.bubbleCodeRanges(in: attributed).first)
+        #expect(attributed.attribute(.backgroundColor, at: code.location, effectiveRange: nil) == nil,
+                "the item draws the tile; no run background")
+        func style(at location: Int) -> NSParagraphStyle? {
+            attributed.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle
+        }
+        let outset = TranscriptTextMeasurement.bubbleCodeTileOutsets(theme: theme).vertical
+        let secondLine = (attributed.string as NSString).range(of: "let y").location
+        #expect(style(at: code.location)?.lineBreakMode == .byWordWrapping)
+        #expect(style(at: code.location)?.paragraphSpacingBefore == outset)
+        #expect(style(at: code.location)?.paragraphSpacing == 0)
+        #expect(style(at: secondLine)?.paragraphSpacing == outset + TranscriptTextMeasurement.bubbleParagraphSpacing)
+    }
+
     @Test("native Core Text links keep link appearance and destination")
     func nativeLinkAppearance() throws {
         let block = try #require(TranscriptBlockProjector().project([

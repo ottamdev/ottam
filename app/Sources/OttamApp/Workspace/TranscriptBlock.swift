@@ -353,9 +353,10 @@ final class TranscriptBlockProjector: @unchecked Sendable {
         guard !nodes.isEmpty else {
             return [.init(source: source, syntax: syntax, container: container, node: nil)]
         }
-        // Quote bars in a bubble are drawn by the paragraphs path, so a lone
-        // quoted node takes it too.
-        if container == .bubble, nodes.count > 1 || nodes.contains(where: { $0.quoteDepth > 0 }) {
+        // Quote bars and code tiles in a bubble are drawn by the paragraphs
+        // path, so a lone quoted node or fence takes it too: a fence is never
+        // a code card inside the bubble.
+        if container == .bubble, nodes.count > 1 || nodes.contains(where: { $0.quoteDepth > 0 || $0.kind != .paragraph }) {
             return [.init(
                 source: nodes.map(displaySource(for:)).joined(separator: "\n"),
                 syntax: syntax,

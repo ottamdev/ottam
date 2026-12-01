@@ -102,6 +102,49 @@ struct MarkdownBlockTreeParserTests {
         #expect(nodes[0].inline.runs.contains { $0.inlinePresentationIntent?.contains(.emphasized) == true })
     }
 
+    @Test("inline text lifts out its fences, and a > inside one stays code")
+    func inlineFences() {
+        let text = "before `x`\n\n```Swift title\nlet x = 1\n> not a quote\n```\nafter"
+        let nodes = MarkdownBlockTreeParser.nodes(from: text, syntax: .inline)
+        #expect(nodes.map(\.kind) == [
+            .paragraph,
+            .codeBlock(languageHint: "swift", code: "let x = 1\n> not a quote"),
+            .paragraph,
+        ])
+        #expect(nodes.map(\.quoteDepth) == [0, 0, 0])
+        #expect(String(nodes[2].inline.characters) == "after")
+    }
+
+    @Test("a fence around a whole message is code, backticks and all")
+    func inlineMessageFence() {
+        let nodes = MarkdownBlockTreeParser.nodes(from: "```\nran `rm -rf`\n| a | b |\n```", syntax: .inline)
+        #expect(nodes.map(\.kind) == [.codeBlock(languageHint: nil, code: "ran `rm -rf`\n| a | b |")])
+    }
+
+    @Test("an unclosed fence runs to the end; a closing run must match and be as long")
+    func inlineFenceClosing() {
+        #expect(kinds("~~~~\na\n~~~\n```\nb", syntax: .inline) == [
+            .codeBlock(languageHint: nil, code: "a\n~~~\n```\nb"),
+        ])
+        #expect(kinds("  ```\n  a\n    b\nc\n  ```\nafter", syntax: .inline).first == .codeBlock(
+            languageHint: nil, code: "a\n  b\nc"
+        ))
+    }
+
+    @Test("backticks that do not open a line's fence stay inline")
+    func inlineNonFences() {
+        #expect(kinds("say ```x``` here", syntax: .inline) == [.paragraph])
+        #expect(kinds("```js `x`\ny", syntax: .inline) == [.paragraph])
+        #expect(kinds("    ```\n    indented", syntax: .inline) == [.paragraph])
+    }
+
+    @Test("a quoted fence is code inside the quote")
+    func inlineQuotedFence() {
+        let nodes = MarkdownBlockTreeParser.nodes(from: "> ```\n> code\n> ```\n\nreply", syntax: .inline)
+        #expect(nodes.map(\.kind) == [.codeBlock(languageHint: nil, code: "code"), .paragraph])
+        #expect(nodes.map(\.quoteDepth) == [1, 0])
+    }
+
     @Test("inline text without a quote is one paragraph")
     func inlineWithoutQuotes() {
         let nodes = MarkdownBlockTreeParser.nodes(from: "a > b\n\n    > code-indented", syntax: .inline)
