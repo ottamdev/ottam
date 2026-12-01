@@ -14,6 +14,10 @@ final class DiffReviewModel {
         subsystem: Bundle.main.bundleIdentifier ?? "dev.ottam.Ottam",
         category: "GitDiff"
     )
+    private static let chatLogger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "dev.ottam.Ottam",
+        category: "Chat"
+    )
 
     private let client: OttamCoreProcessClient
     let workspaceID: WorkspaceID?
@@ -117,8 +121,20 @@ final class DiffReviewModel {
         )
     }
 
-    func prepareEngine(engineID: EngineID) async {
-        _ = try? await client.prepareEngine(engineID: engineID)
+    /// Asks core to fill `engineID`'s catalog without waiting. A failure
+    /// leaves the composer unable to attach images until the engine runs,
+    /// so it is logged rather than dropped.
+    func prepareInBackground(_ engineID: EngineID) {
+        let client = client
+        Task {
+            do {
+                try await client.prepareEngine(engineID: engineID)
+            } catch {
+                Self.chatLogger.warning(
+                    "engine.prepare failed for \(engineID.rawValue, privacy: .public): \(String(describing: error), privacy: .public)"
+                )
+            }
+        }
     }
 
     /// Adapter installation is separate from engine readiness (which also includes Node).

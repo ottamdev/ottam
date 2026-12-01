@@ -620,6 +620,9 @@ final class ChatWorkspaceModel {
             restoreDraftSelections()
         }
     }
+    /// The `draftEngineID` the landing fallback chose rather than the user,
+    /// until the user picks one.
+    @ObservationIgnored private var landedEngineID: EngineID?
     /// Adapter-defined model id a new chat on `draftEngineID` starts with; nil
     /// means the engine's default. Saved per engine, so switching engines
     /// restores each engine's own choice. A new-chat default only: an existing
@@ -722,6 +725,7 @@ final class ChatWorkspaceModel {
     /// the next message, which starts the conversation on that engine.
     private func pickEngine(_ engineID: EngineID?) {
         guard let conversationID = selectedConversationID else {
+            landedEngineID = nil
             draftEngineID = engineID
             return
         }
@@ -2220,8 +2224,6 @@ final class ChatWorkspaceModel {
         let uninstalled = try? await backend.uninstalledEngineIDs()
         guard self.workspaceID == workspaceID, !Task.isCancelled else { return }
         if let uninstalled { uninstalledEngineIDs = uninstalled }
-        engines = refreshed
-        selectReadyLandingEngineIfNeeded()
         // This list is the first current word on whether a sign-in took. An
         // engine that still reports no credentials here has genuinely not been
         // signed in, whatever the login claimed, so the card goes back to
@@ -2229,18 +2231,51 @@ final class ChatWorkspaceModel {
         for engine in refreshed where engine.authState == .missing || engine.authState == .expired {
             signIn.forgetSuccess(AgentID(engine.engineID.rawValue))
         }
-        restoreDraftSelections()
-        prepareSubmittingEngine(backend: backend)
+        applyListedEngines(refreshed, onLoad: false, prepare: backend.prepareInBackground)
     }
 
-    /// Has core fill the catalog of the engine the next message goes to, so
-    /// its models and image support are known before that message, also for
-    /// a default nobody picked. Core skips an engine that is fresh, backing
-    /// off, or not installed, so every list may ask; the probe's answer
-    /// arrives as `engine.changed`, whose re-list then asks for nothing.
+    /// Takes an `engine.list` answer, re-lands a new chat's engine if needed,
+    /// and hands `prepare` the engine the next message goes to.
+    ///
+    /// On load an unusable saved choice moves to a ready engine. On a refresh
+    /// it moves only if it was already unusable (setup made another agent
+    /// ready), never because this list just made it unusable: that is a
+    /// probe's sign-in verdict, shown on the engine rather than answered by
+    /// quietly rewriting the saved default.
+    func applyListedEngines(
+        _ listed: [EngineSummary],
+        onLoad: Bool,
+        prepare: (EngineID) -> Void
+    ) {
+        let wasUsable = !onLoad && selectedEngine?.isUsable == true
+        engines = listed
+        if onLoad, draftEngineID == nil {
+            // Readiness-ranked, not id-ranked: on a fresh machine only the
+            // adapter the user just got is any use, and a pill defaulting
+            // to a disabled row reads as the wrong agent being picked.
+            draftEngineID = EngineSummary.defaultSelection(from: listed)?.engineID
+        }
+        if !wasUsable { selectReadyLandingEngineIfNeeded() }
+        restoreDraftSelections()
+        if let engineID = engineToPrepare { prepare(engineID) }
+    }
+
+    /// The engine core should fill the catalog of, so its models and image
+    /// support are known before the next message, also for a default nobody
+    /// picked. Core skips an engine that is fresh, backing off, or not
+    /// installed, so every list may ask; the probe's answer arrives as
+    /// `engine.changed`, whose re-list then asks for nothing. Not an engine
+    /// the landing fallback chose: preparing it would launch an agent nobody
+    /// picked, and a failed verdict there would walk on to the next.
+    var engineToPrepare: EngineID? {
+        guard let engineID = submittingEngine?.engineID,
+              selectedConversationID != nil || engineID != landedEngineID
+        else { return nil }
+        return engineID
+    }
+
     private func prepareSubmittingEngine(backend: DiffReviewModel) {
-        guard let engineID = submittingEngine?.engineID else { return }
-        Task { await backend.prepareEngine(engineID: engineID) }
+        if let engineID = engineToPrepare { backend.prepareInBackground(engineID) }
     }
 
     /// Setup may make a different agent ready than the unavailable saved choice.
@@ -2251,6 +2286,7 @@ final class ChatWorkspaceModel {
               let ready = EngineSummary.defaultSelection(from: engines), ready.isUsable
         else { return }
         draftEngineID = ready.engineID
+        landedEngineID = ready.engineID
     }
 
     /// Live Run lifecycle remains visible while transcript pages load.
@@ -2697,7 +2733,11 @@ final class ChatWorkspaceModel {
             guard let self, let backend else { return }
             await self.reconcilePermissionRegistration(backend: backend, focused: true)
             guard !Task.isCancelled else { return }
-            await self.loadDetail(conversationID, backend: backend, transcript: cached == nil)
+            let loaded = await self.loadDetail(conversationID, backend: backend, transcript: cached == nil)
+            // Its runs name its engine now: an existing chat's pasted image
+            // needs that engine's catalog as much as a new chat's does. A
+            // failed load names none, and the draft engine is not this chat's.
+            if loaded, !Task.isCancelled { self.prepareSubmittingEngine(backend: backend) }
             guard resyncs, !Task.isCancelled else { return }
             await self.resyncTranscript(conversationID, backend: backend)
         }
@@ -4251,16 +4291,7 @@ final class ChatWorkspaceModel {
             let uninstalled = try? await backend.uninstalledEngineIDs()
             guard self.workspaceID == workspaceID, !Task.isCancelled else { return }
             if let uninstalled { uninstalledEngineIDs = uninstalled }
-            self.engines = engines
-            if draftEngineID == nil {
-                // Readiness-ranked, not id-ranked: on a fresh machine only the
-                // adapter the user just got is any use, and a pill defaulting
-                // to a disabled row reads as the wrong agent being picked.
-                draftEngineID = EngineSummary.defaultSelection(from: engines)?.engineID
-            }
-            selectReadyLandingEngineIfNeeded()
-            restoreDraftSelections()
-            prepareSubmittingEngine(backend: backend)
+            applyListedEngines(engines, onLoad: true, prepare: backend.prepareInBackground)
 
             let conversations = try await backend.listConversations(workspaceID: workspaceID).conversations
             guard self.workspaceID == workspaceID, !Task.isCancelled else { return }
@@ -4333,12 +4364,14 @@ final class ChatWorkspaceModel {
     }
 
     /// `transcript` false leaves the store as it is: a cached return, whose
-    /// store kept merging deltas while out of view.
-    private func loadDetail(_ conversationID: ConversationID, backend: DiffReviewModel, transcript: Bool = true) async {
-        guard !Task.isCancelled else { return }
+    /// store kept merging deltas while out of view. True once the detail is
+    /// applied.
+    @discardableResult
+    private func loadDetail(_ conversationID: ConversationID, backend: DiffReviewModel, transcript: Bool = true) async -> Bool {
+        guard !Task.isCancelled else { return false }
         guard let workspaceID else {
             isLoadingDetail = false
-            return
+            return false
         }
         errorText = nil
         do {
@@ -4376,32 +4409,34 @@ final class ChatWorkspaceModel {
             } catch {
                 // Keep the bounded collections already returned by getConversation.
                 guard !Task.isCancelled, selectedConversationID == conversationID,
-                      self.workspaceID == workspaceID else { return }
+                      self.workspaceID == workspaceID else { return false }
                 errorText = error.localizedDescription
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             let transcript = await initialTranscriptResult
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             if case .success(let page)? = transcript {
-                guard transcriptStore.coreInstanceID == requestedInstance || transcriptStore.coreInstanceID == page.coreInstanceID else { return }
+                guard transcriptStore.coreInstanceID == requestedInstance || transcriptStore.coreInstanceID == page.coreInstanceID else { return false }
             }
             // A slow response must not clobber a newer selection.
             guard selectedConversationID == conversationID,
                   self.workspaceID == workspaceID
-            else { return }
+            else { return false }
             applyLoadedDetail(detail, transcript: transcript)
             transcriptStore.loadBodies(workspaceID: workspaceID, backend: backend)
+            return true
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             guard selectedConversationID == conversationID,
                   self.workspaceID == workspaceID
-            else { return }
+            else { return false }
             isLoadingDetail = false
             errorText = error.localizedDescription
             // A cached return keeps its transcript on screen, but its old
             // detail must not stand in again: the next return loads fresh.
             transcriptCache.session(for: conversationID)?.detail = nil
             Self.logger.error("failed to load Chat detail: \(error.localizedDescription, privacy: .private)")
+            return false
         }
     }
 

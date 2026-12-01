@@ -309,12 +309,6 @@ impl AgentServices {
     pub(super) fn runtime_probes(&self) -> RuntimeProbeSweep {
         self.runtime_probes.clone()
     }
-
-    /// Kick off background model-catalog probes for agents whose cached
-    /// catalog is missing or stale. Fire-and-forget.
-    pub(super) fn spawn_model_catalog_probes(&self) {
-        self.model_catalog.spawn_probes(&self.registry);
-    }
 }
 
 /// Each agent's runtime probe pays a real subprocess (worst case an

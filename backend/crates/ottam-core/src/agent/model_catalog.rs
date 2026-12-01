@@ -659,9 +659,17 @@ impl ModelCatalogService {
             let prefer_live_models = protects(prior_models_at);
             let prefer_live_selects = protects(prior_selects_at);
             let observes_models = !models.is_empty();
+            // A completed probe that lists no models confirms an empty
+            // catalog, so its models clock advances: otherwise the entry stays
+            // stale and every prepare relaunches the adapter. Retained models
+            // were not re-observed, and a live answer without models proves
+            // nothing.
+            let confirms_no_models = source == CatalogSource::Probe
+                && !observes_models
+                && existing.is_none_or(|entry| entry.models.is_empty());
             let observes_selects = session_selects.is_some();
             let accepted_probe = source == CatalogSource::Probe
-                && ((observes_models && !prefer_live_models)
+                && (((observes_models || confirms_no_models) && !prefer_live_models)
                     || (observes_selects && !prefer_live_selects));
             let prior_models_observed_at = existing.and_then(|entry| entry.models_observed_at_unix);
             let prior_selects_observed_at =
@@ -675,7 +683,7 @@ impl ModelCatalogService {
             };
             let models_observed_at_unix = observed_timestamp(
                 prior_models_observed_at,
-                observes_models,
+                observes_models || confirms_no_models,
                 prefer_live_models,
             );
             let selects_observed_at_unix = observed_timestamp(
@@ -901,8 +909,11 @@ impl ModelCatalogService {
             Some(entry) if entry.adapter_version.as_deref() != adapter_version => true,
             Some(entry) if entry.models.is_empty() && entry.prompt_image.is_none() => true,
             // Entries written before defaults were captured: re-probe so the
-            // composer can resolve "Default" to a concrete model.
-            Some(entry) if entry.default_model_id.is_none() => true,
+            // composer can resolve "Default" to a concrete model. An agent
+            // that lists no models has no default to capture; ACP pairs a
+            // model list with its current model, so only a listing entry
+            // can be missing one.
+            Some(entry) if entry.default_model_id.is_none() && !entry.models.is_empty() => true,
             // Entries written before image support was captured: re-probe so
             // the composer knows whether attaching is allowed.
             Some(entry) if entry.prompt_image.is_none() => true,
@@ -930,14 +941,6 @@ impl ModelCatalogService {
                     || now.saturating_sub(selects_at) >= CATALOG_TTL.as_secs()
             }
         }
-    }
-
-    /// Listing hook retained without adapter launches. Catalog discovery is
-    /// driven by explicit instance use, not a sweep of all registered homes.
-    pub fn spawn_probes(self: &Arc<Self>, registry: &Arc<AgentRegistry>) {
-        // Listings are intentionally lazy. Keep the entrypoint for callers
-        // that refresh runtime metadata, without launching account adapters.
-        let _ = registry;
     }
 
     /// Refresh one used instance when stale, respecting backoff and the test
@@ -2049,6 +2052,36 @@ mod tests {
         assert!(catalog.needs_probe(&agent_id, pin().as_deref()));
     }
 
+    /// A probe that lists no models refreshes an empty catalog's clock, so it
+    /// is not stale again at once; retained models it did not see stay stale.
+    #[test]
+    fn a_probe_without_models_refreshes_only_an_empty_catalog() {
+        let catalog = ModelCatalogService::load(None);
+        let make_stale = |id: &str| {
+            let stale = unix_now() - CATALOG_TTL.as_secs() - 1;
+            let mut entries = catalog.entries.lock().expect("entries lock");
+            let entry = entries.get_mut(id).expect("entry");
+            entry.probed_at_unix = stale;
+            entry.models_observed_at_unix = Some(stale);
+            entry.selects_observed_at_unix = Some(stale);
+        };
+        for (id, models) in [("empty", Vec::new()), ("listing", vec![option("sonnet")])] {
+            let agent_id = AgentId::new(id);
+            let default = models.first().map(|model| model.model_id.clone());
+            catalog.record(&agent_id, models, default, Some(true), pin(), no_selects());
+            catalog.record_auth_methods(&agent_id, Vec::new());
+            catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
+            catalog.record_advertised_features(&agent_id, BTreeMap::new());
+            make_stale(id);
+            assert!(catalog.needs_probe(&agent_id, pin().as_deref()));
+
+            catalog.record(&agent_id, Vec::new(), None, Some(true), pin(), no_selects());
+        }
+
+        assert!(!catalog.needs_probe(&AgentId::new("empty"), pin().as_deref()));
+        assert!(catalog.needs_probe(&AgentId::new("listing"), pin().as_deref()));
+    }
+
     /// The reason the pin is recorded at all: a bumped adapter advertises a
     /// different catalog, so the cached answer has to go immediately rather
     /// than surviving until the TTL expires.
@@ -2777,13 +2810,6 @@ mod tests {
                     .collect(),
             );
             let catalog = Arc::new(ModelCatalogService::load(None));
-            catalog.spawn_probes(&registry);
-            tokio::task::yield_now().await;
-            assert_eq!(
-                factory.created.load(Ordering::SeqCst),
-                0,
-                "listing launches no adapters"
-            );
             let mut tasks = tokio::task::JoinSet::new();
             for id in ids {
                 let registry = registry.clone();
@@ -3097,6 +3123,24 @@ mod tests {
             }
 
             assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+        }
+
+        /// An agent that lists no models has no default to capture: its
+        /// completed probe is fresh, so re-preparing launches nothing.
+        #[tokio::test]
+        async fn a_probe_of_an_agent_without_models_stays_fresh() {
+            let mut factory = FakeProbeFactory::with_models(Vec::new());
+            factory.prompt_image = true;
+            factory.auth_state = Some(HarnessAuthState::Ready);
+            let factory = Arc::new(factory);
+            let registry = registry(factory.clone());
+            let id = AgentId::new("claude");
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            catalog.spawn_probe(&registry, &id);
+            wait_for_prompt_image(&catalog, &id).await;
+            catalog.settle_in_flight(&id).await;
+
+            assert!(!catalog.needs_probe(&id, pinned_adapter_package(&definition()).as_deref()));
         }
 
         /// A CLI home whose last probe still waits on its refresh lock would

@@ -98,6 +98,12 @@ there is no separate clear verb.
   keeps no level from the old model. An existing chat's "Default" row sends
   the engine's default id, since nil means "keep what the session
   confirmed" to Core.
+- An unusable new-chat engine moves to a ready one on load, or on a refresh
+  only if it was already unusable (setup made another agent ready). A
+  sign-in verdict that just arrived shows on the engine instead of moving
+  the saved default. The composer prepares the engine it will send to, never
+  one that fallback chose, so no agent the user never picked is launched
+  (`ChatWorkspaceModel.applyListedEngines`).
 - Modes apply to a live session at once or defer; model and effort picks
   ride the next message. The run that carries them settles the picks it
   carried when it confirms or ends, so a cancelled switch shows what the agent
