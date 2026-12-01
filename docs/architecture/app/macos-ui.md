@@ -168,7 +168,9 @@ spacing equals the card gap so cards stay apart at rest.
 - Reply adds, never sends: replies wait above the composer as removable chips
   (`ChatQuoteCommentList`) and the next message carries them as Markdown block
   quotes ahead of the draft (`OttamPresentationLogic/QuoteReply.swift`). User
-  bubbles render inline Markdown; block quotes are the one block form they keep.
+  bubbles render inline Markdown; block quotes and fenced code are the block
+  forms they keep. A fence draws as wrapped code on a tile inside the bubble,
+  never as a code card: the bubble already frames it.
 
 ## Agent Avatars
 

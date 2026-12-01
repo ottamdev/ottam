@@ -382,20 +382,45 @@ final class ChatTranscriptStore {
 
     func visibleBodies(_ ids: Set<String>, read: @escaping ChatPayloadDetailStore.BodyReader) {
         visibleBodyIDs = ids
-        for (id, task) in bodyTasks where !ids.contains(id) { task.cancel(); bodyTasks[id] = nil }
+        for (id, task) in bodyTasks where !ids.contains(id) && items[id].map(Self.loadsOnlyOnScreen) ?? true {
+            task.cancel()
+            bodyTasks[id] = nil
+        }
         loadBodies(read: { _, id, revision, offset in try await read(id, revision, offset) }, itemIDs: ids)
     }
 
     typealias BodyReader = @MainActor (ConversationID, String, UInt64, UInt64) async throws -> ConversationReadTranscriptBodyResult
 
+    /// Core's body page: one read covers a tool's arguments up to this size.
+    static let toolBodyLoadLimit: UInt64 = 64 * 1024
+
+    /// Streaming text fills in only while on screen. Both kinds keep their
+    /// gap: a body held only as its preview skips live appends past it, and
+    /// only a read fills it.
+    private static func loadsOnlyOnScreen(_ item: ConversationTranscriptItem) -> Bool {
+        item.kind == .assistantText || item.kind == .reasoning
+    }
+
+    /// Whether a body longer than its preview is read in full. A user message
+    /// is read whole by its bubble and its Copy. A tool's arguments are
+    /// decoded as JSON for its row's label and a delegation's child, and cut
+    /// JSON decodes to nothing; its row sits in a group whose ID is not the
+    /// tool's, so it loads off screen too, within one page. Past that the row
+    /// falls back to the tool's title and locations.
+    private static func loadsBody(_ item: ConversationTranscriptItem, visible: Set<String>?) -> Bool {
+        switch item.kind {
+        case .assistantText, .reasoning: visible?.contains(item.itemID) != false
+        case .message: true
+        case .tool: item.bodyByteCount <= toolBodyLoadLimit
+        default: false
+        }
+    }
+
     @discardableResult
     func loadBodies(read: @escaping BodyReader, itemIDs: Set<String>? = nil) -> [Task<Void, Never>] {
         guard let conversationID else { return [] }
         for item in items.values where item.bodyByteCount > UInt64((bodies[item.itemID] ?? "").utf8.count) {
-            // Both streaming kinds: a body held only as its preview skips live
-            // appends past it, and only a read fills the gap.
-            guard item.kind == .assistantText || item.kind == .reasoning else { continue }
-            guard itemIDs?.contains(item.itemID) != false else { continue }
+            guard Self.loadsBody(item, visible: itemIDs) else { continue }
             guard bodyTasks[item.itemID] == nil else { continue }
             let instance = coreInstanceID
             bodyTasks[item.itemID] = Task { [weak self] in

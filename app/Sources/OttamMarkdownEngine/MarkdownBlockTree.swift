@@ -15,6 +15,7 @@ public enum MarkdownSyntax: Hashable, Sendable {
     case full
     /// Inline styling only, newlines preserved — user-typed text, where reflowing
     /// single line breaks into one paragraph would misrepresent the input.
+    /// Fenced code and quotes are the block constructs it keeps.
     case inline
 }
 
@@ -136,6 +137,16 @@ public enum MarkdownBlockTreeParser {
     }
 
     private static func parse(_ text: String, syntax: MarkdownSyntax) -> [MarkdownBlockNode] {
+        if syntax == .inline, let segments = fenceSegments(text) {
+            return segments.flatMap { segment -> [MarkdownBlockNode] in
+                switch segment {
+                case .code(let hint, let code):
+                    return [MarkdownBlockNode(kind: .codeBlock(languageHint: normalizedHint(hint), code: code))]
+                case .text(let text):
+                    return parse(text, syntax: .inline)
+                }
+            }
+        }
         if syntax == .inline, let segments = quoteSegments(text) {
             return segments.flatMap { segment in
                 parse(segment.text, syntax: .inline).map { node in
@@ -332,11 +343,78 @@ public enum MarkdownBlockTreeParser {
         text.isEmpty ? [] : [MarkdownBlockNode(kind: .paragraph, inline: AttributedString(text))]
     }
 
+    private enum InlineSegment {
+        case text(String)
+        case code(hint: String?, code: String)
+    }
+
+    /// Inline text split around fenced code blocks, or nil when it holds
+    /// none. Inline syntax would read a fence as one code span running from
+    /// the opening backticks to the closing ones, so the fence is lifted out
+    /// first, which also keeps a `>` inside it code rather than a quote.
+    /// CommonMark's rules: three or more backticks or tildes indented at most
+    /// three spaces, closed by a run of the same character at least as long,
+    /// or else by the end of the text; the opening indent comes off each line.
+    private static func fenceSegments(_ text: String) -> [InlineSegment]? {
+        func fence(_ line: Substring) -> (indent: Int, marker: Character, length: Int, info: Substring)? {
+            let indent = line.prefix(while: { $0 == " " }).count
+            guard indent <= 3 else { return nil }
+            let rest = line.dropFirst(indent)
+            guard let marker = rest.first, marker == "`" || marker == "~" else { return nil }
+            let length = rest.prefix(while: { $0 == marker }).count
+            guard length >= 3 else { return nil }
+            let info = rest.dropFirst(length)
+            // A backtick in a backtick fence's info string makes the line a code span.
+            if marker == "`", info.contains("`") { return nil }
+            return (indent, marker, length, info)
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var segments: [InlineSegment] = []
+        var prose: [Substring] = []
+        func flushProse() {
+            var run = prose[...]
+            while run.first?.allSatisfy(\.isWhitespace) == true { run = run.dropFirst() }
+            while run.last?.allSatisfy(\.isWhitespace) == true { run = run.dropLast() }
+            if !run.isEmpty { segments.append(.text(run.joined(separator: "\n"))) }
+            prose.removeAll()
+        }
+        var foundFence = false
+        var index = 0
+        while index < lines.count {
+            guard let open = fence(lines[index]) else {
+                prose.append(lines[index])
+                index += 1
+                continue
+            }
+            foundFence = true
+            flushProse()
+            index += 1
+            var body: [Substring] = []
+            while index < lines.count {
+                let line = lines[index]
+                index += 1
+                if let close = fence(line), close.marker == open.marker, close.length >= open.length,
+                   close.info.allSatisfy(\.isWhitespace) {
+                    break
+                }
+                body.append(line.dropFirst(min(open.indent, line.prefix(while: { $0 == " " }).count)))
+            }
+            let code = body.joined(separator: "\n")
+            if !code.isEmpty {
+                let hint = open.info.split(whereSeparator: \.isWhitespace).first.map(String.init)
+                segments.append(.code(hint: hint, code: code))
+            }
+        }
+        guard foundFence else { return nil }
+        flushProse()
+        return segments
+    }
+
     /// Inline text split into runs of `>` lines and the text between them, or
-    /// nil when no line is quoted. Inline syntax drops every block construct,
-    /// but a quote is how a reply cites the transcript, so it is the one block
-    /// user text keeps. A quote run loses one level of markers, so nested
-    /// quotes recurse; the blank lines that set a quote apart are dropped.
+    /// nil when no line is quoted. Inline syntax drops most block constructs,
+    /// but a quote is how a reply cites the transcript, so user text keeps it
+    /// (fenced code is the other). A quote run loses one level of markers, so
+    /// nested quotes recurse; the blank lines that set a quote apart are dropped.
     private static func quoteSegments(_ text: String) -> [(text: String, isQuote: Bool)]? {
         func quoted(_ line: Substring) -> Substring? {
             let indent = line.prefix(while: { $0 == " " })

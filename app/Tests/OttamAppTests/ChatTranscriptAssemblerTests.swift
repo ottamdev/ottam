@@ -841,6 +841,29 @@ struct ChatTranscriptAssemblerTests {
         #expect(store.items.isEmpty)
     }
 
+    @Test("user messages and tool arguments load whole off screen; streaming text waits for it")
+    func bodyLoadingScope() async {
+        let store = ChatTranscriptStore()
+        func truncated(_ id: String, _ kind: TranscriptItemKind, position: UInt64, bytes: UInt64) -> ConversationTranscriptItem {
+            var value = item(id, position: position, kind: kind, body: "A")
+            value.bodyByteCount = bytes
+            return value
+        }
+        store.merge(.init(coreInstanceID: .init("core"), sequence: 1, items: [
+            truncated("message", .message, position: 1, bytes: 2),
+            truncated("tool", .tool, position: 2, bytes: 2),
+            truncated("huge-tool", .tool, position: 3, bytes: ChatTranscriptStore.toolBodyLoadLimit + 1),
+            truncated("text", .assistantText, position: 4, bytes: 2),
+        ]), conversationID: TranscriptFixture.conversationID)
+        for task in store.loadBodies(read: { _, id, revision, _ in
+            .init(itemID: id, revision: revision, text: "B")
+        }, itemIDs: []) { await task.value }
+        #expect(store.bodies["message"] == "AB")
+        #expect(store.bodies["tool"] == "AB")
+        #expect(store.bodies["huge-tool"] == "A", "past one page a tool row keeps its preview")
+        #expect(store.bodies["text"] == "A", "streaming text loads only on screen")
+    }
+
     @Test("body read failures surface and a successful retry clears the error")
     func bodyReadFailureAndRetry() async {
         let store = ChatTranscriptStore()

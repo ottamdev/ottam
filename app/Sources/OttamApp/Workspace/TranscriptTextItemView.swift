@@ -13,6 +13,57 @@ struct TranscriptTextMeasurement {
     /// Between a quote and the reply under it in one bubble.
     static let bubbleParagraphSpacing: CGFloat = 6
 
+    /// How far a code tile in a bubble sits inside the bubble's edge. The
+    /// tile reaches out into the bubble's inset, so its code lines up with
+    /// the prose column, and its corners stay concentric with the bubble's.
+    static let bubbleCodeTileMargin: CGFloat = 4
+
+    /// The tile around one fence in a bubble: the code's lines grown by the
+    /// bubble's inset less `bubbleCodeTileMargin`, so a fence that opens or
+    /// closes the bubble sits the margin off its edge, as it does at the sides.
+    static func bubbleCodeTileOutsets(theme: MarkdownTheme) -> (horizontal: CGFloat, vertical: CGFloat) {
+        (theme.metrics.bubbleInset - bubbleCodeTileMargin, theme.metrics.bubbleVerticalInset - bubbleCodeTileMargin)
+    }
+
+    /// The ranges of a bubble's fences, each with its trailing separator.
+    static func bubbleCodeRanges(in value: NSAttributedString) -> [NSRange] {
+        var ranges: [NSRange] = []
+        value.enumerateAttribute(
+            MarkdownAttribute.blockRole,
+            in: NSRange(location: 0, length: value.length)
+        ) { role, range, _ in
+            if MarkdownBlockRole(attributeValue: role) == .codeBlock { ranges.append(range) }
+        }
+        return ranges
+    }
+
+    /// A fence in a bubble wraps rather than clipping like a card's, and
+    /// loses the run background the styler paints behind its glyphs: the
+    /// item draws one tile behind the whole fence instead. Spacing before
+    /// its first line and after its last makes room for the tile between
+    /// the paragraphs around it; Core Text ignores spacing before a frame's
+    /// first line, and a fence that opens or closes the bubble needs none.
+    private static func applyBubbleCodeLayout(to styled: NSMutableAttributedString, theme: MarkdownTheme) {
+        let outset = bubbleCodeTileOutsets(theme: theme).vertical
+        let string = styled.string as NSString
+        for range in bubbleCodeRanges(in: styled) {
+            styled.removeAttribute(.backgroundColor, range: range)
+            var location = range.location
+            while location < NSMaxRange(range) {
+                let line = NSIntersectionRange(string.paragraphRange(for: NSRange(location: location, length: 0)), range)
+                let style = ((styled.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)?
+                    .mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                style.lineBreakMode = .byWordWrapping
+                style.paragraphSpacingBefore = line.location == range.location ? outset : 0
+                style.paragraphSpacing = NSMaxRange(line) == NSMaxRange(range) && NSMaxRange(range) < styled.length
+                    ? outset + bubbleParagraphSpacing
+                    : 0
+                styled.addAttribute(.paragraphStyle, value: style, range: line)
+                location = NSMaxRange(line)
+            }
+        }
+    }
+
     static func height(
         for text: TranscriptBlock.Text,
         width: CGFloat,
@@ -228,6 +279,7 @@ struct TranscriptTextMeasurement {
                 style.paragraphSpacing = bubbleParagraphSpacing
                 styled.addAttribute(.paragraphStyle, value: style, range: range)
             }
+            applyBubbleCodeLayout(to: styled, theme: theme)
             return styled
         }
         let paragraph = NSMutableParagraphStyle()
@@ -1082,6 +1134,7 @@ final class TranscriptTextItemView: NSView {
             height: max(1, bounds.height - geometry.verticalInset * 2 - quoteLeadIn)
         )
         if !text.paragraphs.isEmpty {
+            drawBubbleCodeTiles(in: textRect, theme: theme)
             drawBubbleQuoteBars(in: textRect, theme: theme)
         }
         drawSelection(in: textRect)
@@ -1091,6 +1144,43 @@ final class TranscriptTextItemView: NSView {
             dirtyRect: dirtyRect,
             suppressingPillsIn: fadeBatches.map(\.range)
         )
+    }
+
+    /// One tile per fence, in the code card's colors. A quoted fence starts
+    /// past its quote bars.
+    private func drawBubbleCodeTiles(in textRect: NSRect, theme: MarkdownTheme) {
+        for rect in bubbleCodeTileRects(in: textRect, theme: theme) {
+            let radius = theme.metrics.bubbleCornerRadius - TranscriptTextMeasurement.bubbleCodeTileMargin
+            theme.codeBackground.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            theme.codeBorder.setStroke()
+            NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius).stroke()
+        }
+    }
+
+    private func bubbleCodeTileRects(in textRect: NSRect, theme: MarkdownTheme) -> [NSRect] {
+        let outsets = TranscriptTextMeasurement.bubbleCodeTileOutsets(theme: theme)
+        return TranscriptTextMeasurement.bubbleCodeRanges(in: attributed).compactMap { range in
+            let rects = rangeRects(range, in: textRect)
+            guard let top = rects.map(\.minY).min(), let bottom = rects.map(\.maxY).max() else { return nil }
+            let depth = (attributed.attribute(MarkdownAttribute.quoteDepth, at: range.location, effectiveRange: nil)
+                as? NSNumber)?.intValue ?? 0
+            let minX = depth > 0
+                ? textRect.minX + CGFloat(depth) * theme.metrics.quoteInset - TranscriptTextMeasurement.bubbleCodeTileMargin
+                : textRect.minX - outsets.horizontal
+            return NSRect(
+                x: minX,
+                y: top - outsets.vertical,
+                width: textRect.maxX + outsets.horizontal - minX,
+                height: bottom - top + outsets.vertical * 2
+            )
+        }
+    }
+
+    /// Test hook: the code tiles the bubble draws, in view coordinates.
+    func debugBubbleCodeTileRects() -> [NSRect] {
+        guard let theme, let rect = currentTextRect, text?.paragraphs.isEmpty == false else { return [] }
+        return bubbleCodeTileRects(in: rect, theme: theme)
     }
 
     /// A bubble's quotes are paragraphs of its one string, so their bars run

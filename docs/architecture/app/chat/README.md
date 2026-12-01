@@ -25,6 +25,12 @@ Ownership on the Swift side:
 Submission clears composer state only after the submission boundary accepts
 the input; what the composer shows as attached is exactly what is submitted.
 
+Core sends each transcript item with a capped preview, and nothing may render
+a cut body as if it were whole. `ChatTranscriptStore.loadBodies` reads
+the rest: streaming text while on screen, user messages always, and tool
+arguments up to one body page (rows decode them as JSON; past a page a row
+falls back to the tool's title and locations).
+
 ## Session Observations And Failures
 
 - Retry activity uses the turn-status row; failures and actionable usage
