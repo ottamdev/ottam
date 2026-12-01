@@ -41,11 +41,22 @@ async fn retire(
     let candidates = database
         .run("agent.seeds.list", AgentInstanceRepository::unreferenced_seeds)
         .await?;
+    let mut undetermined = false;
     for seed in candidates {
         let id = seed.id;
-        let has_home = registry.agent_home(&id).is_some_and(|home| home.exists());
-        if has_home || catalog.recorded_signed_in(&id) {
+        if catalog.recorded_signed_in(&id) {
             continue;
+        }
+        // A home that can't be checked counts as present; leave the marker
+        // unset so the next launch looks again.
+        match registry.agent_home(&id).map(|home| home.try_exists()) {
+            Some(Ok(true)) => continue,
+            Some(Err(error)) => {
+                tracing::warn!(agent = %id.0, %error, "could not check a seeded agent home; keeping it");
+                undetermined = true;
+                continue;
+            }
+            Some(Ok(false)) | None => {}
         }
         let retired_id = id.0.clone();
         let retired = database
@@ -58,6 +69,9 @@ async fn retire(
             catalog.forget_agent(&id);
             tracing::info!(agent = %id.0, "retired an unused seeded agent instance");
         }
+    }
+    if undetermined {
+        return Ok(());
     }
     database
         .run("agent.seeds.marker", |connection| {
