@@ -592,12 +592,13 @@ rotate_instance_preferences() {
       ;;
   esac
   for host in any current; do
-    # Only a domain `defaults` reports missing is skipped ("not found", or
-    # "does not exist" on older releases); any other read failure stops
-    # --fresh rather than launching a new home with the old preferences.
+    # Only a domain `defaults` reports missing is skipped ("Domain … not
+    # found", or "… does not exist" on older releases). Any other read
+    # failure, a missing `defaults` command included, stops --fresh rather
+    # than launching a new home with the old preferences.
     if ! read_error="$(instance_defaults "$host" read "$BUNDLE_IDENTIFIER" 2>&1 >/dev/null)"; then
       case "$read_error" in
-        *"not found"* | *"does not exist"*) continue ;;
+        *"Domain "*" not found"* | *"Domain "*" does not exist"*) continue ;;
       esac
       echo "Could not read $host-host preferences for $BUNDLE_IDENTIFIER: $read_error" >&2
       return 1

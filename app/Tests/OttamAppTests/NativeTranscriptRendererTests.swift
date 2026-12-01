@@ -2310,7 +2310,6 @@ struct NativeTranscriptRendererTests {
 
         init() {
             window.contentView = view
-            view.openImage = { [unowned self] in opened = ($0, $1, $2) }
         }
 
         /// Returns where the first image attachment sits in the text.
@@ -2344,6 +2343,8 @@ struct NativeTranscriptRendererTests {
                 )
             }
             view.configure(artifact: artifact)
+            // Installed with each configuration, as the collection item does.
+            view.openImage = { [unowned self] in opened = ($0, $1, $2) }
             return firstLocation
         }
 
@@ -2457,6 +2458,38 @@ struct NativeTranscriptRendererTests {
         let second = try await clickImage()
         #expect(first != nil)
         #expect(first == second)
+    }
+
+    @Test("a click whose image changes or whose view is reused before vetting ends opens nothing")
+    func stalePreviewCompletionIsDropped() async throws {
+        let root = try Self.writeImageFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shot = root.appendingPathComponent("shot.png")
+        let other = root.appendingPathComponent("other.png")
+        try FileManager.default.copyItem(at: shot, to: other)
+        let blockID = TranscriptBlockID(itemID: "reply", generation: 1)
+        let harness = ImagePreviewHarness()
+
+        // Vetting hops off the main actor, so changes made right after the
+        // click land before its completion runs.
+        func clickThen(_ change: () throws -> Void) async throws -> URL? {
+            let frame = try #require(harness.view.debugPreviewableImageFrames.first)
+            try harness.click(NSPoint(x: frame.midX, y: frame.midY))
+            try change()
+            return await harness.awaitOpened()?.images.first?.url
+        }
+
+        try harness.show("![shot](\(shot.path))", blockID: blockID)
+        // Same block, same ordinal, a different image.
+        #expect(try await clickThen { try harness.show("![other](\(other.path))", blockID: blockID) } == nil)
+        // Reused for another block, whose callback is now installed.
+        #expect(try await clickThen {
+            harness.view.prepareForReuse()
+            try harness.show("![other](\(other.path))", blockID: TranscriptBlockID(itemID: "next", generation: 1))
+        } == nil)
+        // Unchanged still opens, so the guard is not dropping everything.
+        try harness.show("![other](\(other.path))", blockID: blockID)
+        #expect(try await clickThen {}?.lastPathComponent == "other.png")
     }
 
     @Test("a loaded image refreshes artifact geometry when rematerialized after recycling")

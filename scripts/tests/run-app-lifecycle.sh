@@ -221,8 +221,10 @@ stop_instance >/dev/null
     case "$1" in
       read)
         if [ "$fail_read" = "$scope" ]; then
-          echo "Error: Could not read preferences." >&2
-          return 1
+          # What bash prints when `defaults` is missing: "not found", but
+          # not a missing domain.
+          echo "bash: defaults: command not found" >&2
+          return 127
         fi
         [ -e "$prefs/$scope" ] && return 0
         echo "Error: Domain '$2' not found." >&2
