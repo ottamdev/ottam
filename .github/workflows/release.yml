@@ -40,7 +40,7 @@ jobs:
           echo "Run this workflow on a vYY.M.N tag, not ${GITHUB_REF}." >&2
           exit 1
       # No caches: a release builds only from the tag and pinned fetches.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # rustup ships on the runner image; no third-party action sees this job.
