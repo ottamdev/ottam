@@ -206,6 +206,76 @@ fi
 stop_instance >/dev/null
 [ ! -e "$OWNER_FILE" ]
 
+# --fresh exports then deletes both preference domains, touching nothing that
+# is absent and never the canonical app's.
+(
+  prefs="$test_root/prefs"
+  mkdir -p "$prefs"
+  fail_export=""
+  defaults() {
+    local scope=any
+    if [ "$1" = -currentHost ]; then scope=current; shift; fi
+    printf '%s %s %s\n' "$scope" "$1" "$2" >> "$prefs/calls"
+    [ "$2" = "$BUNDLE_IDENTIFIER" ] || exit 1
+    case "$1" in
+      read) [ -e "$prefs/$scope" ] ;;
+      export)
+        [ "$fail_export" != "$scope" ] || return 1
+        [ -e "$prefs/$scope" ] && cp "$prefs/$scope" "$3"
+        ;;
+      delete) rm "$prefs/$scope" ;;
+    esac
+  }
+
+  # Both domains: each is exported to its own plist, then deleted.
+  printf 'any\n' > "$prefs/any"
+  printf 'current\n' > "$prefs/current"
+  backup="$test_root/home.backup.both"
+  rotate_instance_preferences "$backup" >/dev/null
+  [ "$(cat "$backup/preferences-any-host.plist")" = any ]
+  [ "$(cat "$backup/preferences-current-host.plist")" = current ]
+  [ ! -e "$prefs/any" ]
+  [ ! -e "$prefs/current" ]
+  [ "$(grep -c '^current delete ' "$prefs/calls")" = 1 ]
+
+  # Only the any-host domain: the absent one is read and nothing else.
+  : > "$prefs/calls"
+  printf 'any\n' > "$prefs/any"
+  backup="$test_root/home.backup.fixture"
+  rotate_instance_preferences "$backup" >/dev/null
+  [ "$(cat "$backup/preferences-any-host.plist")" = any ]
+  [ ! -e "$backup/preferences-current-host.plist" ]
+  [ ! -e "$prefs/any" ]
+  [ "$(grep -c ' delete ' "$prefs/calls")" = 1 ]
+  [ "$(grep -c '^current ' "$prefs/calls")" = 1 ] # read only
+
+  # A failed export says so, fails, and deletes nothing. Called the way
+  # run-app.sh calls it, where `set -e` is suspended inside the function.
+  : > "$prefs/calls"
+  printf 'any\n' > "$prefs/any"
+  fail_export=any
+  if rotate_instance_preferences "$test_root/home.backup.failed" >/dev/null 2>"$prefs/stderr"; then
+    echo "a failed preference export was reported as rotated" >&2
+    exit 1
+  fi
+  grep -q 'Could not back up any-host preferences' "$prefs/stderr"
+  [ -e "$prefs/any" ]
+  if grep -q ' delete ' "$prefs/calls"; then
+    echo "deleted preferences whose export failed" >&2
+    exit 1
+  fi
+  fail_export=""
+  rm "$prefs/any"
+
+  : > "$prefs/calls"
+  if MODE=canonical rotate_instance_preferences "$backup" >/dev/null 2>&1 \
+     || BUNDLE_IDENTIFIER=dev.ottam.Ottam rotate_instance_preferences "$backup" >/dev/null 2>&1; then
+    echo "rotated preferences outside an isolated dev bundle" >&2
+    exit 1
+  fi
+  [ ! -s "$prefs/calls" ]
+)
+
 (
   UI_TEST_ROOT="$test_root/ui-tests"
   CURRENT_EVIDENCE="$UI_TEST_ROOT/current"
