@@ -39,11 +39,15 @@ struct ComputerUseCore: Sendable {
 /// restarts the daemon when they change, since macOS caches TCC answers per
 /// process.
 ///
-/// Grants are checked when the switch turns on, whenever the app becomes
-/// active (the user returning from System Settings), and when core reports a
-/// call that failed for a missing grant. macOS posts no grant change, and no
-/// timer polls for one. The system prompts appear only when the switch turns
-/// on while the app runs, never when a relaunch restores it.
+/// Grants are checked when the switch turns on, when a daemon becomes ready,
+/// whenever the app becomes active (the user returning from System Settings),
+/// and when core reports a call that failed for a missing grant. macOS posts
+/// no grant change, and no timer polls for one. The system prompts appear only
+/// when the switch turns on while the app runs, never when a relaunch restores
+/// it.
+///
+/// The app's own Screen Recording answer goes stale once read, so while a
+/// daemon runs its reading is the one used.
 @MainActor
 final class ComputerUseController {
     static let staleGrantRestartInterval: Duration = .seconds(10)
@@ -60,6 +64,9 @@ final class ComputerUseController {
     private var lastEnabled: Bool?
     /// The grants the running daemon was started under.
     private var daemonGrants: ComputerUseGrants?
+    /// The daemon's last Screen Recording reading while the switch is on, so
+    /// a probe that fails is not taken for a change.
+    private var daemonScreenRecording: Bool?
     private var staleRestartAt: ContinuousClock.Instant?
     private var askedToEnable = false
     private var subscribing: Task<Void, Never>?
@@ -83,6 +90,9 @@ final class ComputerUseController {
         self.enableOnReady = enableOnReady
         self.suppressed = suppressed
         self.now = now
+        daemon.onReady = { [weak self] in
+            self?.enqueue { await $0.daemonBecameReady() }
+        }
     }
 
     /// Subscribes without holding up startup; the first snapshot waits for it.
@@ -95,9 +105,14 @@ final class ComputerUseController {
         }
         Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
-                self?.enqueue { await $0.recheckGrants(afterFailure: false) }
+                self?.appBecameActive()
             }
         }
+    }
+
+    /// The user may be back from System Settings with a grant changed.
+    func appBecameActive() {
+        enqueue { await $0.recheckGrants(afterFailure: false) }
     }
 
     /// Core is up: tell it about the daemon afresh and read its switch.
@@ -154,21 +169,45 @@ final class ComputerUseController {
         await daemon.setShowAgentCursor(state.showAgentCursor)
         guard state.enabled else {
             daemonGrants = nil
+            daemonScreenRecording = nil
             daemon.reporter.setGrants(nil)
             await daemon.setEnabled(false)
             return
         }
-        let current = grants.check()
+        // Core echoes every daemon report back, a failure included; only a
+        // real off-to-on change may start a fresh round after a failure.
+        guard turnedOn || !daemon.isEnabled else { return }
+        let current = await currentGrants()
         if turnedOn, !current.allGranted {
             computerUseLogger.info("asking for computer-use grants")
             grants.requestMissing(current)
         }
         daemon.reporter.setGrants(current)
-        // Core echoes every daemon report back, a failure included; only a
-        // real off-to-on change may start a fresh round after a failure.
-        guard turnedOn || !daemon.isEnabled else { return }
-        if !daemon.isEnabled { daemonGrants = current }
+        daemonGrants = current
         await daemon.setEnabled(true)
+    }
+
+    /// A new daemon reads the grants as they are now, so its reading becomes
+    /// the snapshot without a restart.
+    private func daemonBecameReady() async {
+        guard !suppressed, daemon.isEnabled else { return }
+        let current = await currentGrants()
+        daemon.reporter.setGrants(current)
+        daemonGrants = current
+    }
+
+    /// Accessibility from the app, which reads it live; Screen Recording from
+    /// the running daemon, or its last reading while it has none to give, and
+    /// from the app only before any daemon has answered.
+    private func currentGrants() async -> ComputerUseGrants {
+        var current = grants.check()
+        if let reading = await daemon.screenRecordingGranted() {
+            daemonScreenRecording = reading
+        }
+        if let reading = daemonScreenRecording {
+            current.screenRecording = reading ? .granted : .notGranted
+        }
+        return current
     }
 
     /// A daemon started before a grant changed still holds the old answer.
@@ -177,7 +216,7 @@ final class ComputerUseController {
     /// cannot keep restarting it.
     private func recheckGrants(afterFailure: Bool) async {
         guard !suppressed, daemon.isEnabled else { return }
-        let current = grants.check()
+        let current = await currentGrants()
         daemon.reporter.setGrants(current)
         if current != daemonGrants {
             computerUseLogger.info("computer-use grants changed; restarting the daemon")

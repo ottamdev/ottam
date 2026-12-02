@@ -86,6 +86,21 @@ final class ComputerUseDaemon {
 
     var isEnabled: Bool { enabled }
 
+    /// Runs each time a daemon becomes ready.
+    @ObservationIgnored var onReady: (@MainActor () -> Void)?
+
+    /// The running daemon's reading of the Screen Recording grant; nil with
+    /// no daemon running or no answer from it.
+    func screenRecordingGranted() async -> Bool? {
+        guard case .running(let running) = state else { return nil }
+        do {
+            return try await host.screenRecordingGranted(socket: running.socket)
+        } catch {
+            computerUseLogger.error("daemon permission check failed: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
+
     /// Turning it on again after it failed starts a fresh round of restarts.
     func setEnabled(_ on: Bool) async {
         guard on != enabled || (on && isFailed) else { return }
@@ -183,6 +198,7 @@ final class ComputerUseDaemon {
             state = .running(Running(socket: launch.socketPath, pid: process.pid, driverVersion: metadata.driverVersion))
             computerUseLogger.info("daemon ready version=\(metadata.driverVersion, privacy: .public)")
             report()
+            onReady?()
         } catch {
             launchFailed(String(describing: error), generation: generation)
         }

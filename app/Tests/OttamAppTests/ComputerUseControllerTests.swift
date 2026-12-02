@@ -145,6 +145,52 @@ struct ComputerUseControllerTests {
         #expect(rig.grants.requests.isEmpty)
     }
 
+    @Test("the daemon's Screen Recording reading wins over the app's stale one")
+    func daemonReadingWins() async throws {
+        let rig = ControllerRig(grants: ControllerRig.allGranted)
+        rig.daemonRig.host.screenRecording = true
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        await rig.controller.settle()
+        // Revoked in System Settings: the app still reads granted.
+        rig.daemonRig.host.screenRecording = false
+        rig.controller.appBecameActive()
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.host.processes.count == 2 && rig.daemonRig.daemon.state.isRunningState }
+        try await eventually { await rig.daemonRig.reports.reports.last?.grants == ControllerRig.missingScreen }
+    }
+
+    @Test("a new daemon's reading replaces the app's without a restart")
+    func readyReadingNoRestart() async throws {
+        // The app read Screen Recording before it was granted and never updates.
+        let rig = ControllerRig(grants: ControllerRig.missingScreen)
+        rig.daemonRig.host.screenRecording = true
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        try await eventually { await rig.daemonRig.reports.reports.last?.grants == ControllerRig.allGranted }
+        rig.controller.appBecameActive()
+        await rig.controller.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.daemonRig.host.processes.count == 1)
+    }
+
+    @Test("a failed daemon check keeps its last reading and does not restart")
+    func failedProbeKeepsReading() async throws {
+        let rig = ControllerRig(grants: ControllerRig.missingScreen)
+        rig.daemonRig.host.screenRecording = true
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { await rig.daemonRig.reports.reports.last?.grants == ControllerRig.allGranted }
+        rig.daemonRig.host.screenRecording = nil
+        rig.controller.appBecameActive()
+        await rig.controller.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.daemonRig.host.processes.count == 1)
+        #expect(await rig.daemonRig.reports.reports.last?.grants == ControllerRig.allGranted)
+    }
+
     @Test("UI-test runs never start a daemon")
     func suppressed() async throws {
         let rig = ControllerRig(suppressed: true)

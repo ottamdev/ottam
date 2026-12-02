@@ -147,6 +147,31 @@ struct ComputerUseEndpointTests {
         ))
     }
 
+    @Test("the daemon's Screen Recording reading comes from check_permissions' structured result")
+    func screenRecordingProbe() throws {
+        let path = Self.shortSocketPath()
+        let fd = try Self.listen(path)
+        defer { close(fd); unlink(path) }
+        let server = Thread {
+            let client = accept(fd, nil, nil)
+            guard client >= 0 else { return }
+            defer { close(client) }
+            var interval = timeval(tv_sec: 2, tv_usec: 0)
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &interval, socklen_t(MemoryLayout<timeval>.size))
+            var request = [UInt8]()
+            var byte: UInt8 = 0
+            while request.last != 0x0A, request.count < 256, read(client, &byte, 1) == 1 {
+                request.append(byte)
+            }
+            let expected = #"{"method":"call","name":"check_permissions","args":{}}"# + "\n"
+            guard String(decoding: request, as: UTF8.self) == expected else { return }
+            let reply = #"{"ok":true,"result":{"content":[{"type":"text","text":"✅ Screen Recording: granted."}],"structuredContent":{"accessibility":false,"screen_recording":true,"source":{"embedded":true}}}}"# + "\n"
+            _ = reply.withCString { write(client, $0, strlen($0)) }
+        }
+        server.start()
+        #expect(try ComputerUseEndpoint.requestScreenRecordingGrant(path, deadline: .now + .seconds(2)))
+    }
+
     @Test("a sliver of deadline never becomes the zero timeval that means forever")
     func socketTimeoutRounding() {
         let sliver = ComputerUseEndpoint.socketTimeout(.nanoseconds(500))
@@ -583,6 +608,12 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
     private var _processes: [FakeProcess] = []
     private var _launches: [ComputerUseDaemonLaunch] = []
     var readyError: ComputerUseDaemonError?
+    private var _screenRecording: Bool?
+    /// The daemon's Screen Recording reading; nil fails the check.
+    var screenRecording: Bool? {
+        get { lock.withLock { _screenRecording } }
+        set { lock.withLock { _screenRecording = newValue } }
+    }
     var stubborn = false
     /// SIGKILL marks the process killed but it exits only on `finishExit`.
     var slowKill = false
@@ -601,6 +632,11 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
             _prepared.append(path)
             _events.append("prepare")
         }
+    }
+
+    func screenRecordingGranted(socket: String) async throws -> Bool {
+        guard let screenRecording else { throw ComputerUseDaemonError.endpoint("no reading") }
+        return screenRecording
     }
 
     func spawn(
