@@ -8,6 +8,7 @@ struct DiffReviewView: View {
     @Bindable var model: DiffReviewModel
     @State private var collapsedFiles: Set<String> = []
     @State private var pinnedHeaderPaths: Set<String> = []
+    @State private var finder = DiffFindController()
 
     private let scrollCoordinateSpace = "diff-review-scroll"
 
@@ -38,7 +39,12 @@ struct DiffReviewView: View {
                 .accessibilityIdentifier(AccessibilityID.conversationToolsReview)
                 .accessibilityLabel("Review")
             } else {
-                diffScroll
+                VStack(spacing: 0) {
+                    if finder.isFindBarVisible, let bar = finder.findBarView {
+                        DiffFindBar(controller: finder, bar: bar)
+                    }
+                    diffScroll
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,10 +70,7 @@ struct DiffReviewView: View {
                         let collapsed = canExpand && collapsedFiles.contains(file.path)
                         Section {
                             if canExpand && !collapsed {
-                                FileBodyCard(
-                                    model: model,
-                                    file: file
-                                )
+                                FileBodyCard(model: model, file: file, finder: finder)
                                     .padding(.bottom, 12)
                             }
                         } header: {
@@ -76,7 +79,7 @@ struct DiffReviewView: View {
                                 isCollapsed: collapsed,
                                 canExpand: canExpand,
                                 isPinned: pinnedHeaderPaths.contains(file.path),
-                                toggle: { toggleCollapse(file.path) }
+                                toggle: { toggleCollapse(file.path, proxy: proxy) }
                             )
                             .padding(.bottom, canExpand && !collapsed ? 0 : 12)
                             .id(file.path)
@@ -95,8 +98,7 @@ struct DiffReviewView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 14)
+                .padding(14)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(AccessibilityID.conversationToolsReview)
                 .accessibilityLabel("Review")
@@ -121,11 +123,32 @@ struct DiffReviewView: View {
         }
     }
 
-    private func toggleCollapse(_ path: String) {
-        if collapsedFiles.contains(path) {
+    /// Collapsing a file the reader is scrolled into keeps its header at the
+    /// top. Left alone, the offset stays put while the content above it
+    /// shrinks, landing in a later file or on a blank stretch the lazy stack
+    /// has not measured. Scrolling to the header first, while the file is
+    /// still open, leaves the collapse only content below the top to remove.
+    private func toggleCollapse(_ path: String, proxy: ScrollViewProxy) {
+        guard !collapsedFiles.contains(path) else {
             collapsedFiles.remove(path)
-        } else {
-            collapsedFiles.insert(path)
+            return
+        }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        guard pinnedHeaderPaths.contains(path) else {
+            withTransaction(transaction) { _ = collapsedFiles.insert(path) }
+            return
+        }
+        withTransaction(transaction) {
+            proxy.scrollTo(path, anchor: .top)
+        }
+        Task { @MainActor in
+            withTransaction(transaction) {
+                _ = collapsedFiles.insert(path)
+                // The jump back may not report header positions again, so a
+                // later expand would otherwise open with square corners at rest.
+                pinnedHeaderPaths.remove(path)
+            }
         }
     }
 }
@@ -143,12 +166,10 @@ private struct StickyFileHeader: View {
     let toggle: () -> Void
 
     var body: some View {
+        // A header with no body below it is never pinned over rows, so it
+        // keeps its corners even when it rests at the top edge.
         if !canExpand || isCollapsed {
-            if isPinned {
-                styled(Rectangle())
-            } else {
-                styled(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
+            styled(RoundedRectangle(cornerRadius: 8, style: .continuous))
         } else if isPinned {
             styled(Rectangle())
         } else {
@@ -181,8 +202,9 @@ private struct HeaderTopPreferenceKey: PreferenceKey {
 
 /// The diff body styled as the bottom of a card: bottom corners rounded, hairline border.
 private struct FileBodyCard: View {
-    @Bindable var model: DiffReviewModel
+    let model: DiffReviewModel
     let file: CoreDiffFile
+    let finder: DiffFindController
 
     private let shape = UnevenRoundedRectangle(
         bottomLeadingRadius: 8,
@@ -191,7 +213,7 @@ private struct FileBodyCard: View {
     )
 
     var body: some View {
-        FileDiffBody(model: model, file: file)
+        FileDiffBody(highlighter: model.highlighter, file: file, finder: finder)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ReviewColors.editorBackground)
             .clipShape(shape)
@@ -203,77 +225,74 @@ private struct FileBodyCard: View {
 
 // MARK: - Per-file body
 
+/// One file's diff as one text view. The highlighter, not the model: the body
+/// needs one cache lookup, and holding the model would make it an observer of
+/// everything the model tracks. See `DiffHighlightStore`.
 struct FileDiffBody: View {
     @Environment(\.appTypography) private var typography
 
-    @Bindable var model: DiffReviewModel
+    let highlighter: DiffHighlightStore
     let file: CoreDiffFile
+    let finder: DiffFindController
+    /// Plugging in a mouse can switch scrollers to legacy, which take room
+    /// below the text.
+    @State private var scrollerStyle = NSScroller.preferredScrollerStyle
 
     var body: some View {
-        let language = SyntaxHighlighter.Language(path: file.path)
-        // Zero-spacing stack so rows abut with no gaps; an implicit stack would insert
-        // default spacing between rows (visible as backdrop-colored seams).
-        //
-        // Eager on purpose. A `LazyVStack` here would stop materializing rows that
-        // scroll away, which is exactly what `.textSelection` needs: a selection
-        // cannot span a lazy container's children, so dragging across a screenful
-        // caps at whichever single row it started in. The outer file list at the
-        // top of this file is still lazy — that bounds *files*, and files stay
-        // materialized while expanded.
-        VStack(alignment: .leading, spacing: 0) {
-            rows(language: language)
-        }
-        .textSelection(.enabled)
-    }
-
-    private func rows(language: SyntaxHighlighter.Language) -> some View {
-        ForEach(model.unifiedRows(for: file)) { row in
-            switch row.content {
-            case .separator(let count):
-                UnmodifiedSeparator(count: count)
-            case .line(let line):
-                UnifiedDiffRow(
-                    highlighter: model.highlighter,
-                    line: line,
-                    language: language,
-                    typography: typography
-                )
-            }
+        DiffFileTextView(
+            text: highlighter.text(for: file, typography: typography),
+            path: file.path,
+            finder: finder,
+            scrollerStyle: scrollerStyle
+        )
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSScroller.preferredScrollerStyleDidChangeNotification
+        )) { _ in
+            scrollerStyle = NSScroller.preferredScrollerStyle
         }
     }
 }
 
 // MARK: - Sticky file header
 
+/// A file's header. When the file has a line diff, the whole row is its
+/// disclosure button, so a click anywhere on it collapses or expands it.
 struct FileSectionHeader: View {
     let file: CoreDiffFile
     let isCollapsed: Bool
     let canExpand: Bool
     let toggle: () -> Void
 
-    var body: some View {
-        let state = DiffFileDisplayState(file: file)
-        HStack(spacing: 8) {
-            if canExpand {
-                Button(action: toggle) {
-                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(ReviewColors.secondaryText)
-                        .frame(width: 14)
-                }
-                .buttonStyle(.plain)
-            } else {
-                Image(systemName: "minus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(ReviewColors.tertiaryText)
-                    .frame(width: 14)
-                    .help("No line diff to expand")
-            }
+    /// The disclosure glyph's square, which takes the room of the row's
+    /// leading padding and the gap before the icon.
+    private static let disclosureSide: CGFloat = 22
 
-            Image(systemName: icon.symbol)
-                .font(.system(size: 12))
-                .foregroundStyle(icon.color)
-                .frame(width: 16)
+    var body: some View {
+        if canExpand {
+            Button(action: toggle) { row }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Self.accessibilityLabel(for: file))
+                .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+                .accessibilityHint(isCollapsed ? "Expands the file" : "Collapses the file")
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
+        let state = DiffFileDisplayState(file: file)
+        return HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                Image(systemName: disclosureSymbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(canExpand ? ReviewColors.secondaryText : ReviewColors.tertiaryText)
+                    .frame(width: Self.disclosureSide, height: Self.disclosureSide)
+
+                Image(systemName: icon.symbol)
+                    .font(.system(size: 12))
+                    .foregroundStyle(icon.color)
+                    .frame(width: 16)
+            }
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.path)
@@ -290,6 +309,7 @@ struct FileSectionHeader: View {
                         .truncationMode(.middle)
                 }
             }
+            .padding(.vertical, 3)
 
             Spacer(minLength: 8)
 
@@ -301,11 +321,33 @@ struct FileSectionHeader: View {
             }
             DiffCountBadge(additions: file.additions, deletions: file.deletions)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ReviewColors.fileHeaderBackground)
-        .help(helpText(state: state))
+        .contentShape(Rectangle())
+    }
+
+    /// What the row's button reads: its label replaces the children's, so it
+    /// carries what the row shows, the path, status and line counts.
+    static func accessibilityLabel(for file: CoreDiffFile) -> String {
+        let state = DiffFileDisplayState(file: file)
+        func count(_ value: Int, _ noun: String) -> String {
+            "\(value) \(noun)\(value == 1 ? "" : "s")"
+        }
+        let parts: [String?] = [
+            file.path,
+            state.label,
+            state.secondaryText,
+            "\(count(file.additions, "addition")), \(count(file.deletions, "deletion"))",
+        ]
+        return parts.compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private var disclosureSymbol: String {
+        guard canExpand else { return "minus" }
+        return isCollapsed ? "chevron.right" : "chevron.down"
     }
 
     private var icon: (symbol: String, color: Color) {
@@ -327,124 +369,9 @@ struct FileSectionHeader: View {
         default: return ("doc", ReviewColors.secondaryText)
         }
     }
-
-    private func helpText(state: DiffFileDisplayState) -> String {
-        switch state {
-        case .renamed(let oldPath):
-            if let oldPath, !oldPath.isEmpty {
-                return "Renamed from \(oldPath) to \(file.path)"
-            }
-            return "Renamed \(file.path)"
-        case .deleted:
-            return "Deleted \(file.path)"
-        case .added:
-            return "Added \(file.path)"
-        case .modified:
-            return file.path
-        case .other(let status):
-            return "\(status.capitalized) \(file.path)"
-        }
-    }
-}
-
-// MARK: - Unified row
-
-private struct UnifiedDiffRow: View {
-    // The highlighter, not the model: a row needs one memo lookup, and holding the
-    // model would make every row an observer of it. See `DiffHighlightStore`.
-    let highlighter: DiffHighlightStore
-    let line: CoreDiffLine
-    let language: SyntaxHighlighter.Language
-    let typography: AppTypography.Resolution
-
-    var body: some View {
-        HStack(spacing: 0) {
-            GutterNumber(value: displayNumber, kind: line.kind)
-
-            Text(highlighter.line(line.content, language: language, kind: line.kind, typography: typography))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.leading, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, 1)
-        .padding(.leading, 3)
-        .frame(minHeight: 18)
-        .background(rowBackground)
-        // Full-height leading marker (drawn after padding) so runs of changed lines read as
-        // one continuous bar rather than per-row dashes.
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(markerColor)
-                .frame(width: 3)
-        }
-    }
-
-    private var displayNumber: Int? {
-        line.kind == .deletion ? line.oldLine : (line.newLine ?? line.oldLine)
-    }
-
-    private var markerColor: Color {
-        switch line.kind {
-        case .addition: return ReviewColors.additionAccent
-        case .deletion: return ReviewColors.deletionAccent
-        default: return .clear
-        }
-    }
-
-    private var rowBackground: Color {
-        switch line.kind {
-        case .addition: return ReviewColors.additionBackground
-        case .deletion: return ReviewColors.deletionBackground
-        case .hunk: return ReviewColors.hunkBackground
-        case .metadata, .note: return ReviewColors.separatorBackground
-        case .context: return .clear
-        }
-    }
 }
 
 // MARK: - Shared pieces
-
-private struct GutterNumber: View {
-    let value: Int?
-    let kind: CoreDiffLineKind
-
-    var body: some View {
-        Text(value.map(String.init) ?? "")
-            .appFont(.codeGutter)
-            .foregroundStyle(color)
-            .frame(width: 42, alignment: .trailing)
-            .padding(.leading, 6)
-    }
-
-    private var color: Color {
-        switch kind {
-        case .addition: return ReviewColors.additionAccent
-        case .deletion: return ReviewColors.deletionAccent
-        default: return ReviewColors.tertiaryText
-        }
-    }
-}
-
-private struct UnmodifiedSeparator: View {
-    let count: Int
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(ReviewColors.secondaryText)
-                .frame(width: 42, alignment: .center)
-            Text("\(count) unmodified line\(count == 1 ? "" : "s")")
-                .appFont(.label)
-                .foregroundStyle(ReviewColors.secondaryText)
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ReviewColors.separatorBackground.opacity(0.5))
-    }
-}
 
 private struct OmittedFilesNotice: View {
     let omittedFiles: [CoreDiffOmittedFile]
@@ -527,39 +454,5 @@ private struct DiffMessageView: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-// MARK: - Row building
-
-enum DiffRowBuilder {
-    struct UnifiedRow: Identifiable {
-        enum Content {
-            case separator(Int)
-            case line(CoreDiffLine)
-        }
-        let id: Int
-        let content: Content
-    }
-
-    static func unifiedRows(for file: CoreDiffFile) -> [UnifiedRow] {
-        var rows: [UnifiedRow] = []
-        rows.reserveCapacity(file.hunks.reduce(0) { $0 + $1.lines.count + 1 })
-        var index = 0
-        var previousOldEnd = 0
-
-        for hunk in file.hunks where hunk.kind != .metadata {
-            let unchanged = hunk.oldStart - previousOldEnd - 1
-            if unchanged > 0 {
-                rows.append(UnifiedRow(id: index, content: .separator(unchanged)))
-                index += 1
-            }
-            for line in hunk.lines {
-                rows.append(UnifiedRow(id: index, content: .line(line)))
-                index += 1
-            }
-            previousOldEnd = hunk.oldStart + max(hunk.oldLines, 1) - 1
-        }
-        return rows
     }
 }

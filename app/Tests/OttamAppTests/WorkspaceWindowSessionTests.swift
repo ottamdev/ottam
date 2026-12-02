@@ -701,7 +701,6 @@ struct WorkspaceWindowSessionTests {
             let window = try #require(controller.window)
             let toolbar = try #require(window.toolbar)
             let split = try #require((window.contentViewController as? WorkspaceShellViewController)?.split)
-            let pane = try #require(split.toolsItem.viewController as? ToolsPaneViewController)
             await settleStartup(session)
             // Only a visible window animates its toggles.
             window.orderFront(nil)
@@ -710,7 +709,6 @@ struct WorkspaceWindowSessionTests {
             let frame = window.frame
             let conversation = ConversationID("conversation")
             session.chatWorkspace.selectedConversationID = conversation
-            // Review waits out each show's slide behind a loader.
             session.tools.show(.review, in: conversation)
             await settle { !split.toolsItem.isCollapsed && toolbar.items.last?.itemIdentifier == .addTool }
             let width = split.splitView.arrangedSubviews[2].frame.width
@@ -733,7 +731,6 @@ struct WorkspaceWindowSessionTests {
             #expect(items(.toolsTabs) == (shown ? 1 : 0))
             #expect(items(.addTool) == (shown ? 1 : 0))
             if shown {
-                #expect(!pane.isContentDeferred)
                 #expect(split.splitView.arrangedSubviews[2].frame.width == width)
             }
             #expect(window.frame == frame)
@@ -760,37 +757,6 @@ struct WorkspaceWindowSessionTests {
             #expect(window.contentLayoutRect.maxY < window.frame.height)
             let splitView = split.splitView
             #expect(splitView.convert(splitView.bounds, to: nil).maxY == window.frame.height)
-        }
-    }
-
-    @Test("the pane's content can wait out of it behind a loader, and comes back under the band")
-    func toolsContentDefers() async throws {
-        try await withScratchWorkspace { id in
-            let session = session(id)
-            let controller = WorkspaceWindowController(session: session, registry: session.runtime.windows)
-            let window = try #require(controller.window)
-            let split = try #require((window.contentViewController as? WorkspaceShellViewController)?.split)
-            let pane = try #require(split.toolsItem.viewController as? ToolsPaneViewController)
-            await settleStartup(session)
-            let conversation = ConversationID("conversation")
-            session.chatWorkspace.selectedConversationID = conversation
-            session.tools.show(.review, in: conversation)
-            await settle { !split.toolsItem.isCollapsed }
-            window.layoutIfNeeded()
-            let container = try #require(pane.view.subviews.first)
-            let content = try #require(container.subviews.first)
-            #expect(!pane.isContentDeferred)
-
-            pane.deferContent()
-            #expect(pane.isContentDeferred)
-            #expect(content.superview == nil)
-            #expect(container.subviews.count == 1)
-            pane.attachContent()
-            window.layoutIfNeeded()
-            #expect(!pane.isContentDeferred)
-            #expect(container.subviews == [content])
-            #expect(content.frame == container.bounds)
-            #expect(container.convert(container.bounds, to: nil).maxY == window.contentLayoutRect.maxY)
         }
     }
 

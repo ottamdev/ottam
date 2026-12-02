@@ -1,0 +1,332 @@
+import AppKit
+import Foundation
+import OttamCore
+import SwiftUI
+import Testing
+@testable import OttamApp
+
+@MainActor
+@Suite("Review file text")
+struct DiffFileTextTests {
+    /// Two hunks with unchanged lines before and between them.
+    private func file() throws -> CoreDiffFile {
+        let json = """
+        {
+          "path": "Sources/App.swift", "status": "modified", "additions": 2, "deletions": 1,
+          "hunks": [
+            {"kind": "diff", "header": "@@ -3,2 +3,3 @@", "oldStart": 3, "oldLines": 2, "newStart": 3, "newLines": 3,
+             "lines": [
+               {"kind": "context", "oldLine": 3, "newLine": 3, "content": "let a = 1"},
+               {"kind": "deletion", "oldLine": 4, "content": "let b = 2\\r"},
+               {"kind": "addition", "newLine": 4, "content": "let b = 3"},
+               {"kind": "addition", "newLine": 5, "content": "let c\\u2028= 4"}
+             ]},
+            {"kind": "diff", "header": "@@ -10,1 +11,1 @@", "oldStart": 10, "oldLines": 1, "newStart": 11, "newLines": 1,
+             "lines": [
+               {"kind": "context", "oldLine": 10, "newLine": 11, "content": "\\treturn a"}
+             ]}
+          ]
+        }
+        """
+        return try JSONDecoder().decode(CoreDiffFile.self, from: Data(json.utf8))
+    }
+
+    @Test("each diff row is one text line, mapped back to its old and new numbers")
+    func lineMap() throws {
+        let text = DiffFileText(file: try file(), typography: .builtIn)
+        let string = text.string.string
+        #expect(string.components(separatedBy: "\n") == [
+            "2 unmodified lines",
+            "let a = 1",
+            "let b = 2",
+            "let b = 3",
+            "let c = 4",
+            "5 unmodified lines",
+            "\treturn a",
+        ])
+        #expect(text.lines.map(\.kind) == [
+            .separator(count: 2),
+            .diff(.context), .diff(.deletion), .diff(.addition), .diff(.addition),
+            .separator(count: 5),
+            .diff(.context),
+        ])
+        #expect(text.lines.map(\.displayNumber) == [nil, 3, 4, 4, 5, nil, 11])
+        #expect(text.lines[2].oldLine == 4 && text.lines[2].newLine == nil)
+        #expect(text.lines[6].oldLine == 10 && text.lines[6].newLine == 11)
+        for (index, line) in text.lines.enumerated() {
+            #expect(text.lineIndex(containing: line.range.location) == index)
+        }
+        #expect(text.height == 7 * text.metrics.lineHeight)
+        #expect(text.lineIndices(in: 0...(text.metrics.lineHeight * 1.5)) == 0...2)
+    }
+
+    @Test("Copy takes the selected code, without numbers or separator labels")
+    func copiedText() throws {
+        let text = DiffFileText(file: try file(), typography: .builtIn)
+        let lines = text.lines
+        // From the middle of line 3 to the end of the file, across a separator.
+        let start = lines[3].range.location + 4
+        let range = NSRange(location: start, length: NSMaxRange(lines[6].range) - start)
+        #expect(text.copiedText(in: [range]) == "b = 3\nlet c = 4\n\treturn a")
+        // A whole line with its newline keeps the newline.
+        let whole = NSRange(location: lines[1].range.location, length: lines[1].range.length + 1)
+        #expect(text.copiedText(in: [whole]) == "let a = 1\n")
+        // A selection inside a separator copies nothing.
+        #expect(text.copiedText(in: [NSRange(location: 2, length: 4)]) == "")
+    }
+
+    @Test("the text view puts only code on the pasteboard")
+    func textViewCopy() throws {
+        let scrollView = DiffFileScrollView()
+        let text = DiffFileText(file: try file(), typography: .builtIn)
+        scrollView.show(text, path: "Sources/App.swift", finder: DiffFindController())
+        let textView = scrollView.textView
+        #expect(textView.string == text.string.string)
+        #expect(textView.writablePasteboardTypes == [.string])
+        textView.setSelectedRange(NSRange(location: 0, length: (textView.string as NSString).length))
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("DiffFileTextTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        #expect(textView.writeSelection(to: pasteboard, types: [.string]))
+        #expect(pasteboard.string(forType: .string) == "let a = 1\nlet b = 2\nlet b = 3\nlet c = 4\n\treturn a")
+        #expect(textView.accessibilityRole() == .textArea)
+        // A visible ruler that is not an element breaks AppKit's child list.
+        let children = scrollView.accessibilityChildren() ?? []
+        #expect(children.contains { ($0 as AnyObject) === textView })
+        let gutter = try #require(scrollView.verticalRulerView)
+        #expect(gutter.isAccessibilityElement())
+        #expect(gutter.accessibilityLabel() == "Line numbers")
+        #expect(textView.accessibilityLabel() == "Sources/App.swift")
+    }
+
+    /// A tall file inside an outer vertical scroll view, as Review's list holds it.
+    private func nestedFile(lines count: Int) throws -> (NSWindow, NSScrollView, DiffFileScrollView) {
+        let lines = (1...count).map { index in
+            #"{"kind": "context", "oldLine": \#(index), "newLine": \#(index), "content": "let value\#(index) = \#(String(repeating: "x", count: 120))"}"#
+        }
+        let json = #"{"path": "A.swift", "status": "modified", "additions": 0, "deletions": 0, "hunks": [{"kind": "diff", "header": "@@", "oldStart": 1, "oldLines": \#(count), "newStart": 1, "newLines": \#(count), "lines": [\#(lines.joined(separator: ","))]}]}"#
+        let text = DiffFileText(
+            file: try JSONDecoder().decode(CoreDiffFile.self, from: Data(json.utf8)),
+            typography: .builtIn
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let outer = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        outer.hasVerticalScroller = true
+        let document = FlippedDocument(frame: NSRect(x: 0, y: 0, width: 400, height: text.height))
+        let file = DiffFileScrollView()
+        file.frame = document.bounds
+        document.addSubview(file)
+        outer.documentView = document
+        window.contentView = outer
+        file.show(text, path: "A.swift", finder: DiffFindController())
+        window.layoutIfNeeded()
+        return (window, outer, file)
+    }
+
+    private func wheel(dx: Int32, dy: Int32) throws -> NSEvent {
+        let event = try #require(CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .pixel,
+            wheelCount: 2,
+            wheel1: dy,
+            wheel2: dx,
+            wheel3: 0
+        ))
+        return try #require(NSEvent(cgEvent: event))
+    }
+
+    @Test("a vertical wheel goes to the list around a file; a sideways one stays with the file")
+    func scrollRouting() throws {
+        let (window, outer, file) = try nestedFile(lines: 200)
+        defer { window.close() }
+        let document = try #require(outer.documentView as? FlippedDocument)
+
+        file.scrollWheel(with: try wheel(dx: 0, dy: -60))
+        #expect(document.wheelEvents == 1)
+        file.scrollWheel(with: try wheel(dx: -60, dy: 0))
+        #expect(document.wheelEvents == 1)
+        file.scrollWheel(with: try wheel(dx: -10, dy: -40))
+        #expect(document.wheelEvents == 2)
+    }
+
+    @Test("the file is exactly as wide as the visible area beside the gutter when its lines fit")
+    func fitsWithoutSidewaysScroll() throws {
+        let scrollView = DiffFileScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 600, height: 200)
+        scrollView.show(DiffFileText(file: try file(), typography: .builtIn), path: "A", finder: DiffFindController())
+        scrollView.tile()
+        let insets = scrollView.contentView.contentInsets
+        #expect(insets.left == scrollView.verticalRulerView?.ruleThickness)
+        #expect(scrollView.textView.frame.width == scrollView.contentView.bounds.width - insets.left - insets.right)
+    }
+
+    @Test("sliding open through widths narrower than the gutter keeps the sideways scroll")
+    func slideKeepsScroll() throws {
+        let (window, _, file) = try nestedFile(lines: 3)
+        defer { window.close() }
+        let clip = file.contentView
+        // A split view's slide is a live resize, and at its end the text view
+        // scrolls its caret into view without minding the gutter.
+        @MainActor func slide() {
+            for width in [400.0, 0, 10, 39, 41, 200, 400] {
+                file.setFrameSize(NSSize(width: width, height: file.frame.height))
+                file.layoutSubtreeIfNeeded()
+                if width == 0 { file.textView.viewWillStartLiveResize() }
+            }
+            file.textView.viewDidEndLiveResize()
+        }
+        let inset = clip.contentInsets.left
+        #expect(inset > 0)
+        slide()
+        #expect(clip.bounds.minX == -inset)
+
+        clip.scroll(to: NSPoint(x: 100 - inset, y: 0))
+        file.reflectScrolledClipView(clip)
+        slide()
+        #expect(clip.bounds.minX == 100 - inset)
+    }
+
+    @Test("each line's glyphs are drawn centered in its fixed height, where the gutter's numbers sit")
+    func centeredGlyphs() throws {
+        let (window, _, file) = try nestedFile(lines: 5)
+        defer { window.close() }
+        let textView = file.textView
+        let metrics = try #require(textView.diffText?.metrics)
+        let layout = try #require(textView.textLayoutManager)
+        layout.ensureLayout(for: layout.documentRange)
+        var lines = 0
+        var drawnBaselines: [CGFloat] = []
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+            lines += 1
+            guard let fragment = fragment as? DiffLayoutFragment,
+                  let line = fragment.textLineFragments.first
+            else { return true }
+            #expect(fragment.layoutFragmentFrame.height == metrics.lineHeight)
+            drawnBaselines.append(line.typographicBounds.minY + line.glyphOrigin.y - fragment.glyphLift)
+            return true
+        }
+        #expect(lines == 5)
+        #expect(drawnBaselines == Array(repeating: metrics.codeBaseline, count: 5))
+        // Centered: the font's box leaves as much room above as below.
+        let above = metrics.codeBaseline - metrics.codeFont.ascender
+        let below = metrics.lineHeight - (metrics.codeBaseline - metrics.codeFont.descender)
+        #expect(abs(above - below) <= 1)
+    }
+
+    @Test("Find opens the pane's find bar for the focused file")
+    func findBar() throws {
+        let (window, _, file) = try nestedFile(lines: 20)
+        defer { window.close() }
+        let finder = DiffFindController()
+        file.textView.finder = finder
+        #expect(window.makeFirstResponder(file.textView))
+        let commandF = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .command,
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "f",
+            charactersIgnoringModifiers: "f",
+            isARepeat: false,
+            keyCode: 3
+        ))
+        let handled = file.textView.performKeyEquivalent(with: commandF)
+        #expect(handled)
+        #expect(finder.isFindBarVisible)
+        #expect(finder.findBarView != nil)
+        let searched = finder.contentView() === file.textView
+        #expect(searched)
+
+        // SwiftUI puts the bar in the window after the finder shows it; its
+        // field must still end up with the keyboard.
+        let bar = try #require(finder.findBarView)
+        let host = DiffFindBar.Host()
+        host.controller = finder
+        host.addSubview(bar)
+        window.contentView?.addSubview(host)
+        let typing = (window.firstResponder as? NSView)?.isDescendant(of: bar) ?? false
+        #expect(typing)
+    }
+
+    @Test("a file leaving the window stops being searched, since the finder does not retain it")
+    func findDetachesLeavingFile() throws {
+        let (window, _, file) = try nestedFile(lines: 20)
+        defer { window.close() }
+        let finder = DiffFindController()
+        file.textView.finder = finder
+        finder.perform(.showFindInterface, in: file.textView)
+        #expect(finder.isSearching(file.textView))
+
+        file.removeFromSuperview()
+        #expect(!finder.isSearching(file.textView))
+        #expect(finder.contentView() == nil)
+        #expect(finder.isFindBarVisible)
+    }
+
+    @Test("a new snapshot keeps the text, and so the selection, of files it did not change")
+    func unchangedFilesKeepText() throws {
+        let store = DiffHighlightStore()
+        let kept = try file()
+        var edited = kept
+        edited.path = "Sources/Other.swift"
+        let keptText = store.text(for: kept, typography: .builtIn)
+        let editedText = store.text(for: edited, typography: .builtIn)
+
+        let scrollView = DiffFileScrollView()
+        scrollView.show(keptText, path: kept.path, finder: DiffFindController())
+        scrollView.textView.setSelectedRange(NSRange(location: 3, length: 4))
+
+        edited.additions += 1
+        store.retain([kept, edited])
+        let keptAgain = store.text(for: kept, typography: .builtIn)
+        #expect(keptAgain === keptText)
+        #expect(store.text(for: edited, typography: .builtIn) !== editedText)
+        scrollView.show(keptAgain, path: kept.path, finder: DiffFindController())
+        #expect(scrollView.textView.selectedRange() == NSRange(location: 3, length: 4))
+
+        store.retain([edited])
+        #expect(store.text(for: kept, typography: .builtIn) !== keptText)
+    }
+
+    @Test("a file makes room below its text for a legacy scroller, and none for an overlay one")
+    func scrollerReserve() throws {
+        let text = DiffFileText(file: try file(), typography: .builtIn)
+        func height(_ style: NSScroller.Style) -> CGFloat {
+            let view = NSHostingView(rootView: DiffFileTextView(
+                text: text,
+                path: "A",
+                finder: DiffFindController(),
+                scrollerStyle: style
+            ))
+            return view.fittingSize.height
+        }
+        #expect(height(.overlay) == text.height)
+        #expect(height(.legacy) == text.height + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
+    }
+
+    @Test("a file header's button reads the path, status and line counts it shows")
+    func headerAccessibilityLabel() throws {
+        let json = """
+        {"path": "Sources/New.swift", "oldPath": "Sources/Old.swift", "status": "renamed",
+         "additions": 1, "deletions": 3, "hunks": []}
+        """
+        let file = try JSONDecoder().decode(CoreDiffFile.self, from: Data(json.utf8))
+        #expect(FileSectionHeader.accessibilityLabel(for: file)
+            == "Sources/New.swift, Renamed, from Sources/Old.swift, 1 addition, 3 deletions")
+    }
+}
+
+/// Stands in for the Review list: counts the wheel events a file hands on.
+private final class FlippedDocument: NSView {
+    private(set) var wheelEvents = 0
+    override var isFlipped: Bool { true }
+    override func scrollWheel(with event: NSEvent) { wheelEvents += 1 }
+}

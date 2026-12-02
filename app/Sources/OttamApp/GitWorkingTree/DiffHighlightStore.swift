@@ -1,80 +1,311 @@
+import AppKit
 import OttamCore
-import Foundation
-import SwiftUI
 
-/// Highlighted diff lines and the memo table behind them.
+/// Each Review file's highlighted text, built once per file version and
+/// typography.
 ///
 /// Deliberately not `@Observable`, and deliberately not a member of
-/// `DiffReviewModel`'s observable surface. Every diff row asks for its line on
-/// every body, so if this lived on the model each row would take a dependency on
-/// the model just to read a memo table — and a cache miss, which is a *write*
-/// during a view update, would invalidate every row that had already read one.
-/// `@ObservationIgnored` alone fixes that; owning the cache here keeps it fixed,
-/// because there is no tracked property nearby to reach for by accident.
+/// `DiffReviewModel`'s observable surface. A file view asks for its text while
+/// SwiftUI updates it, so a cache miss is a *write* during a view update; left
+/// observable, it would invalidate every view that had already read the cache.
 ///
-/// Lifetime is tied to a snapshot: the model invalidates on every load.
-/// testing
-/// 1233123
-/// dasdasd
+/// A new snapshot keeps the text of files it did not change, so their
+/// selection, sideways scroll and search survive another file's edit.
 @MainActor
 final class DiffHighlightStore {
-    /// Past this, tokenizing costs more than the highlighting is worth — minified
-    /// or generated lines fall back to plain attribution.
-    private let maximumLineLength = 2_000
-    private let maximumEntries = 12_000
+    private struct Entry {
+        let file: CoreDiffFile
+        let text: DiffFileText
+    }
 
-    private var cache: [Key: AttributedString] = [:]
-    private var insertionOrder: [Key] = []
+    private var cache: [String: Entry] = [:]
 
-    func line(
-        _ content: String,
-        language: SyntaxHighlighter.Language,
-        kind: CoreDiffLineKind,
-        typography: AppTypography.Resolution
-    ) -> AttributedString {
-        guard content.count <= maximumLineLength else {
-            return SyntaxHighlighter.plainAttributed(
-                content,
-                kind: kind,
-                typography: typography,
-                scale: .codeDiff
-            )
+    func text(for file: CoreDiffFile, typography: AppTypography.Resolution) -> DiffFileText {
+        if let cached = cache[file.path], cached.text.typography == typography {
+            return cached.text
         }
+        let text = DiffFileText(file: file, typography: typography)
+        cache[file.path] = Entry(file: file, text: text)
+        return text
+    }
 
-        let key = Key(content: content, language: language, kind: kind, typography: typography)
-        if let cached = cache[key] {
-            return cached
-        }
-
-        let attributed = SyntaxHighlighter.attributed(
-            content,
-            language: language,
-            kind: kind,
-            typography: typography,
-            scale: .codeDiff
-        )
-        cache[key] = attributed
-        insertionOrder.append(key)
-        if insertionOrder.count > maximumEntries {
-            cache.removeValue(forKey: insertionOrder.removeFirst())
-        }
-        return attributed
+    /// Keeps the text of the files `files` still holds unchanged, so a file
+    /// view sees the same text and leaves its selection alone. Compared
+    /// here, once per snapshot, rather than on every view update.
+    func retain(_ files: [CoreDiffFile]) {
+        var current: [String: CoreDiffFile] = [:]
+        for file in files { current[file.path] = file }
+        cache = cache.filter { path, entry in current[path] == entry.file }
     }
 
     func invalidate() {
         cache.removeAll(keepingCapacity: true)
-        insertionOrder.removeAll(keepingCapacity: true)
+    }
+}
+
+/// One Review file as a single attributed string, one text line per diff
+/// row, with the map from text lines back to diff line numbers that the
+/// gutter draws and line comments cite.
+///
+/// A class so a file view can tell by identity whether its text changed.
+@MainActor
+final class DiffFileText {
+    struct Line: Equatable {
+        enum Kind: Equatable {
+            /// Unchanged lines the diff leaves out, drawn as one label line.
+            case separator(count: Int)
+            case diff(CoreDiffLineKind)
+        }
+
+        let kind: Kind
+        let oldLine: Int?
+        let newLine: Int?
+        /// The line's characters, without its terminating newline.
+        let range: NSRange
+
+        /// The number the gutter shows: a deleted line's old number, otherwise
+        /// its new one.
+        var displayNumber: Int? {
+            kind == .diff(.deletion) ? oldLine : (newLine ?? oldLine)
+        }
     }
 
-    /// Keyed by content rather than by position, so the identical lines a diff is
-    /// full of — blanks, closing braces — are highlighted once. `content` shares
-    /// storage with the line it came from; this does not copy the text.
-    private struct Key: Hashable {
-        var content: String
-        var language: SyntaxHighlighter.Language
-        var kind: CoreDiffLineKind
-        /// The font is baked into the attributed string, so a font change has to
-        /// miss rather than serve a stale face.
-        var typography: AppTypography.Resolution
+    /// Past this, tokenizing costs more than the highlighting is worth;
+    /// minified or generated lines fall back to plain attribution.
+    static let maximumHighlightedLineLength = 2_000
+
+    let typography: AppTypography.Resolution
+    let string: NSAttributedString
+    let lines: [Line]
+    let metrics: DiffTextMetrics
+    /// The longest line's width, from the code font's advance; wide glyphs
+    /// can run past it.
+    let estimatedWidth: CGFloat
+
+    init(file: CoreDiffFile, typography: AppTypography.Resolution) {
+        self.typography = typography
+        let language = SyntaxHighlighter.Language(path: file.path)
+        let rows = DiffRowBuilder.unifiedRows(for: file)
+        let maximumNumber = rows.reduce(0) { result, row in
+            guard case .line(let line) = row.content else { return result }
+            return max(result, line.oldLine ?? 0, line.newLine ?? 0)
+        }
+        let metrics = DiffTextMetrics(typography: typography, maximumLineNumber: maximumNumber)
+
+        let text = NSMutableAttributedString()
+        text.beginEditing()
+        var lines: [Line] = []
+        lines.reserveCapacity(rows.count)
+        var widestColumns = 0
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                text.append(NSAttributedString(string: "\n", attributes: metrics.codeAttributes(color: ReviewColors.primaryTextNS)))
+            }
+            let location = text.length
+            switch row.content {
+            case .separator(let count):
+                let label = "\(count) unmodified line\(count == 1 ? "" : "s")"
+                text.append(NSAttributedString(string: label, attributes: metrics.separatorAttributes))
+                lines.append(Line(
+                    kind: .separator(count: count),
+                    oldLine: nil,
+                    newLine: nil,
+                    range: NSRange(location: location, length: text.length - location)
+                ))
+            case .line(let line):
+                let content = Self.singleLine(line.content)
+                text.append(NSAttributedString(
+                    string: content,
+                    attributes: metrics.codeAttributes(color: SyntaxHighlighter.baseColor(for: line.kind))
+                ))
+                let range = NSRange(location: location, length: text.length - location)
+                if range.length <= Self.maximumHighlightedLineLength {
+                    SyntaxHighlighter.highlight(content, at: range, in: text, language: language, kind: line.kind)
+                }
+                lines.append(Line(kind: .diff(line.kind), oldLine: line.oldLine, newLine: line.newLine, range: range))
+                widestColumns = max(widestColumns, Self.columns(content))
+            }
+        }
+        text.endEditing()
+
+        string = text
+        self.lines = lines
+        self.metrics = metrics
+        estimatedWidth = ceil(CGFloat(widestColumns) * metrics.characterWidth)
+    }
+
+    /// The text's height: every line is exactly one line tall.
+    var height: CGFloat { CGFloat(lines.count) * metrics.lineHeight }
+
+    /// The index of the line holding `characterIndex`; a newline belongs to
+    /// the line it ends.
+    func lineIndex(containing characterIndex: Int) -> Int? {
+        guard !lines.isEmpty else { return nil }
+        var low = 0
+        var high = lines.count - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if lines[middle].range.location <= characterIndex {
+                low = middle
+            } else {
+                high = middle - 1
+            }
+        }
+        return low
+    }
+
+    /// The lines a vertical span of the text crosses, in text coordinates.
+    func lineIndices(in span: ClosedRange<CGFloat>) -> ClosedRange<Int>? {
+        guard !lines.isEmpty else { return nil }
+        let first = max(0, Int(floor(span.lowerBound / metrics.lineHeight)))
+        let last = min(lines.count - 1, Int(ceil(span.upperBound / metrics.lineHeight)))
+        return first <= last ? first...last : nil
+    }
+
+    /// What Copy puts on the pasteboard: the selected code, without the
+    /// separator labels between hunks.
+    func copiedText(in ranges: [NSRange]) -> String {
+        let source = string.string as NSString
+        var pieces: [String] = []
+        for range in ranges where range.length > 0 {
+            guard let first = lineIndex(containing: range.location),
+                  let last = lineIndex(containing: NSMaxRange(range) - 1)
+            else { continue }
+            var kept: [String] = []
+            for index in first...last {
+                let line = lines[index]
+                if case .separator = line.kind { continue }
+                let start = max(range.location, line.range.location)
+                let end = min(NSMaxRange(range), NSMaxRange(line.range))
+                let piece = end > start ? source.substring(with: NSRange(location: start, length: end - start)) : ""
+                // A selection running past this line's end takes its newline.
+                let takesNewline = NSMaxRange(range) > NSMaxRange(line.range)
+                kept.append(piece + (takesNewline ? "\n" : ""))
+            }
+            pieces.append(kept.joined())
+        }
+        return pieces.joined(separator: "\n")
+    }
+
+    /// Keeps the text line for line with the diff: a line separator inside
+    /// a line's content would start another text line.
+    private static func singleLine(_ content: String) -> String {
+        var content = content
+        if content.hasSuffix("\r") { content.removeLast() }
+        guard content.contains(where: \.isNewline) else { return content }
+        return String(content.map { $0.isNewline ? " " : $0 })
+    }
+
+    /// Columns at a four-column tab stop.
+    private static func columns(_ content: String) -> Int {
+        var columns = 0
+        for character in content {
+            columns = character == "\t" ? (columns / 4 + 1) * 4 : columns + 1
+        }
+        return columns
+    }
+}
+
+/// Fonts and the fixed line height a Review file is drawn with. Every line
+/// is exactly `lineHeight` tall, so the gutter and line backgrounds place a
+/// line by its index without asking the layout. No baseline offset: TextKit 2
+/// takes one out of the line's height.
+struct DiffTextMetrics {
+    let codeFont: NSFont
+    let gutterFont: NSFont
+    let separatorFont: NSFont
+    let lineHeight: CGFloat
+    let characterWidth: CGFloat
+    let gutterWidth: CGFloat
+    /// The code's baseline below a line's top, with the glyphs centered in
+    /// the line. See `DiffLayoutFragment`.
+    let codeBaseline: CGFloat
+    private let paragraph: NSParagraphStyle
+
+    /// Space between the gutter and the text, and after the text.
+    static let textInset: CGFloat = 12
+    static let markerWidth: CGFloat = 3
+    /// Space between the change marker and the numbers, and after them.
+    static let gutterPadding: CGFloat = 6
+
+    init(typography: AppTypography.Resolution, maximumLineNumber: Int) {
+        codeFont = typography.nsFont(.codeDiff)
+        gutterFont = typography.nsFont(.codeGutter)
+        separatorFont = typography.nsFont(.label)
+        let natural = ceil(codeFont.ascender - codeFont.descender + codeFont.leading)
+        lineHeight = max(18, natural + 4)
+        codeBaseline = Self.centeredBaseline(lineHeight: lineHeight, font: codeFont)
+        characterWidth = codeFont.advancement(forGlyph: codeFont.glyph(withName: "space")).width
+            .nonZero ?? codeFont.maximumAdvancement.width
+
+        let digits = max(3, String(maximumLineNumber).count)
+        let digitWidth = ("0" as NSString).size(withAttributes: [.font: gutterFont]).width
+        gutterWidth = ceil(
+            Self.markerWidth + Self.gutterPadding * 2 + CGFloat(digits) * digitWidth + 6
+        )
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
+        paragraph.lineBreakMode = .byClipping
+        paragraph.tabStops = []
+        paragraph.defaultTabInterval = characterWidth * 4
+        self.paragraph = paragraph
+    }
+
+    /// The baseline that centers a font's ascender-to-descender box in a
+    /// line, on a whole point.
+    static func centeredBaseline(lineHeight: CGFloat, font: NSFont) -> CGFloat {
+        ((lineHeight + font.ascender + font.descender) / 2).rounded()
+    }
+
+    func codeAttributes(color: NSColor) -> [NSAttributedString.Key: Any] {
+        [
+            .font: codeFont,
+            .foregroundColor: color,
+            .paragraphStyle: paragraph,
+        ]
+    }
+
+    var separatorAttributes: [NSAttributedString.Key: Any] {
+        [
+            .font: separatorFont,
+            .foregroundColor: ReviewColors.secondaryTextNS,
+            .paragraphStyle: paragraph,
+        ]
+    }
+}
+
+private extension CGFloat {
+    var nonZero: CGFloat? { self > 0 ? self : nil }
+}
+
+// MARK: - Row building
+
+enum DiffRowBuilder {
+    struct UnifiedRow {
+        enum Content {
+            case separator(Int)
+            case line(CoreDiffLine)
+        }
+        let content: Content
+    }
+
+    static func unifiedRows(for file: CoreDiffFile) -> [UnifiedRow] {
+        var rows: [UnifiedRow] = []
+        rows.reserveCapacity(file.hunks.reduce(0) { $0 + $1.lines.count + 1 })
+        var previousOldEnd = 0
+
+        for hunk in file.hunks where hunk.kind != .metadata {
+            let unchanged = hunk.oldStart - previousOldEnd - 1
+            if unchanged > 0 {
+                rows.append(UnifiedRow(content: .separator(unchanged)))
+            }
+            for line in hunk.lines {
+                rows.append(UnifiedRow(content: .line(line)))
+            }
+            previousOldEnd = hunk.oldStart + max(hunk.oldLines, 1) - 1
+        }
+        return rows
     }
 }

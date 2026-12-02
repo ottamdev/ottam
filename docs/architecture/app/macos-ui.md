@@ -172,6 +172,27 @@ spacing equals the card gap so cards stay apart at rest.
   forms they keep. A fence draws as wrapped code on a tile inside the bubble,
   never as a code card: the bubble already frames it.
 
+### Review Files
+
+- Each expanded Review file is one read-only TextKit 2 text view in a scroll
+  view that scrolls only sideways, inside the SwiftUI file list
+  (`DiffFileTextView`). Decided 2026-12-01: per-line SwiftUI rows stalled the
+  tools pane's slide, overflowed the AX capture, and a selection cannot span
+  a lazy stack's rows. Review renders unified only.
+- Line numbers and change markers live in the scroll view's vertical ruler,
+  not in text layout fragments, so they stay put during sideways scrolling
+  and the gutter can be hit-tested. Every line has one fixed height; the
+  gutter and line backgrounds place a line by its index. Never add a
+  baseline offset to the text: TextKit 2 takes it out of the line height and
+  puts a tall line's spare height above the glyphs, so the layout fragment
+  draws them centered instead (`DiffLayoutFragment`).
+- The text keeps a map from text lines to old and new diff line numbers;
+  Copy takes code only, never numbers or separator labels.
+- Find is one bar above the file list, searching the focused file; no card
+  grows its own bar.
+- Deliberate absence: no loader while the tools pane slides; Review joins
+  the pane with it.
+
 ## Agent Avatars
 
 A named agent or delegated child shows a shape tile (`AgentAvatarView`,
