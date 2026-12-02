@@ -164,9 +164,13 @@ final class ComputerUseDaemon {
 
     private func run(_ launch: ComputerUseDaemonLaunch, generation: Int) async {
         let host = self.host
-        await endpointCleanup?.value
+        // Preparing unlinks the socket path, so it joins the chain: a launch
+        // superseded mid-preparation finishes before the next one binds.
+        let prepared = queueEndpointWork {
+            await Task.detached { Result { try host.prepareEndpoint(launch.socketPath) } }.value
+        }
         do {
-            try await Task.detached { try host.prepareEndpoint(launch.socketPath) }.value
+            try await prepared.value.get()
             guard generation == self.generation else { return }
             let process = try host.spawn(launch) { [weak self] exit in
                 Task { @MainActor in self?.processExited(generation: generation, exit: exit) }
@@ -201,7 +205,7 @@ final class ComputerUseDaemon {
         process = nil
         if let socketPath {
             let host = self.host
-            queueEndpointCleanup { await Task.detached { host.removeEndpoint(socketPath) }.value }
+            queueEndpointWork { await Task.detached { host.removeEndpoint(socketPath) }.value }
         }
         if let readyAt, now() - readyAt >= Self.healthyRun { failures = 0 }
         readyAt = nil
@@ -244,7 +248,7 @@ final class ComputerUseDaemon {
         process.closeLiveness()
         let socketPath = self.socketPath
         let host = self.host
-        let shutdown = queueEndpointCleanup { [weak self] in
+        let shutdown = queueEndpointWork { [weak self] in
             if await !process.waitForExit(timeout: Self.stopGrace) {
                 computerUseLogger.error("daemon ignored its closed liveness pipe; killing it")
                 process.forceKill()
@@ -273,16 +277,17 @@ final class ComputerUseDaemon {
         }
     }
 
-    /// Chains work that ends the previous daemon's hold on the socket path
-    /// onto any already queued, and registers it before anything can await.
+    /// Chains work on the socket path (a launch preparing it, a stopped
+    /// daemon releasing it) onto any already queued, and registers it before
+    /// anything can await.
     @discardableResult
-    private func queueEndpointCleanup(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+    private func queueEndpointWork<T: Sendable>(_ work: @escaping @MainActor () async -> T) -> Task<T, Never> {
         let previous = endpointCleanup
         let task = Task { @MainActor in
             await previous?.value
-            await work()
+            return await work()
         }
-        endpointCleanup = task
+        endpointCleanup = Task { _ = await task.value }
         return task
     }
 }

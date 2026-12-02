@@ -106,10 +106,12 @@ final class ComputerUseController {
         seeding?.cancel()
         seeding = Task { [weak self, core, subscribing] in
             await subscribing?.value
+            // A new core counts revisions from zero. Forgetting the old count
+            // before the read lets a change that arrives first win over it.
+            self?.enqueue { $0.revision = nil }
             do {
                 let state = try await core.get()
                 guard !Task.isCancelled, let self else { return }
-                self.enqueue { $0.revision = nil }
                 self.receive(.stateChanged(state))
                 if self.enableOnReady, !self.askedToEnable, !state.enabled {
                     self.askedToEnable = true
@@ -162,6 +164,9 @@ final class ComputerUseController {
             grants.requestMissing(current)
         }
         daemon.reporter.setGrants(current)
+        // Core echoes every daemon report back, a failure included; only a
+        // real off-to-on change may start a fresh round after a failure.
+        guard turnedOn || !daemon.isEnabled else { return }
         if !daemon.isEnabled { daemonGrants = current }
         await daemon.setEnabled(true)
     }

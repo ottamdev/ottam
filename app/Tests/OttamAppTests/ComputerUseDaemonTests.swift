@@ -446,6 +446,7 @@ struct ComputerUseDaemonTests {
         let rig = Rig()
         await rig.daemon.setEnabled(true)
         try await eventually { rig.daemon.state.isRunning }
+        try await eventually { await rig.reports.values == [nil, Rig.socket] }
         await rig.daemon.setEnabled(false)
         #expect(rig.daemon.state == .off)
         let process = rig.host.processes[0]

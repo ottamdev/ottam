@@ -10,6 +10,7 @@ use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::AgentServer;
 use crate::core_error::CoreError;
+use crate::storage::database::recorded_transaction;
 use crate::storage::repositories::CoreSettingsRepository;
 use crate::storage::Database;
 use ottam_protocol::{
@@ -220,8 +221,10 @@ impl AgentServer {
         let result = self
             .database
             .run("computerUse.set", move |connection| {
-                CoreSettingsRepository::set_bool(connection, ENABLED, enabled)?;
-                CoreSettingsRepository::set_bool(connection, SHOW_AGENT_CURSOR, show_agent_cursor)
+                recorded_transaction(connection, "computerUse.set", |connection| {
+                    CoreSettingsRepository::set_bool(connection, ENABLED, enabled)?;
+                    CoreSettingsRepository::set_bool(connection, SHOW_AGENT_CURSOR, show_agent_cursor)
+                })
             })
             .await;
         match result {
