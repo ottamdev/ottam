@@ -172,6 +172,7 @@ final class ScenarioContractsTests: XCTestCase {
                 "chat.native-steer-and-stop",
                 "chat.queue-drain",
                 "chat.tools-pane",
+                "chat.worktree-conversation",
                 "chat.delivery-retry",
                 "chat.run-failure",
                 "chat.transcript-history-recovery",
