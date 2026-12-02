@@ -222,6 +222,9 @@ public struct StagedApplication: Codable, Sendable {
         info["CFBundleName"] = identity.displayName
         info["CFBundleDisplayName"] = identity.displayName
         info["CFBundleExecutable"] = identity.executableName
+        // A run-app.sh isolated source bakes its own home, logs and TMPDIR
+        // here; the run's environment must be the only one.
+        info.removeValue(forKey: "LSEnvironment")
         let updatedInfo = try PropertyListSerialization.data(
             fromPropertyList: info,
             format: .xml,

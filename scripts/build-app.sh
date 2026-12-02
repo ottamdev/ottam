@@ -43,7 +43,7 @@ Options:
   --no-sign                  With --version: leave signing to the release script
   --env <KEY=VALUE>          Bake into Info.plist LSEnvironment so a relaunch
                              by macOS keeps it (repeatable; not with --version)
-  -h, --help                Show this help
+  -h, --help                 Show this help
 USAGE
 }
 
@@ -132,12 +132,11 @@ elif [ "$NO_SIGN" = 1 ]; then
   echo "--no-sign requires --version." >&2
   exit 64
 fi
-for entry in "${LAUNCH_ENVIRONMENT[@]+"${LAUNCH_ENVIRONMENT[@]}"}"; do
-  if ! [[ "$entry" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-    echo "Invalid --env entry (expected KEY=VALUE): $entry" >&2
-    exit 64
-  fi
-done
+if [ "${#LAUNCH_ENVIRONMENT[@]}" -gt 0 ]; then
+  # shellcheck source=scripts/lib/launch-environment.sh
+  source "$ROOT_DIR/scripts/lib/launch-environment.sh"
+  launch_environment_is_valid "${LAUNCH_ENVIRONMENT[@]}" || exit 64
+fi
 
 case "$OUTPUT_ROOT" in
   /*) ;;
@@ -281,14 +280,8 @@ if [ -n "$RELEASE_VERSION" ]; then
   plutil -replace CFBundleShortVersionString -string "$RELEASE_VERSION" "$CONTENTS_DIR/Info.plist"
   plutil -replace CFBundleVersion -string "$RELEASE_VERSION" "$CONTENTS_DIR/Info.plist"
 fi
-# LaunchServices applies LSEnvironment on every launch, including relaunches
-# macOS starts itself (Screen Recording's Quit & Reopen), which `open --env`
-# can't reach. Before signing: the signature seals Info.plist.
 if [ "${#LAUNCH_ENVIRONMENT[@]}" -gt 0 ]; then
-  plutil -replace LSEnvironment -dictionary "$CONTENTS_DIR/Info.plist"
-  for entry in "${LAUNCH_ENVIRONMENT[@]}"; do
-    plutil -replace "LSEnvironment.${entry%%=*}" -string "${entry#*=}" "$CONTENTS_DIR/Info.plist"
-  done
+  write_launch_environment "$CONTENTS_DIR/Info.plist" "${LAUNCH_ENVIRONMENT[@]}"
 fi
 
 if [ ! -d "$APP_PACKAGE_DIR/Resources/AppResources" ]; then

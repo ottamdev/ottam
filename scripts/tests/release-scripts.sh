@@ -84,7 +84,8 @@ printf '[package]\nversion = "9.9.9"\n\n[workspace.package]\nedition = "2021"\nv
 builder="$test_root/builder"
 mkdir -p "$builder/scripts/lib"
 cp "$repo_root/scripts/build-app.sh" "$builder/scripts/"
-cp "$repo_root/scripts/lib/release-version.sh" "$builder/scripts/lib/"
+cp "$repo_root/scripts/lib/release-version.sh" "$repo_root/scripts/lib/launch-environment.sh" \
+  "$builder/scripts/lib/"
 for fetch in fetch-ghosttykit.sh fetch-cua-driver.sh; do
   printf '#!/bin/sh\n' > "$builder/scripts/$fetch"
   chmod +x "$builder/scripts/$fetch"
@@ -104,6 +105,27 @@ expect_status 64 "Invalid --env entry" build_app --env NOEQUALS
 expect_status 64 "Invalid --env entry" build_app --env 1BAD=x
 expect_status 64 "a release never carries LSEnvironment" \
   build_app --release --version 26.1.0 --env OTTAM_HOME=/tmp/x
+
+# --- the LSEnvironment build-app.sh --env writes
+
+# shellcheck source=scripts/lib/launch-environment.sh
+source "$repo_root/scripts/lib/launch-environment.sh"
+launch_plist="$test_root/launch-Info.plist"
+plutil -create xml1 "$launch_plist"
+plutil -insert LSEnvironment -dictionary "$launch_plist"
+plutil -insert LSEnvironment.STALE -string old "$launch_plist"
+write_launch_environment "$launch_plist" \
+  "OTTAM_HOME=/tmp/a b/home" "TMPDIR=/tmp/a b/tmp/" "EQUALS=x=y" "EMPTY="
+[ "$(plutil -extract LSEnvironment.OTTAM_HOME raw -o - "$launch_plist")" = "/tmp/a b/home" ] ||
+  fail "LSEnvironment lost a value with spaces"
+[ "$(plutil -extract LSEnvironment.TMPDIR raw -o - "$launch_plist")" = "/tmp/a b/tmp/" ] ||
+  fail "LSEnvironment lost TMPDIR's trailing slash"
+[ "$(plutil -extract LSEnvironment.EQUALS raw -o - "$launch_plist")" = "x=y" ] ||
+  fail "LSEnvironment split a value at its own ="
+[ -z "$(plutil -extract LSEnvironment.EMPTY raw -o - "$launch_plist")" ] ||
+  fail "LSEnvironment mangled an empty value"
+! plutil -extract LSEnvironment.STALE raw -o - "$launch_plist" > /dev/null 2>&1 ||
+  fail "LSEnvironment kept an entry from before"
 
 # --- release-app.sh, in a throwaway repository whose build must not be reached
 

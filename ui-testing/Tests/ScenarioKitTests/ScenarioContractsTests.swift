@@ -90,6 +90,8 @@ final class ScenarioContractsTests: XCTestCase {
             "CFBundleIdentifier": "dev.ottam.Ottam",
             "CFBundleName": "Ottam",
             "CFBundlePackageType": "APPL",
+            // A run-app.sh isolated bundle bakes its dev home in here.
+            "LSEnvironment": ["OTTAM_HOME": "/dev/instance/home"],
         ]
         let info = try PropertyListSerialization.data(
             fromPropertyList: sourceInfo, format: .xml, options: 0
@@ -112,6 +114,7 @@ final class ScenarioContractsTests: XCTestCase {
         XCTAssertEqual(stagedInfo["CFBundleDisplayName"] as? String, identity.displayName)
         XCTAssertEqual(stagedInfo["CFBundleIdentifier"] as? String, identity.bundleIdentifier)
         XCTAssertEqual(stagedInfo["CFBundleExecutable"] as? String, identity.executableName)
+        XCTAssertNil(stagedInfo["LSEnvironment"])
         XCTAssertEqual(staged.bundleURL.lastPathComponent, identity.applicationName + ".app")
         XCTAssertEqual(staged.executableURL.lastPathComponent, identity.executableName)
         XCTAssertEqual(try Data(contentsOf: source.appendingPathComponent("Contents/Info.plist")), info)
