@@ -322,6 +322,7 @@ impl AgentServer {
             .attention()
             .install_store(self.database.clone())
             .await;
+        self.computer_use.install(&self.database).await;
         // The runtime's state sink is an outbound clone; its shutdown lets
         // it go, so the router can exit.
         self.mcp = Some(crate::mcp::McpService::new(
@@ -724,6 +725,12 @@ impl AgentServer {
         }
         if request.method == ottam_protocol::METHOD_COMPUTER_USE_DAEMON_CHANGED {
             return Some(self.handle_computer_use_daemon_changed(origin, request));
+        }
+        if request.method == ottam_protocol::METHOD_COMPUTER_USE_GET {
+            return Some(self.handle_computer_use_get(request));
+        }
+        if request.method == ottam_protocol::METHOD_COMPUTER_USE_SET {
+            return Some(self.handle_computer_use_set(request).await);
         }
         if request.method.starts_with("agent.") {
             return self.handle_agent_request(origin, request);

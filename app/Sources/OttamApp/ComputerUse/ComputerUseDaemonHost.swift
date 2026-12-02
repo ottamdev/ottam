@@ -11,6 +11,7 @@ protocol ComputerUseDaemonHost: Sendable {
         onExit: @escaping @Sendable (ComputerUseDaemonExit) -> Void
     ) throws -> any ComputerUseDaemonProcess
     func waitUntilReady(_ launch: ComputerUseDaemonLaunch, pid: Int32) async throws -> ComputerUseDaemonMetadata
+    func screenRecordingGranted(socket: String) async throws -> Bool
     func removeEndpoint(_ path: String)
     func sleep(seconds: Double) async throws
 }
@@ -69,6 +70,13 @@ struct ProcessComputerUseDaemonHost: ComputerUseDaemonHost {
             try await Task.sleep(for: .milliseconds(50))
         }
         throw ComputerUseDaemonError.notReady(lastError)
+    }
+
+    func screenRecordingGranted(socket: String) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        return try await Task.detached {
+            try ComputerUseEndpoint.requestScreenRecordingGrant(socket, deadline: deadline)
+        }.value
     }
 
     func removeEndpoint(_ path: String) {

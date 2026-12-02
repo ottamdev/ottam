@@ -32,19 +32,23 @@ struct ComputerUseDaemonLaunch: Equatable {
     var socketPath: String
     var hostBundleID: String
     var environment: [String: String]
+    var showAgentCursor = true
 
     /// `--parent-liveness-stdio` makes the daemon exit on stdin EOF, so it dies
-    /// with the app even on `kill -9`. Permission mode is fixed per launch.
+    /// with the app even on `kill -9`. Ottam owns the grant prompts, so the
+    /// driver's own permission gate stays off. Permission mode and the cursor
+    /// overlay are fixed per launch.
     var arguments: [String] {
         [
             "serve", "--embedded", "--parent-liveness-stdio", "--no-permissions-gate",
             "--socket", socketPath,
             "--host-bundle-id", hostBundleID,
             "--permission-mode", "standard",
-        ]
+        ] + (showAgentCursor ? [] : ["--no-overlay"])
     }
 
     static func make(
+        showAgentCursor: Bool,
         bundle: Bundle = .main,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> ComputerUseDaemonLaunch {
@@ -53,7 +57,8 @@ struct ComputerUseDaemonLaunch: Equatable {
             executableURL: executableURL(bundle: bundle),
             socketPath: ComputerUseSocketPath.path(home: OttamPaths.home(environment: environment)),
             hostBundleID: hostBundleID,
-            environment: childEnvironment(from: environment, hostBundleID: hostBundleID)
+            environment: childEnvironment(from: environment, hostBundleID: hostBundleID),
+            showAgentCursor: showAgentCursor
         )
     }
 

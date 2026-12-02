@@ -81,9 +81,46 @@ enum ComputerUseEndpoint {
         try requestMetadata(path, deadline: .now + .seconds(timeout))
     }
 
+    static func requestMetadata(_ path: String, deadline: ContinuousClock.Instant) throws -> ComputerUseDaemonMetadata {
+        struct Reply: Decodable {
+            var ok: Bool
+            var result: ComputerUseDaemonMetadata?
+            var error: String?
+        }
+        let reply = try JSONDecoder().decode(Reply.self, from: exchange(path, #"{"method":"metadata"}"#, deadline: deadline))
+        guard reply.ok, let metadata = reply.result else {
+            throw ComputerUseDaemonError.notReady(reply.error ?? "metadata refused")
+        }
+        return metadata
+    }
+
+    /// The daemon's own reading of Ottam's Screen Recording grant. It stays
+    /// current while the daemon runs, where the app's in-process answer goes
+    /// stale.
+    static func requestScreenRecordingGrant(_ path: String, deadline: ContinuousClock.Instant) throws -> Bool {
+        struct Reply: Decodable {
+            struct Result: Decodable {
+                struct Permissions: Decodable {
+                    var screenRecording: Bool
+                    enum CodingKeys: String, CodingKey { case screenRecording = "screen_recording" }
+                }
+                var structuredContent: Permissions
+            }
+            var ok: Bool
+            var result: Result?
+            var error: String?
+        }
+        let request = #"{"method":"call","name":"check_permissions","args":{}}"#
+        let reply = try JSONDecoder().decode(Reply.self, from: exchange(path, request, deadline: deadline))
+        guard reply.ok, let result = reply.result else {
+            throw ComputerUseDaemonError.endpoint(reply.error ?? "check_permissions refused")
+        }
+        return result.structuredContent.screenRecording
+    }
+
     /// One line out, one line back, all before `deadline`. A refused connect
     /// is `notReady`: the daemon creates its socket a moment before it listens.
-    static func requestMetadata(_ path: String, deadline: ContinuousClock.Instant) throws -> ComputerUseDaemonMetadata {
+    private static func exchange(_ path: String, _ requestLine: String, deadline: ContinuousClock.Instant) throws -> Data {
         // Socket timeouts restart with every call, and a reply may come in
         // chunks, so each step gets only what is left of the one deadline.
         func remaining() throws -> Duration {
@@ -101,30 +138,21 @@ enum ComputerUseEndpoint {
         }
         defer { close(fd) }
         setTimeout(fd, SO_SNDTIMEO, try remaining())
-        let request = Array(#"{"method":"metadata"}"#.utf8) + [0x0A]
+        let request = Array(requestLine.utf8) + [0x0A]
         let written = request.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
         guard written == request.count else {
-            throw ComputerUseDaemonError.notReady("metadata write failed")
+            throw ComputerUseDaemonError.notReady("daemon request write failed")
         }
         var line = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while !line.contains(0x0A) {
             setTimeout(fd, SO_RCVTIMEO, try remaining())
             let count = read(fd, &buffer, buffer.count)
-            guard count > 0 else { throw ComputerUseDaemonError.notReady("metadata read failed") }
+            guard count > 0 else { throw ComputerUseDaemonError.notReady("daemon reply read failed") }
             line.append(contentsOf: buffer[0..<count])
-            guard line.count < 1 << 20 else { throw ComputerUseDaemonError.notReady("metadata reply too long") }
+            guard line.count < 1 << 20 else { throw ComputerUseDaemonError.notReady("daemon reply too long") }
         }
-        struct Reply: Decodable {
-            var ok: Bool
-            var result: ComputerUseDaemonMetadata?
-            var error: String?
-        }
-        let reply = try JSONDecoder().decode(Reply.self, from: line.prefix { $0 != 0x0A })
-        guard reply.ok, let metadata = reply.result else {
-            throw ComputerUseDaemonError.notReady(reply.error ?? "metadata refused")
-        }
-        return metadata
+        return Data(line.prefix { $0 != 0x0A })
     }
 
     /// A failed connect, keeping its errno so callers can tell a refusal from

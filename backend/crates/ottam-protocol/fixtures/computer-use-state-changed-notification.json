@@ -1,0 +1,16 @@
+{
+  "method": "computerUse.stateChanged",
+  "params": {
+    "revision": 4,
+    "enabled": true,
+    "showAgentCursor": false,
+    "daemon": "failed",
+    "failure": "the daemon exited with status 1",
+    "driverVersion": "0.70.7",
+    "grants": {
+      "accessibility": "granted",
+      "screenRecording": "granted"
+    },
+    "routeAvailable": false
+  }
+}

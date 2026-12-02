@@ -3056,12 +3056,100 @@ pub fn computer_use_daemon_changed_request_fixture() -> ComputerUseDaemonChanged
         METHOD_COMPUTER_USE_DAEMON_CHANGED,
         ComputerUseDaemonChangedParams {
             socket: Some("/Users/example/.ottam/computer-use.sock".to_string()),
+            driver_version: Some("0.70.7".to_string()),
+            failure: None,
+            grants: Some(ComputerUseGrants {
+                accessibility: ComputerUseGrant::Granted,
+                screen_recording: ComputerUseGrant::NotGranted,
+            }),
         },
     )
 }
 
 pub fn computer_use_daemon_changed_response_fixture() -> ComputerUseDaemonChangedResponse {
     ProtocolResponse::success(RequestID::Number(472), ComputerUseDaemonChangedResult {})
+}
+
+pub fn computer_use_get_request_fixture() -> ComputerUseGetRequest {
+    ProtocolRequest::new(
+        RequestID::Number(473),
+        METHOD_COMPUTER_USE_GET,
+        ComputerUseGetParams {},
+    )
+}
+
+/// A ready daemon missing one grant: every optional field but `failure`.
+pub fn computer_use_get_response_fixture() -> ComputerUseGetResponse {
+    ProtocolResponse::success(
+        RequestID::Number(473),
+        ComputerUseState {
+            revision: 3,
+            enabled: true,
+            show_agent_cursor: true,
+            daemon: ComputerUseDaemonStatus::Ready,
+            failure: None,
+            driver_version: Some("0.70.7".to_string()),
+            grants: ComputerUseGrants {
+                accessibility: ComputerUseGrant::Granted,
+                screen_recording: ComputerUseGrant::NotGranted,
+            },
+            route_available: true,
+        },
+    )
+}
+
+pub fn computer_use_set_request_fixture() -> ComputerUseSetRequest {
+    ProtocolRequest::new(
+        RequestID::Number(474),
+        METHOD_COMPUTER_USE_SET,
+        ComputerUseSetParams {
+            enabled: Some(true),
+            show_agent_cursor: None,
+        },
+    )
+}
+
+pub fn computer_use_set_response_fixture() -> ComputerUseSetResponse {
+    ProtocolResponse::success(
+        RequestID::Number(474),
+        ComputerUseState {
+            revision: 1,
+            enabled: true,
+            show_agent_cursor: true,
+            daemon: ComputerUseDaemonStatus::Unavailable,
+            failure: None,
+            driver_version: None,
+            grants: ComputerUseGrants::default(),
+            route_available: false,
+        },
+    )
+}
+
+/// A daemon that ran out of restarts.
+pub fn computer_use_state_changed_notification_fixture() -> ComputerUseStateChangedNotification {
+    ProtocolNotification::new(
+        METHOD_COMPUTER_USE_STATE_CHANGED,
+        ComputerUseState {
+            revision: 4,
+            enabled: true,
+            show_agent_cursor: false,
+            daemon: ComputerUseDaemonStatus::Failed,
+            failure: Some("the daemon exited with status 1".to_string()),
+            driver_version: Some("0.70.7".to_string()),
+            grants: ComputerUseGrants {
+                accessibility: ComputerUseGrant::Granted,
+                screen_recording: ComputerUseGrant::Granted,
+            },
+            route_available: false,
+        },
+    )
+}
+
+pub fn computer_use_grant_failure_notification_fixture() -> ComputerUseGrantFailureNotification {
+    ProtocolNotification::new(
+        METHOD_COMPUTER_USE_GRANT_FAILURE,
+        ComputerUseGrantFailureParams {},
+    )
 }
 
 /// A permission ask, the variant carrying every optional field.

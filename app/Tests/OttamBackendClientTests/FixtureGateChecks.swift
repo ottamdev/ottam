@@ -289,6 +289,12 @@ struct FixtureGateChecks {
             // Computer use
             request("computer-use-daemon-changed-request.json", ComputerUseDaemonChangedParams.self),
             response("computer-use-daemon-changed-response.json", ComputerUseDaemonChangedResult.self),
+            request("computer-use-get-request.json", ComputerUseGetParams.self),
+            response("computer-use-get-response.json", ComputerUseState.self),
+            request("computer-use-set-request.json", ComputerUseSetParams.self),
+            response("computer-use-set-response.json", ComputerUseState.self),
+            notification("computer-use-state-changed-notification.json", ComputerUseState.self),
+            notification("computer-use-grant-failure-notification.json", ComputerUseGrantFailureParams.self),
             // Managed Node runtime
             request("runtime-install-request.json", RuntimeInstallParams.self),
             response("runtime-install-response.json", RuntimeInstallResult.self),

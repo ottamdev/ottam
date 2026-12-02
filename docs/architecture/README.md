@@ -113,6 +113,19 @@ home, or `<hash>-computer-use.sock` in the private `/tmp/ottam-<uid>`
 directory `core.sock` falls back to when that path is too long. The driver's own update check and telemetry stay off
 (`app/Sources/OttamApp/ComputerUse/ComputerUseDaemon.swift`).
 
+Core persists the computer-use switch and the agent-cursor toggle; the app
+follows them, and holds Accessibility and Screen Recording itself (2026-12-01).
+Only the app can check its own grants, while the switch must survive a
+relaunch and reach any client. The app prompts only when the switch turns on
+while it runs, and passes `--no-permissions-gate` so the driver never prompts.
+macOS posts no grant change, and it caches TCC answers per process. So the app
+re-checks when it becomes active, and a changed grant restarts the daemon. The app's own Screen Recording check
+stays at its first answer, so while a daemon runs, its `check_permissions`
+reading is the one used. Agents may be offered the `computer`
+route only while the switch is on and the app has reported a live daemon. A
+missing grant leaves the route up; calls fail and say why
+(`app/Sources/OttamApp/ComputerUse/ComputerUseController.swift`).
+
 ## Current Limits
 
 There is no persistent broker or multi-client daemon. A second process cannot

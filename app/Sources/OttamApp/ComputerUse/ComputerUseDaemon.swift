@@ -42,10 +42,12 @@ final class ComputerUseDaemon {
     private(set) var state: State = .off
 
     @ObservationIgnored private let host: any ComputerUseDaemonHost
-    @ObservationIgnored private let makeLaunch: () -> ComputerUseDaemonLaunch
-    @ObservationIgnored private let reporter: ComputerUseDaemonReporter
+    @ObservationIgnored private let makeLaunch: (_ showAgentCursor: Bool) -> ComputerUseDaemonLaunch
+    @ObservationIgnored let reporter: ComputerUseDaemonReporter
     @ObservationIgnored private let now: () -> ContinuousClock.Instant
     private var enabled = false
+    /// Fixed at launch: a change takes a restart.
+    private(set) var showAgentCursor = true
     /// Bumped by every start, stop and scheduled restart, so a callback from
     /// an older launch does nothing.
     @ObservationIgnored private var generation = 0
@@ -64,7 +66,9 @@ final class ComputerUseDaemon {
 
     init(
         host: any ComputerUseDaemonHost = ProcessComputerUseDaemonHost(),
-        makeLaunch: @escaping () -> ComputerUseDaemonLaunch = { ComputerUseDaemonLaunch.make() },
+        makeLaunch: @escaping (_ showAgentCursor: Bool) -> ComputerUseDaemonLaunch = {
+            ComputerUseDaemonLaunch.make(showAgentCursor: $0)
+        },
         reporter: ComputerUseDaemonReporter,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
@@ -75,12 +79,27 @@ final class ComputerUseDaemon {
     }
 
     convenience init(client: OttamCoreProcessClient) {
-        self.init(reporter: ComputerUseDaemonReporter { socket in
-            try await client.setComputerUseDaemonIfRunning(socket: socket)
+        self.init(reporter: ComputerUseDaemonReporter { report in
+            try await client.setComputerUseDaemonIfRunning(report)
         })
     }
 
     var isEnabled: Bool { enabled }
+
+    /// Runs each time a daemon becomes ready.
+    @ObservationIgnored var onReady: (@MainActor () -> Void)?
+
+    /// The running daemon's reading of the Screen Recording grant; nil with
+    /// no daemon running or no answer from it.
+    func screenRecordingGranted() async -> Bool? {
+        guard case .running(let running) = state else { return nil }
+        do {
+            return try await host.screenRecordingGranted(socket: running.socket)
+        } catch {
+            computerUseLogger.error("daemon permission check failed: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
 
     /// Turning it on again after it failed starts a fresh round of restarts.
     func setEnabled(_ on: Bool) async {
@@ -92,6 +111,25 @@ final class ComputerUseDaemon {
         } else {
             await stop()
         }
+    }
+
+    /// Takes effect at the next launch, which a running daemon gets now.
+    func setShowAgentCursor(_ show: Bool) async {
+        guard show != showAgentCursor else { return }
+        showAgentCursor = show
+        await restart()
+    }
+
+    /// A fresh daemon with a fresh round of restarts. macOS caches TCC
+    /// answers per process, so only a new daemon sees a changed grant.
+    func restart() async {
+        guard enabled else { return }
+        computerUseLogger.info("restarting the daemon")
+        failures = 0
+        await stop()
+        // Turned off, or restarted again, while the old daemon exited.
+        guard enabled, state == .off else { return }
+        start()
     }
 
     /// A core that just came up holds no daemon for this app yet.
@@ -132,17 +170,22 @@ final class ComputerUseDaemon {
         generation += 1
         launchFailure = nil
         let generation = self.generation
-        let launch = makeLaunch()
+        let launch = makeLaunch(showAgentCursor)
         socketPath = launch.socketPath
         state = .starting
+        report()
         Task { await run(launch, generation: generation) }
     }
 
     private func run(_ launch: ComputerUseDaemonLaunch, generation: Int) async {
         let host = self.host
-        await endpointCleanup?.value
+        // Preparing unlinks the socket path, so it joins the chain: a launch
+        // superseded mid-preparation finishes before the next one binds.
+        let prepared = queueEndpointWork {
+            await Task.detached { Result { try host.prepareEndpoint(launch.socketPath) } }.value
+        }
         do {
-            try await Task.detached { try host.prepareEndpoint(launch.socketPath) }.value
+            try await prepared.value.get()
             guard generation == self.generation else { return }
             let process = try host.spawn(launch) { [weak self] exit in
                 Task { @MainActor in self?.processExited(generation: generation, exit: exit) }
@@ -154,7 +197,8 @@ final class ComputerUseDaemon {
             readyAt = now()
             state = .running(Running(socket: launch.socketPath, pid: process.pid, driverVersion: metadata.driverVersion))
             computerUseLogger.info("daemon ready version=\(metadata.driverVersion, privacy: .public)")
-            reporter.set(launch.socketPath)
+            report()
+            onReady?()
         } catch {
             launchFailed(String(describing: error), generation: generation)
         }
@@ -175,10 +219,9 @@ final class ComputerUseDaemon {
     private func processExited(generation: Int, exit: ComputerUseDaemonExit) {
         guard generation == self.generation else { return }
         process = nil
-        reporter.set(nil)
         if let socketPath {
             let host = self.host
-            queueEndpointCleanup { await Task.detached { host.removeEndpoint(socketPath) }.value }
+            queueEndpointWork { await Task.detached { host.removeEndpoint(socketPath) }.value }
         }
         if let readyAt, now() - readyAt >= Self.healthyRun { failures = 0 }
         readyAt = nil
@@ -188,8 +231,11 @@ final class ComputerUseDaemon {
         retryOrFail(reason)
     }
 
+    /// Every path that leaves a daemon dead reaches here, so core loses its
+    /// socket before anything retries.
     private func retryOrFail(_ reason: String) {
         failures += 1
+        defer { report() }
         guard enabled, failures <= Self.restartDelays.count else {
             state = enabled ? .failed(reason) : .off
             return
@@ -210,7 +256,7 @@ final class ComputerUseDaemon {
         generation += 1
         state = .off
         launchFailure = nil
-        reporter.set(nil)
+        report()
         guard let process else { return }
         self.process = nil
         readyAt = nil
@@ -218,7 +264,7 @@ final class ComputerUseDaemon {
         process.closeLiveness()
         let socketPath = self.socketPath
         let host = self.host
-        let shutdown = queueEndpointCleanup { [weak self] in
+        let shutdown = queueEndpointWork { [weak self] in
             if await !process.waitForExit(timeout: Self.stopGrace) {
                 computerUseLogger.error("daemon ignored its closed liveness pipe; killing it")
                 process.forceKill()
@@ -235,39 +281,64 @@ final class ComputerUseDaemon {
         await shutdown.value
     }
 
-    /// Chains work that ends the previous daemon's hold on the socket path
-    /// onto any already queued, and registers it before anything can await.
+    /// Tells core what it serves: the socket only while a daemon is ready.
+    private func report() {
+        switch state {
+        case .running(let running):
+            reporter.setDaemon(socket: running.socket, driverVersion: running.driverVersion, failure: nil)
+        case .failed(let reason):
+            reporter.setDaemon(socket: nil, driverVersion: nil, failure: reason)
+        case .off, .starting, .restarting:
+            reporter.setDaemon(socket: nil, driverVersion: nil, failure: nil)
+        }
+    }
+
+    /// Chains work on the socket path (a launch preparing it, a stopped
+    /// daemon releasing it) onto any already queued, and registers it before
+    /// anything can await.
     @discardableResult
-    private func queueEndpointCleanup(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+    private func queueEndpointWork<T: Sendable>(_ work: @escaping @MainActor () async -> T) -> Task<T, Never> {
         let previous = endpointCleanup
         let task = Task { @MainActor in
             await previous?.value
-            await work()
+            return await work()
         }
-        endpointCleanup = task
+        endpointCleanup = Task { _ = await task.value }
         return task
     }
 }
 
-/// Tells core which daemon socket is live, the way focus is reported: one call
-/// in flight, the latest value wins, a failed call is sent again shortly, and
-/// a core that just came up is told afresh.
+/// Tells core which daemon socket is live and what the app knows of the driver
+/// and Ottam's grants, the way focus is reported: one call in flight, the
+/// latest value wins, a failed call is sent again shortly, and a core that
+/// just came up is told afresh.
 @MainActor
 final class ComputerUseDaemonReporter {
-    private let send: @Sendable (String?) async throws -> Void
+    private let send: @Sendable (ComputerUseDaemonChangedParams) async throws -> Void
     private let retryDelay: Duration
-    private var wanted: String?
-    private var reported: String?
+    private var wanted = ComputerUseDaemonChangedParams()
+    private var reported = ComputerUseDaemonChangedParams()
     private var hasReported = false
     private var sending = false
 
-    init(retryDelay: Duration = .seconds(1), send: @escaping @Sendable (String?) async throws -> Void) {
+    init(
+        retryDelay: Duration = .seconds(1),
+        send: @escaping @Sendable (ComputerUseDaemonChangedParams) async throws -> Void
+    ) {
         self.send = send
         self.retryDelay = retryDelay
     }
 
-    func set(_ socket: String?) {
-        wanted = socket
+    func setDaemon(socket: String?, driverVersion: String?, failure: String?) {
+        wanted.socket = socket
+        wanted.driverVersion = driverVersion
+        wanted.failure = failure
+        flush()
+    }
+
+    /// Nil while computer use is off: the app checks no grants then.
+    func setGrants(_ grants: ComputerUseGrants?) {
+        wanted.grants = grants
         flush()
     }
 
@@ -278,14 +349,14 @@ final class ComputerUseDaemonReporter {
 
     private func flush() {
         guard !sending, !hasReported || wanted != reported else { return }
-        let socket = wanted
+        let report = wanted
         sending = true
         hasReported = true
-        reported = socket
+        reported = report
         Task { [weak self, send, retryDelay] in
             var failed = false
             do {
-                try await send(socket)
+                try await send(report)
             } catch {
                 computerUseLogger.error("failed to report the daemon to core")
                 failed = true

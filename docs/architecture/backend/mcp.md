@@ -142,8 +142,9 @@ stops or probes the daemon, per upstream's embedding contract. Core runs
 roots and the driver's update check and telemetry off. It stops that process
 when the socket changes or clears, and at shutdown.
 
-The route is offered to sessions only while a socket is reported, so a core
-with no app-hosted daemon (`ottam`, `inspect-core.sh --spawn`) never has it.
+The route is offered to sessions only while the computer-use switch is on and
+a socket is reported, so a core with no app-hosted daemon (`ottam`,
+`inspect-core.sh --spawn`) never has it.
 Once served, the path stays for the life of core: a session given it while
 the daemon is gone gets an MCP error saying computer use is off, not a 404,
 and reaches the driver again when a daemon is back. Unlike `ottam`, the path

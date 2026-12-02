@@ -249,16 +249,11 @@ final class OttamApplicationDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ExitDiagnostics.subscribeToCrashDiagnostics()
-#if DEBUG
-        if let runtime = WorkspaceWindowRestoration.runtime {
-            DevComputerUse.startIfRequested(runtime.computerUse)
-        }
-#endif
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         // Only reached once `applicationShouldTerminate` approved the quit.
-        WorkspaceWindowRestoration.runtime?.computerUse.stopForQuit()
+        WorkspaceWindowRestoration.runtime?.computerUse.daemon.stopForQuit()
         ExitDiagnostics.recordGracefulQuit()
     }
 

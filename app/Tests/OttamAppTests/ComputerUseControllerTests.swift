@@ -1,0 +1,301 @@
+import Foundation
+import OttamBackendClient
+import Testing
+@testable import OttamApp
+
+@MainActor
+@Suite("ComputerUse controller")
+struct ComputerUseControllerTests {
+    @Test("a relaunch restores the switch without prompting")
+    func restoresWithoutPrompting() async throws {
+        let rig = ControllerRig()
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        #expect(rig.grants.requests.isEmpty)
+        try await eventually { await rig.daemonRig.reports.reports.last?.grants == ControllerRig.missingScreen }
+    }
+
+    @Test("turning it on asks for the missing grants")
+    func turningOnPrompts() async throws {
+        let rig = ControllerRig()
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: false)))
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: true)))
+        await rig.controller.settle()
+        #expect(rig.grants.requests == [ControllerRig.missingScreen])
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+    }
+
+    @Test("turning it off stops the daemon and forgets the grants")
+    func turningOffStops() async throws {
+        let rig = ControllerRig()
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: false)))
+        await rig.controller.settle()
+        #expect(rig.daemonRig.daemon.state == .off)
+        try await eventually { await rig.daemonRig.reports.reports.last?.grants == nil }
+    }
+
+    @Test("an older state is ignored")
+    func staleRevision() async throws {
+        let rig = ControllerRig()
+        rig.controller.receive(.stateChanged(.state(revision: 2, enabled: true)))
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: false)))
+        await rig.controller.settle()
+        #expect(rig.daemonRig.daemon.isEnabled)
+    }
+
+    @Test("a grant that changed restarts the daemon")
+    func changedGrantRestarts() async throws {
+        let rig = ControllerRig()
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        rig.grants.current = ControllerRig.allGranted
+        rig.controller.receive(.grantFailure)
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.host.processes.count == 2 && rig.daemonRig.daemon.state.isRunningState }
+        try await eventually { await rig.daemonRig.reports.reports.last?.grants == ControllerRig.allGranted }
+    }
+
+    @Test("a failure with a grant still missing does not restart")
+    func missingGrantKeepsDaemon() async throws {
+        let rig = ControllerRig()
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        rig.controller.receive(.grantFailure)
+        await rig.controller.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.daemonRig.host.processes.count == 1)
+    }
+
+    @Test("a failure with every grant held restarts once per interval")
+    func staleDenialRestartsRateLimited() async throws {
+        let rig = ControllerRig(grants: ControllerRig.allGranted)
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        rig.controller.receive(.grantFailure)
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.host.processes.count == 2 && rig.daemonRig.daemon.state.isRunningState }
+        rig.controller.receive(.grantFailure)
+        await rig.controller.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.daemonRig.host.processes.count == 2)
+        rig.daemonRig.clock.advance(by: ComputerUseController.staleGrantRestartInterval)
+        rig.controller.receive(.grantFailure)
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.host.processes.count == 3 }
+    }
+
+    @Test("hiding the cursor while on relaunches without the overlay")
+    func cursorFollowsCore() async throws {
+        let rig = ControllerRig()
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: true, showAgentCursor: false)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.host.processes.count == 2 && rig.daemonRig.daemon.state.isRunningState }
+        #expect(rig.daemonRig.host.launches[1].arguments.contains("--no-overlay"))
+    }
+
+    @Test("the development flag turns core's switch on once core is up")
+    func enableOnReady() async throws {
+        let rig = ControllerRig(enableOnReady: true)
+        rig.controller.coreBecameReady()
+        try await eventually { await rig.core.sets == [ComputerUseSetParams(enabled: true)] }
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        #expect(rig.grants.requests == [ControllerRig.missingScreen])
+        rig.controller.coreBecameReady()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await rig.core.sets.count == 1)
+    }
+
+    @Test("core echoing a failed daemon back does not start it again")
+    func failureEchoDoesNotRelaunch() async throws {
+        let rig = ControllerRig()
+        rig.daemonRig.host.readyError = ComputerUseDaemonError.notReady("no socket")
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually {
+            if case .failed = rig.daemonRig.daemon.state { return true }
+            return false
+        }
+        let launches = rig.daemonRig.host.processes.count
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: true)))
+        await rig.controller.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.daemonRig.host.processes.count == launches)
+    }
+
+    @Test("a change that lands while core's switch is read wins over the read")
+    func changeDuringSeeding() async throws {
+        let rig = ControllerRig()
+        await rig.core.hold()
+        rig.controller.coreBecameReady()
+        try await eventually { await rig.core.waiting }
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: false)))
+        await rig.core.release(.state(revision: 0, enabled: true))
+        try await Task.sleep(for: .milliseconds(50))
+        await rig.controller.settle()
+        #expect(!rig.daemonRig.daemon.isEnabled)
+        #expect(rig.grants.requests.isEmpty)
+    }
+
+    @Test("the daemon's Screen Recording reading wins over the app's stale one")
+    func daemonReadingWins() async throws {
+        let rig = ControllerRig(grants: ControllerRig.allGranted)
+        rig.daemonRig.host.screenRecording = true
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        await rig.controller.settle()
+        // Revoked in System Settings: the app still reads granted.
+        rig.daemonRig.host.screenRecording = false
+        rig.controller.appBecameActive()
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.host.processes.count == 2 && rig.daemonRig.daemon.state.isRunningState }
+        try await eventually { await rig.daemonRig.reports.reports.last?.grants == ControllerRig.missingScreen }
+    }
+
+    @Test("a new daemon's reading replaces the app's without a restart")
+    func readyReadingNoRestart() async throws {
+        // The app read Screen Recording before it was granted and never updates.
+        let rig = ControllerRig(grants: ControllerRig.missingScreen)
+        rig.daemonRig.host.screenRecording = true
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        try await eventually { await rig.daemonRig.reports.reports.last?.grants == ControllerRig.allGranted }
+        rig.controller.appBecameActive()
+        await rig.controller.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.daemonRig.host.processes.count == 1)
+    }
+
+    @Test("a failed daemon check keeps its last reading and does not restart")
+    func failedProbeKeepsReading() async throws {
+        let rig = ControllerRig(grants: ControllerRig.missingScreen)
+        rig.daemonRig.host.screenRecording = true
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually { await rig.daemonRig.reports.reports.last?.grants == ControllerRig.allGranted }
+        rig.daemonRig.host.screenRecording = nil
+        rig.controller.appBecameActive()
+        await rig.controller.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.daemonRig.host.processes.count == 1)
+        #expect(await rig.daemonRig.reports.reports.last?.grants == ControllerRig.allGranted)
+    }
+
+    @Test("UI-test runs never start a daemon")
+    func suppressed() async throws {
+        let rig = ControllerRig(suppressed: true)
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.daemonRig.host.processes.isEmpty)
+    }
+}
+
+// MARK: - Fakes
+
+private extension ComputerUseDaemon.State {
+    var isRunningState: Bool {
+        if case .running = self { return true }
+        return false
+    }
+}
+
+private extension ComputerUseState {
+    static func state(revision: UInt64, enabled: Bool, showAgentCursor: Bool = true) -> ComputerUseState {
+        ComputerUseState(
+            revision: revision,
+            enabled: enabled,
+            showAgentCursor: showAgentCursor,
+            daemon: enabled ? .starting : .off,
+            grants: ComputerUseGrants(accessibility: .unknown, screenRecording: .unknown),
+            routeAvailable: false
+        )
+    }
+}
+
+@MainActor
+final class ControllerRig {
+    nonisolated static let missingScreen = ComputerUseGrants(accessibility: .granted, screenRecording: .notGranted)
+    nonisolated static let allGranted = ComputerUseGrants(accessibility: .granted, screenRecording: .granted)
+
+    let daemonRig: ComputerUseDaemonTests.Rig
+    let grants: FakeGrants
+    let core: FakeCore
+    let controller: ComputerUseController
+
+    init(grants current: ComputerUseGrants = missingScreen, enableOnReady: Bool = false, suppressed: Bool = false) {
+        let daemonRig = ComputerUseDaemonTests.Rig()
+        let grants = FakeGrants(current: current)
+        let core = FakeCore()
+        let clock = daemonRig.clock
+        self.daemonRig = daemonRig
+        self.grants = grants
+        self.core = core
+        controller = ComputerUseController(
+            daemon: daemonRig.daemon,
+            core: ComputerUseCore(
+                get: { await core.get() },
+                set: { await core.set($0) },
+                subscribe: { _ in }
+            ),
+            grants: grants,
+            enableOnReady: enableOnReady,
+            suppressed: suppressed,
+            now: { clock.now }
+        )
+    }
+}
+
+final class FakeGrants: ComputerUseGrantChecking {
+    var current: ComputerUseGrants
+    private(set) var requests: [ComputerUseGrants] = []
+
+    init(current: ComputerUseGrants) {
+        self.current = current
+    }
+
+    func check() -> ComputerUseGrants { current }
+    func requestMissing(_ current: ComputerUseGrants) { requests.append(current) }
+}
+
+actor FakeCore {
+    private var state = ComputerUseState.state(revision: 0, enabled: false)
+    private(set) var sets: [ComputerUseSetParams] = []
+    private var held = false
+    private var pending: CheckedContinuation<ComputerUseState, Never>?
+    var waiting: Bool { pending != nil }
+
+    /// The next `get` waits until `release` answers it.
+    func hold() { held = true }
+
+    func release(_ answer: ComputerUseState) {
+        pending?.resume(returning: answer)
+        pending = nil
+    }
+
+    func get() async -> ComputerUseState {
+        guard held else { return state }
+        held = false
+        return await withCheckedContinuation { pending = $0 }
+    }
+
+    func set(_ params: ComputerUseSetParams) -> ComputerUseState {
+        sets.append(params)
+        state = .state(
+            revision: state.revision + 1,
+            enabled: params.enabled ?? state.enabled,
+            showAgentCursor: params.showAgentCursor ?? state.showAgentCursor
+        )
+        return state
+    }
+}

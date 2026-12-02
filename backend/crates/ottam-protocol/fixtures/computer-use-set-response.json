@@ -1,0 +1,14 @@
+{
+  "id": 474,
+  "result": {
+    "revision": 1,
+    "enabled": true,
+    "showAgentCursor": true,
+    "daemon": "unavailable",
+    "grants": {
+      "accessibility": "unknown",
+      "screenRecording": "unknown"
+    },
+    "routeAvailable": false
+  }
+}
