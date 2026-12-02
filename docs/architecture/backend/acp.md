@@ -205,16 +205,17 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
 - Oh-My-Pi 19 runs MCP tools as shell commands (`mcp__<server>_<tool>`
   under its `bash` tool), so they reach core as `execute` calls, never as
   file changes. `agent/acp/xd_devices.rs` rewrote the `xd://` devices omp
-  used before 19 and sees none at the pin. It disables
-  its own MCP config under ACP, is not forked despite advertising
-  `session/fork`, sends no `async_task_*`, and rejects a prompt while busy
-  (`-32003`, `session_busy`) instead of queueing, so the runner resends.
+  used before 19 and sees none at the pin. At 19.4 it connects only the MCP
+  servers ACP hands it, is not forked despite advertising `session/fork`,
+  sends no `async_task_*`, and rejects a prompt while busy (`-32003`,
+  `session_busy`) instead of queueing, so the runner resends. Its subagents
+  start none of their own (`task.maxRecursionDepth` defaults to 1).
 - Antigravity (`agy acp`) has no home variable: `--gemini-dir` moves its
   state, and its Google sign-in stays in the Keychain for every home, so
   managed profiles share the Mac's login (`SignInScope::Mac`). Sessions read
   the Keychain item (service `gemini`, account `antigravity`) directly, and
   the catalog probe's session is what shows it exists; only a session's
-  `-32000` "Authentication required" shows it stopped working. The 1.5.16
+  `-32000` "Authentication required" shows it stopped working. The 1.5.20
   binary reads as saving a login to a file token in the managed home while a
   keyring-timeout marker is under an hour old, and to the Keychain otherwise,
   replacing the CLI's token; no completed login has confirmed which. Ottam

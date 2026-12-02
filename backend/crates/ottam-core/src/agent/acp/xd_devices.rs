@@ -1,10 +1,10 @@
 //! Before 19, Oh-My-Pi mounted rarely used tools, MCP tools among them, as
 //! `xd://<tool>` devices (its `tools.xdev` setting); 19 runs them as shell
 //! commands instead, so the pin sends none of these. The model ran one with
-//! `write xd://<tool>`, the JSON arguments as the content, and reads its docs
-//! with `read xd://<tool>[/<topic>]`. Both reach Ottam as an ordinary
+//! `write xd://<tool>`, the JSON arguments as the content, and read its docs
+//! with `read xd://<tool>[/<topic>]`. Both reached Ottam as an ordinary
 //! `write` or `read` with a `path`, which would record a tool call as a file
-//! change. This rewrites them as what they are; the caption omp writes for
+//! change. This rewrites them as what they are; the caption omp wrote for
 //! the call stays its title. Only Oh-My-Pi's updates and permission requests
 //! pass through it.
 use super::super::types::HarnessUpdateKind;

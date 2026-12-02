@@ -47,7 +47,7 @@ public enum EngineRuntimeProblem: Equatable, Sendable {
         case .invalid:
             self = .invalid(component: runtime.component ?? "node")
         case .unsupported:
-            // Engines declare their own floor (Claude 22, Codex 18), so
+            // Engines declare their own floor (Claude 22, Codex 20), so
             // a status that omits one falls back to the strictest rather than
             // the most permissive: understating it sends the user off to
             // install a version that still will not run their engine.

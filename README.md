@@ -59,7 +59,7 @@ updates itself from there. To work on Ottam, build it from source below.
   inside Xcode.
 - Rust and Cargo (`rust-toolchain.toml` pins the channel).
 - For agents: nothing up front. An existing Node works too (Claude needs 22+,
-  Codex 18+; OpenCode and oh-my-pi need none); `OTTAM_NODE` points at a
+  Codex 20+; OpenCode and oh-my-pi need none); `OTTAM_NODE` points at a
   specific `node`.
 - For the test gates: the pinned diesel CLI. When it is missing,
   `./scripts/diesel-cli.sh` prints the install command; run that from the

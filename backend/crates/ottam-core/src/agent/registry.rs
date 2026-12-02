@@ -46,8 +46,8 @@ const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp
 /// all: a floor is a rejection threshold, so borrowing the strictest engine's
 /// would turn setups that genuinely work into "Node too old". Re-check these
 /// when moving a pin above — an adapter can raise its floor in a patch release.
-/// Codex declares no `engines` field, so it keeps the conservative default.
-const CODEX_MINIMUM_NODE_MAJOR: u64 = 18;
+/// codex-acp declares no `engines` field; its `open` dependency (11) needs 20.
+const CODEX_MINIMUM_NODE_MAJOR: u64 = 20;
 const CLAUDE_MINIMUM_NODE_MAJOR: u64 = 22;
 /// Below this, an installed managed runtime beats the system one.
 ///
@@ -2640,7 +2640,9 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             mcp_connections: McpConnections::PerSession,
             // At 0.113.0 a transcript appears only with the first prompt; the
             // adapter spreads `claudeCode.options` into the CLI's query
-            // options, so this keeps even that from being written.
+            // options, so this keeps even that from being written. A bare
+            // `session/new` still makes an empty `projects/<cwd>/memory/`
+            // for the probe's fixed cwd.
             catalog_probe: ProbeCleanup::SessionMeta(|| {
                 serde_json::Map::from_iter([(
                     "claudeCode".to_string(),
@@ -3043,6 +3045,8 @@ fn omp_definition() -> AgentDefinition {
         // directory's `sessions/`. omp has no `session/delete`, ignores
         // `--no-session` in ACP, and records a handle in
         // `acp-session-handles.json` only for a switched or forked session.
+        // 19.4 also keeps an empty `sessions/.project-move.lock` in the
+        // agent directory, not a session.
         catalog_probe: ProbeCleanup::ScratchSessionDir("--session-dir"),
     }
 }
@@ -3365,7 +3369,7 @@ mod tests {
         // Literals, not the constants: mirroring each adapter's declared
         // `engines.node` is the whole point, so moving a floor should be a
         // deliberate edit here rather than something a rename carries along.
-        assert_eq!(codex.launch.minimum_node_major, 18);
+        assert_eq!(codex.launch.minimum_node_major, 20);
         assert!(codex.launch.environment.is_empty());
 
         let claude = definitions
@@ -4977,11 +4981,11 @@ mod tests {
 
         // The floor is inclusive: Codex's own minimum is enough.
         let at_floor = probe_runtime_with(&definition, |program, _| match program {
-            "node" => Ok(output("v18.0.0")),
-            "npx" => Ok(output("9.8.1")),
+            "node" => Ok(output("v20.0.0")),
+            "npx" => Ok(output("10.1.0")),
             _ => unreachable!(),
         });
-        assert_eq!(at_floor, AgentRuntimeStatus::ready("v18.0.0", "9.8.1"));
+        assert_eq!(at_floor, AgentRuntimeStatus::ready("v20.0.0", "10.1.0"));
 
         let missing = probe_runtime_with(&definition, |_, _| {
             Err(io::Error::new(io::ErrorKind::NotFound, "missing"))
@@ -5012,7 +5016,7 @@ mod tests {
             unsupported.availability,
             RuntimeAvailability::Unsupported {
                 found: 16,
-                minimum: 18
+                minimum: 20
             }
         );
     }
