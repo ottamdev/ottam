@@ -296,7 +296,7 @@ pub fn resolve_commit(repo_path: &str, reference: &str) -> Result<Option<String>
 pub fn worktree_base_branches(
     repo_path: &str,
 ) -> Result<ottam_protocol::WorktreeBaseBranchesResult, CoreError> {
-    use ottam_protocol::{WorktreeBaseBranch, WorktreeBaseBranchKind, WorktreeBaseBranchesResult};
+    use ottam_protocol::WorktreeBaseBranchesResult;
 
     // `--no-optional-locks` keeps this background probe from contending with
     // `.git/index.lock` held by a foreground git command.
@@ -335,47 +335,11 @@ pub fn worktree_base_branches(
 
     // Enumerate refs even on an unborn HEAD: a freshly initialized repository
     // can already have fetched remote-tracking branches that can seed a worktree.
-    let refs_output = run_git(
-        repo_path,
-        [
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(refname)%09%(symref)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-    )?;
-
-    let mut local = Vec::new();
-    let mut remote = Vec::new();
-    let mut origin_head_target = None;
-
-    for line in refs_output.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let (ref_name, symref) = line.split_once('\t').unwrap_or((line, ""));
-        if !symref.is_empty() {
-            if ref_name == "refs/remotes/origin/HEAD" {
-                origin_head_target = Some(symref.to_string());
-            }
-            continue;
-        }
-        if let Some(name) = ref_name.strip_prefix("refs/heads/") {
-            local.push(WorktreeBaseBranch {
-                name: name.to_string(),
-                ref_name: ref_name.to_string(),
-                kind: WorktreeBaseBranchKind::Local,
-            });
-        } else if let Some(name) = ref_name.strip_prefix("refs/remotes/") {
-            remote.push(WorktreeBaseBranch {
-                name: name.to_string(),
-                ref_name: ref_name.to_string(),
-                kind: WorktreeBaseBranchKind::Remote,
-            });
-        }
-    }
-
+    let BranchRefs {
+        mut local,
+        mut remote,
+        origin_head_target,
+    } = list_branch_refs(repo_path)?;
     let default_branch_ref =
         detect_default_branch_ref(repo_path, &local, &remote, origin_head_target.as_deref())?;
     let current_ref = current_branch.as_deref().map(|name| format!("refs/heads/{name}"));
@@ -410,6 +374,189 @@ pub fn worktree_base_branches(
         primary_has_uncommitted_changes,
         branches: ordered,
     })
+}
+
+struct BranchRefs {
+    local: Vec<ottam_protocol::WorktreeBaseBranch>,
+    remote: Vec<ottam_protocol::WorktreeBaseBranch>,
+    origin_head_target: Option<String>,
+}
+
+/// Local and remote-tracking branches, most recently committed first, and
+/// what `refs/remotes/origin/HEAD` points at.
+fn list_branch_refs(repo_path: &str) -> Result<BranchRefs, CoreError> {
+    use ottam_protocol::{WorktreeBaseBranch, WorktreeBaseBranchKind};
+
+    let refs_output = run_git(
+        repo_path,
+        [
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)%09%(symref)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )?;
+    let mut refs = BranchRefs {
+        local: Vec::new(),
+        remote: Vec::new(),
+        origin_head_target: None,
+    };
+    for line in refs_output.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let (ref_name, symref) = line.split_once('\t').unwrap_or((line, ""));
+        if !symref.is_empty() {
+            if ref_name == "refs/remotes/origin/HEAD" {
+                refs.origin_head_target = Some(symref.to_string());
+            }
+            continue;
+        }
+        if let Some(name) = ref_name.strip_prefix("refs/heads/") {
+            refs.local.push(WorktreeBaseBranch {
+                name: name.to_string(),
+                ref_name: ref_name.to_string(),
+                kind: WorktreeBaseBranchKind::Local,
+            });
+        } else if let Some(name) = ref_name.strip_prefix("refs/remotes/") {
+            refs.remote.push(WorktreeBaseBranch {
+                name: name.to_string(),
+                ref_name: ref_name.to_string(),
+                kind: WorktreeBaseBranchKind::Remote,
+            });
+        }
+    }
+    Ok(refs)
+}
+
+/// The repository's default branch ref, detected as [`worktree_base_branches`]
+/// does, without reading the working tree.
+pub fn default_branch_ref(repo_path: &str) -> Result<Option<String>, CoreError> {
+    let refs = list_branch_refs(repo_path)?;
+    detect_default_branch_ref(
+        repo_path,
+        &refs.local,
+        &refs.remote,
+        refs.origin_head_target.as_deref(),
+    )
+}
+
+/// The branch `HEAD` is on as an exact `refs/heads/…` ref, or `None` when it
+/// is detached or unborn.
+pub fn current_branch_ref(repo_path: &str) -> Result<Option<String>, CoreError> {
+    if head_commit(repo_path)?.is_none() {
+        return Ok(None);
+    }
+    let symbolic = run_git_with_allowed_exit_codes(
+        repo_path,
+        &["symbolic-ref", "--quiet", "HEAD"],
+        &[0, 1],
+    )?;
+    let reference = symbolic.stdout.trim();
+    Ok((symbolic.status_code == Some(0) && reference.starts_with("refs/heads/"))
+        .then(|| reference.to_string()))
+}
+
+/// The commit a hex object name (7 to 64 digits, abbreviated or full) names,
+/// or `None` when it names no commit. Anything else is refused before git
+/// sees it, so the input is never revision syntax or an option; a prefix
+/// that several objects share is refused as ambiguous.
+pub fn resolve_commit_sha(repo_path: &str, sha: &str) -> Result<Option<String>, CoreError> {
+    if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(CoreError::new(
+            "gitInvalidCommit",
+            "The selected commit is not a valid commit hash.",
+        )
+        .with_path(repo_path)
+        .recoverable(true));
+    }
+    let verified = run_git_with_allowed_exit_codes(
+        repo_path,
+        &["rev-parse", "--verify", "--quiet", &format!("{sha}^{{commit}}")],
+        &[0, 1],
+    )?;
+    let commit = verified.stdout.trim();
+    if verified.status_code == Some(0) && !commit.is_empty() {
+        return Ok(Some(commit.to_string()));
+    }
+    let candidates = run_git_with_allowed_exit_codes(
+        repo_path,
+        &["rev-parse", &format!("--disambiguate={sha}")],
+        &[0, 1, 128],
+    )?;
+    if candidates.stdout.lines().filter(|line| !line.is_empty()).count() > 1 {
+        return Err(CoreError::new(
+            "gitAmbiguousCommit",
+            "The selected commit hash matches more than one object; use a longer one.",
+        )
+        .with_path(repo_path)
+        .recoverable(true));
+    }
+    Ok(None)
+}
+
+/// The best common ancestor of `commit` and `HEAD`, or `None` when their
+/// histories share none. `commit` must already be a resolved object name.
+pub fn merge_base_with_head(repo_path: &str, commit: &str) -> Result<Option<String>, CoreError> {
+    let result = run_git_with_allowed_exit_codes(
+        repo_path,
+        &["merge-base", "--end-of-options", commit, "HEAD"],
+        &[0, 1],
+    )?;
+    let base = result.stdout.trim();
+    Ok((result.status_code == Some(0) && !base.is_empty()).then(|| base.to_string()))
+}
+
+/// Most commits `git.log` lists for a branch.
+pub const MAX_BRANCH_LOG_COMMITS: usize = 200;
+/// Commits `git.log` lists when there is no branch range to show.
+pub const RECENT_LOG_COMMITS: usize = 20;
+
+/// Commits on `HEAD` that `base_commit` cannot reach, newest first, up to
+/// `limit`. The flag says more were left out. `base_commit` must already be a
+/// resolved object name.
+pub fn commit_log(
+    repo_path: &str,
+    base_commit: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<ottam_protocol::GitCommitSummary>, bool), CoreError> {
+    if head_commit(repo_path)?.is_none() {
+        return Ok((Vec::new(), false));
+    }
+    let count = (limit + 1).to_string();
+    let exclusion = base_commit.map(|commit| format!("^{commit}"));
+    let mut args = vec![
+        "log",
+        "--no-color",
+        "--no-show-signature",
+        "--format=%H%x1f%an%x1f%at%x1f%s",
+        "-n",
+        &count,
+        "--end-of-options",
+        "HEAD",
+    ];
+    args.extend(exclusion.as_deref());
+    let output = run_git_with_allowed_exit_codes(repo_path, &args, &[0])?.stdout;
+    let mut commits: Vec<_> = output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\u{1f}');
+            let sha = fields.next()?.to_string();
+            let author_name = fields.next()?.to_string();
+            let seconds = fields.next()?.parse::<i64>().unwrap_or(0);
+            let subject = fields.next().unwrap_or_default().to_string();
+            Some(ottam_protocol::GitCommitSummary {
+                sha,
+                subject,
+                author_name,
+                authored_at: seconds.saturating_mul(1000),
+            })
+        })
+        .collect();
+    let truncated = commits.len() > limit;
+    commits.truncate(limit);
+    Ok((commits, truncated))
 }
 
 /// The default branch is named by `origin/HEAD`, else `main`, else `master`.

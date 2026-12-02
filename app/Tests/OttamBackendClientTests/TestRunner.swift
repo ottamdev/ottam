@@ -742,6 +742,7 @@ private struct AsyncJSONLConnectionChecks {
         try expect(secondRequest.method == "git.diffSnapshot", "second diff method mismatch")
         try expect(firstRequest.params.projectSourceID == projectSourceID, "first request should use projectSourceID")
         try expect(secondRequest.params.projectSourceID == projectSourceID, "second request should use projectSourceID")
+        try expect(firstRequest.params.target == .workingTree, "diff requests should send the workingTree target")
 
         await transport.enqueueLine(diffSnapshotResponseLine(id: secondRequest.id, repoPath: "/tmp/second"))
         await transport.enqueueLine(diffSnapshotResponseLine(id: firstRequest.id, repoPath: "/tmp/first"))

@@ -236,7 +236,8 @@ async fn baseline_has_exact_target_tables_integrity_and_connection_pragmas() {
             "00000000000001",
             "00000000000002",
             "00000000000003",
-            "00000000000004"
+            "00000000000004",
+            "00000000000005"
         ]
     );
 }
@@ -278,7 +279,7 @@ async fn a_home_before_worktrees_upgrades_with_plain_sources() {
 
     assert!(home
         .path()
-        .join("ottam-before-00000000000004.sqlite")
+        .join("ottam-before-00000000000005.sqlite")
         .is_file());
     let source = database
         .run("test.afterWorktrees", move |connection| {
@@ -298,9 +299,68 @@ async fn a_home_before_worktrees_upgrades_with_plain_sources() {
             "00000000000001",
             "00000000000002",
             "00000000000003",
-            "00000000000004"
+            "00000000000004",
+            "00000000000005"
         ]
     );
+}
+
+/// A worktree recorded before its base ref was kept upgrades with no base
+/// ref, so Review falls back to the default branch, then its base commit.
+#[tokio::test]
+async fn a_worktree_before_base_refs_upgrades_without_one() {
+    use ottam_core::storage::models::ProjectSourceId;
+
+    let home = TempDir::new().expect("home");
+    let database = Database::open(home.path().to_path_buf()).expect("opens database");
+    let project_id = database
+        .run("test.beforeBaseRefs", |connection| {
+            let opened = ProjectRepository::open_local_git(
+                connection,
+                "/tmp/ottam-before-base-refs",
+                "before-base-refs",
+                chrono::Utc::now(),
+            )?;
+            Ok(opened.project.id.to_string())
+        })
+        .await
+        .expect("seeds a project");
+    drop(database);
+    let worktree_id = Uuid::now_v7().to_string();
+    let path = home.path().join("ottam.sqlite");
+    {
+        let mut connection =
+            SqliteConnection::establish(path.to_string_lossy().as_ref()).expect("opens SQLite");
+        connection
+            .batch_execute(&format!(
+                "ALTER TABLE project_sources DROP COLUMN worktree_base_ref; \
+                 DELETE FROM __diesel_schema_migrations WHERE version = '00000000000005'; \
+                 INSERT INTO project_sources (id, project_id, kind, display_name, canonical_path, \
+                     is_primary, created_at, updated_at, last_seen_at, worktree_branch, \
+                     worktree_base_commit) \
+                 VALUES ('{worktree_id}', '{project_id}', 'localGit', 'ottam/old-1a2b', \
+                     '/tmp/ottam-old-worktree', 0, 1, 1, 1, 'ottam/old-1a2b', \
+                     '8f14e45fceea167a5a36dedd4bea2543b7d8e7d1');"
+            ))
+            .expect("rewinds to before base refs");
+    }
+
+    let database = Database::open(home.path().to_path_buf()).expect("upgrades the home");
+    assert!(home
+        .path()
+        .join("ottam-before-00000000000005.sqlite")
+        .is_file());
+    let source_id = ProjectSourceId::try_from(worktree_id.as_str()).unwrap();
+    let source = database
+        .run("test.afterBaseRefs", move |connection| {
+            ProjectRepository::get_source(connection, &source_id)
+        })
+        .await
+        .expect("reads the worktree");
+    let worktree = source.worktree.expect("still a worktree");
+    assert_eq!(worktree.branch, "ottam/old-1a2b");
+    assert_eq!(worktree.base_commit, "8f14e45fceea167a5a36dedd4bea2543b7d8e7d1");
+    assert_eq!(worktree.base_ref, None);
 }
 
 /// A home on the session-model schema gains the unseen-run marker on
@@ -351,7 +411,7 @@ async fn baseline_home_upgrades_to_the_unseen_run_marker() {
     let database = Database::open(home.path().to_path_buf()).expect("upgrades the home");
     assert!(home
         .path()
-        .join("ottam-before-00000000000004.sqlite")
+        .join("ottam-before-00000000000005.sqlite")
         .is_file());
 
     let workspace_id = WorkspaceId::try_from(workspace.as_str()).unwrap();
@@ -429,7 +489,8 @@ async fn baseline_home_upgrades_to_the_unseen_run_marker() {
             "00000000000001",
             "00000000000002",
             "00000000000003",
-            "00000000000004"
+            "00000000000004",
+            "00000000000005"
         ]
     );
     assert!(untouched.is_empty(), "the upgrade leaves no marker");
@@ -506,7 +567,7 @@ async fn baseline_home_upgrades_to_session_model_columns() {
 
     assert!(home
         .path()
-        .join("ottam-before-00000000000004.sqlite")
+        .join("ottam-before-00000000000005.sqlite")
         .is_file());
     let mut connection =
         SqliteConnection::establish(path.to_string_lossy().as_ref()).expect("opens SQLite");
@@ -517,7 +578,8 @@ async fn baseline_home_upgrades_to_session_model_columns() {
             "00000000000001",
             "00000000000002",
             "00000000000003",
-            "00000000000004"
+            "00000000000004",
+            "00000000000005"
         ]
     );
     let kept = diesel::sql_query(
@@ -641,7 +703,7 @@ fn pending_migration_is_backed_up_before_it_runs() {
     assert!(Database::open(home.path().to_path_buf()).is_err());
 
     // Named for the newest migration the binary embeds.
-    let backup = home.path().join("ottam-before-00000000000004.sqlite");
+    let backup = home.path().join("ottam-before-00000000000005.sqlite");
     assert!(backup.is_file());
     let coordinated = std::fs::read_dir(home.path().join("backups"))
         .expect("lists coordinated backups")

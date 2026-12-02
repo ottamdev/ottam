@@ -76,6 +76,16 @@ fn generated_git_diff_snapshot_fixtures_match_types() {
         read_fixture("fixtures/git-diff-snapshot-response.json");
     assert_eq!(request.method, "git.diffSnapshot");
     assert!(response.result.is_some());
+    assert_fixture_matches("fixtures/git-log-request.json", &git_log_request_fixture());
+    assert_fixture_matches("fixtures/git-log-response.json", &git_log_response_fixture());
+    assert_fixture_matches(
+        "fixtures/git-branches-request.json",
+        &git_branches_request_fixture(),
+    );
+    assert_fixture_matches(
+        "fixtures/git-branches-response.json",
+        &git_branches_response_fixture(),
+    );
 }
 
 #[test]

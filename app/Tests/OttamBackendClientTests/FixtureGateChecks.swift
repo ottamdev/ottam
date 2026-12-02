@@ -223,6 +223,10 @@ struct FixtureGateChecks {
             response("project-open-path-response.json", ProjectOpenPathResult.self),
             request("git-diff-snapshot-request.json", GitDiffSnapshotParams.self),
             response("git-diff-snapshot-response.json", CoreDiffSnapshot.self),
+            request("git-log-request.json", GitLogParams.self),
+            response("git-log-response.json", GitLogResult.self),
+            request("git-branches-request.json", GitSourceParams.self),
+            response("git-branches-response.json", GitBranchesResult.self),
             // Engines + agents
             request("engine-list-request.json", EngineListParams.self),
             response("engine-list-response.json", EngineListResult.self),

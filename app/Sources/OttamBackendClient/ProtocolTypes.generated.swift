@@ -478,6 +478,11 @@ public enum ProjectSourceKind: String, Codable, Equatable, Sendable {
     case localGit
 }
 
+public enum WorktreeBaseBranchKind: String, Codable, Equatable, Sendable {
+    case local
+    case remote
+}
+
 public enum EngineAuthState: String, Codable, Equatable, Sendable {
     case ready
     case missing
@@ -816,11 +821,6 @@ public enum McpSignInOutcome: String, Codable, Equatable, Sendable {
     case cancelled
     /// `error` says why: denied in the browser, timed out, or refused.
     case failed
-}
-
-public enum WorktreeBaseBranchKind: String, Codable, Equatable, Sendable {
-    case local
-    case remote
 }
 
 // MARK: - Wire structs
@@ -2417,9 +2417,116 @@ public struct ProjectOpenPathResult: Codable, Equatable, Sendable {
 
 public struct GitDiffSnapshotParams: Codable, Equatable, Sendable {
     public var projectSourceID: ProjectSourceID
+    /// What the snapshot compares. Omitted means `workingTree`.
+    public var target: GitDiffTarget
+
+    public init(projectSourceID: ProjectSourceID, target: GitDiffTarget) {
+        self.projectSourceID = projectSourceID
+        self.target = target
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case projectSourceID
+        case target
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectSourceID = try container.decode(ProjectSourceID.self, forKey: .projectSourceID)
+        target = try container.decodeIfPresent(GitDiffTarget.self, forKey: .target) ?? .workingTree
+    }
+}
+
+public struct GitLogParams: Codable, Equatable, Sendable {
+    public var projectSourceID: ProjectSourceID
+    /// An exact `refs/heads/…` or `refs/remotes/…` ref. Omitted lists recent commits on `HEAD`.
+    public var baseRef: String?
+
+    public init(projectSourceID: ProjectSourceID, baseRef: String? = nil) {
+        self.projectSourceID = projectSourceID
+        self.baseRef = baseRef
+    }
+}
+
+public struct GitLogResult: Codable, Equatable, Sendable {
+    /// True when `commits` are the latest commits on `HEAD` rather than `baseRef..HEAD`: no base was given, or the branch has no commits of its own.
+    public var recent: Bool
+    /// True when more commits exist than the cap returned.
+    public var truncated: Bool
+    public var commits: [GitCommitSummary]
+
+    public init(recent: Bool, truncated: Bool, commits: [GitCommitSummary]) {
+        self.recent = recent
+        self.truncated = truncated
+        self.commits = commits
+    }
+}
+
+public struct GitCommitSummary: Codable, Equatable, Sendable {
+    public var sha: String
+    public var subject: String
+    public var authorName: String
+    /// Author date, Unix milliseconds.
+    public var authoredAt: Int
+
+    public init(sha: String, subject: String, authorName: String, authoredAt: Int) {
+        self.sha = sha
+        self.subject = subject
+        self.authorName = authorName
+        self.authoredAt = authoredAt
+    }
+}
+
+public struct GitSourceParams: Codable, Equatable, Sendable {
+    public var projectSourceID: ProjectSourceID
 
     public init(projectSourceID: ProjectSourceID) {
         self.projectSourceID = projectSourceID
+    }
+}
+
+public struct GitBranchesResult: Codable, Equatable, Sendable {
+    /// Branch checked out in the source, or `None` when HEAD is detached or the repository has no commits yet.
+    public var currentBranch: String?
+    /// Short commit hash of HEAD when the source has a detached HEAD.
+    public var detachedHead: String?
+    /// Detected default branch's `refName`, when present in `branches`.
+    public var defaultBranchRef: String?
+    /// The source's own base, which a `base` diff target without a `ref` uses: a worktree's recorded base ref, else the default branch.
+    public var baseRef: String?
+    /// Set instead of `baseRef` when neither resolves and a worktree's base can only be named by the commit it was cut from.
+    public var baseCommit: String?
+    /// Branches to compare against, local first, then remote-tracking. The branch the source has checked out is left out.
+    public var branches: [WorktreeBaseBranch]
+
+    public init(
+        currentBranch: String? = nil,
+        detachedHead: String? = nil,
+        defaultBranchRef: String? = nil,
+        baseRef: String? = nil,
+        baseCommit: String? = nil,
+        branches: [WorktreeBaseBranch]
+    ) {
+        self.currentBranch = currentBranch
+        self.detachedHead = detachedHead
+        self.defaultBranchRef = defaultBranchRef
+        self.baseRef = baseRef
+        self.baseCommit = baseCommit
+        self.branches = branches
+    }
+}
+
+public struct WorktreeBaseBranch: Codable, Equatable, Sendable {
+    /// Short display name, e.g. `main`, `feat/auth`, or `origin/main`.
+    public var name: String
+    /// Unambiguous git ref name, e.g. `refs/heads/main` or `refs/remotes/origin/main`.
+    public var refName: String
+    public var kind: WorktreeBaseBranchKind
+
+    public init(name: String, refName: String, kind: WorktreeBaseBranchKind) {
+        self.name = name
+        self.refName = refName
+        self.kind = kind
     }
 }
 
@@ -5630,20 +5737,6 @@ public struct WorktreeBaseBranchesResult: Codable, Equatable, Sendable {
     }
 }
 
-public struct WorktreeBaseBranch: Codable, Equatable, Sendable {
-    /// Short display name, e.g. `main`, `feat/auth`, or `origin/main`.
-    public var name: String
-    /// Unambiguous git ref name, e.g. `refs/heads/main` or `refs/remotes/origin/main`.
-    public var refName: String
-    public var kind: WorktreeBaseBranchKind
-
-    public init(name: String, refName: String, kind: WorktreeBaseBranchKind) {
-        self.name = name
-        self.refName = refName
-        self.kind = kind
-    }
-}
-
 public struct ConversationResolveRunInputDeliveryParams: Codable, Equatable, Sendable {
     public var workspaceID: WorkspaceID
     public var conversationID: ConversationID
@@ -6040,6 +6133,41 @@ public struct TerminalExitedParams: Codable, Equatable, Sendable {
 }
 
 // MARK: - Wire unions (internally tagged)
+
+public enum GitDiffTarget: Codable, Equatable, Sendable {
+    case workingTree
+    case base(ref: String?)
+    case commit(sha: String)
+
+    private enum CodingKeys: String, CodingKey { case kind, ref, sha }
+    private enum Kind: String, Codable { case workingTree, base, commit }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(Kind.self, forKey: .kind) {
+        case .workingTree:
+            self = .workingTree
+        case .base:
+            self = .base(ref: try container.decodeIfPresent(String.self, forKey: .ref))
+        case .commit:
+            self = .commit(sha: try container.decode(String.self, forKey: .sha))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .workingTree:
+            try container.encode(Kind.workingTree, forKey: .kind)
+        case .base(let ref):
+            try container.encode(Kind.base, forKey: .kind)
+            try container.encodeIfPresent(ref, forKey: .ref)
+        case .commit(let sha):
+            try container.encode(Kind.commit, forKey: .kind)
+            try container.encode(sha, forKey: .sha)
+        }
+    }
+}
 
 public enum AgentPermissionOutcome: Codable, Equatable, Sendable {
     case cancelled

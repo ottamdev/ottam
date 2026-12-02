@@ -335,6 +335,71 @@ pub fn git_diff_snapshot_request_fixture() -> GitDiffSnapshotRequest {
         METHOD_GIT_DIFF_SNAPSHOT,
         GitDiffSnapshotParams {
             project_source_id: ProjectSourceID("019b0000-0000-7000-8000-000000000002".to_string()),
+            target: GitDiffTarget::Base {
+                base_ref: Some("refs/heads/main".to_string()),
+            },
+        },
+    )
+}
+
+pub fn git_log_request_fixture() -> GitLogRequest {
+    ProtocolRequest::new(
+        RequestID::Number(470),
+        METHOD_GIT_LOG,
+        GitLogParams {
+            project_source_id: ProjectSourceID("019b0000-0000-7000-8000-000000000002".to_string()),
+            base_ref: Some("refs/heads/main".to_string()),
+        },
+    )
+}
+
+pub fn git_log_response_fixture() -> GitLogResponse {
+    ProtocolResponse::success(
+        RequestID::Number(470),
+        GitLogResult {
+            recent: false,
+            truncated: false,
+            commits: vec![GitCommitSummary {
+                sha: "8f14e45fceea167a5a36dedd4bea2543b7d8e7d1".to_string(),
+                subject: "Add the login page".to_string(),
+                author_name: "Example Author".to_string(),
+                authored_at: 1_764_547_200_000,
+            }],
+        },
+    )
+}
+
+pub fn git_branches_request_fixture() -> GitBranchesRequest {
+    ProtocolRequest::new(
+        RequestID::Number(471),
+        METHOD_GIT_BRANCHES,
+        GitSourceParams {
+            project_source_id: ProjectSourceID("019b0000-0000-7000-8000-000000000002".to_string()),
+        },
+    )
+}
+
+pub fn git_branches_response_fixture() -> GitBranchesResponse {
+    ProtocolResponse::success(
+        RequestID::Number(471),
+        GitBranchesResult {
+            current_branch: Some("ottam/add-login-page-3f2a".to_string()),
+            detached_head: None,
+            default_branch_ref: Some("refs/heads/main".to_string()),
+            base_ref: Some("refs/heads/main".to_string()),
+            base_commit: None,
+            branches: vec![
+                WorktreeBaseBranch {
+                    name: "main".to_string(),
+                    ref_name: "refs/heads/main".to_string(),
+                    kind: WorktreeBaseBranchKind::Local,
+                },
+                WorktreeBaseBranch {
+                    name: "origin/main".to_string(),
+                    ref_name: "refs/remotes/origin/main".to_string(),
+                    kind: WorktreeBaseBranchKind::Remote,
+                },
+            ],
         },
     )
 }
