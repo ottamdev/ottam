@@ -125,25 +125,26 @@ struct DiffReviewView: View {
     }
 
     /// Collapsing a file the reader is scrolled into keeps its header at the
-    /// top; left alone, the offset stays put while the content above it
-    /// shrinks, landing in a later file or past the end of the list.
+    /// top. Left alone, the offset stays put while the content above it
+    /// shrinks, landing in a later file or on a blank stretch the lazy stack
+    /// has not measured. Scrolling to the header first, while the file is
+    /// still open, leaves the collapse only content below the top to remove.
     private func toggleCollapse(_ path: String, proxy: ScrollViewProxy) {
         guard !collapsedFiles.contains(path) else {
             collapsedFiles.remove(path)
             return
         }
-        let isScrolledInto = pinnedHeaderPaths.contains(path)
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            _ = collapsedFiles.insert(path)
+        guard pinnedHeaderPaths.contains(path) else {
+            withTransaction(transaction) { _ = collapsedFiles.insert(path) }
+            return
         }
-        guard isScrolledInto else { return }
-        // A scroll in the same update measures the list before the collapse.
+        withTransaction(transaction) {
+            proxy.scrollTo(path, anchor: .top)
+        }
         Task { @MainActor in
-            withTransaction(transaction) {
-                proxy.scrollTo(path, anchor: .top)
-            }
+            withTransaction(transaction) { _ = collapsedFiles.insert(path) }
         }
     }
 }
