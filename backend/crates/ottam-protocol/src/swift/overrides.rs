@@ -51,8 +51,10 @@ pub const DEFERRED_TYPES: &[&str] = &[];
 
 /// Complex schema defaults that have no general Swift literal. The schema still
 /// decides whether the field defaults; this table only supplies the expression.
-pub const COMPLEX_SCHEMA_DEFAULTS: &[(&str, &str, &str)] =
-    &[("ConversationTranscriptItem", "adapterMetadata", ".init()")];
+pub const COMPLEX_SCHEMA_DEFAULTS: &[(&str, &str, &str)] = &[
+    ("ConversationTranscriptItem", "adapterMetadata", ".init()"),
+    ("GitDiffSnapshotParams", "target", ".workingTree"),
+];
 
 /// Compatibility defaults that schemars cannot see. Combining
 /// `serde(default)` with `skip_serializing_if` omits the default annotation from

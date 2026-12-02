@@ -42,6 +42,7 @@ pub struct ProjectSourceRow {
     pub worktree_branch: Option<String>,
     pub worktree_base_commit: Option<String>,
     pub worktree_cleaned_at: Option<i64>,
+    pub worktree_base_ref: Option<String>,
 }
 
 #[derive(Debug, Insertable)]
@@ -60,6 +61,7 @@ pub struct NewProjectSourceRow<'a> {
     pub worktree_branch: Option<&'a str>,
     pub worktree_base_commit: Option<&'a str>,
     pub worktree_cleaned_at: Option<i64>,
+    pub worktree_base_ref: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,12 +105,14 @@ pub struct ProjectSource {
     pub worktree: Option<ManagedWorktree>,
 }
 
-/// What Core recorded when it made a worktree source: the branch it created
-/// and the primary checkout's HEAD commit the branch started from.
+/// What Core recorded when it made a worktree source: the branch it created,
+/// the commit the branch started from, and the exact branch ref that commit
+/// was read from (`None` for a detached HEAD or a row older than the column).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedWorktree {
     pub branch: String,
     pub base_commit: String,
+    pub base_ref: Option<String>,
 }
 
 impl TryFrom<ProjectSourceRow> for ProjectSource {
@@ -130,6 +134,7 @@ impl TryFrom<ProjectSourceRow> for ProjectSource {
                 (Some(branch), Some(base_commit)) => Some(ManagedWorktree {
                     branch,
                     base_commit,
+                    base_ref: row.worktree_base_ref,
                 }),
                 (None, None) => None,
                 _ => {

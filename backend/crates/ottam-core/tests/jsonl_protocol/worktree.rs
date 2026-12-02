@@ -867,3 +867,122 @@ fn worktree_base_branches_and_explicit_base_ref() {
 
     core.shutdown();
 }
+
+fn git_request(core: &mut CoreProcess, id: u64, method: &str, params: Value) -> Value {
+    let (response, _) = core.send_for_id(
+        json!({"id": id, "method": method, "params": params}),
+        json!(id),
+    );
+    assert_success_response(&response, &json!(id));
+    response["result"].clone()
+}
+
+fn diff_paths(snapshot: &Value) -> Vec<String> {
+    let mut paths: Vec<String> = snapshot["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .map(|file| file["path"].as_str().expect("path").to_string())
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// A worktree records the branch it was cut from, and Review's targets,
+/// commit list, and branch list all answer from it once the agent commits.
+#[cfg(unix)]
+#[test]
+fn worktree_review_targets_follow_its_recorded_base() {
+    let repo = GitRepoFixture::init();
+    repo.git(["checkout", "-b", "main"]);
+    repo.write("README.md", "base\n");
+    repo.commit_all("initial on main");
+    repo.git(["checkout", "-b", "feat/auth"]);
+    repo.write("auth.txt", "feature\n");
+    repo.commit_all("feature commit");
+
+    let home = TempDir::new().expect("OTTAM_HOME");
+    let mut core = CoreProcess::new_in_home(home.path());
+    core.initialize();
+    let opened = core.open_path(repo.path());
+    let project_id = opened["project"]["projectID"].as_str().unwrap().to_string();
+    let primary_source = core.project_source_id(&project_id);
+
+    // No explicit base: the branch the primary checkout is on is recorded.
+    let created = create_worktree_conversation(&mut core, &project_id, "Review targets");
+    let path = worktree_path(&created);
+    let source_id = worktree_source(&created);
+    let branches = git_request(&mut core, 90, "git.branches", json!({"projectSourceID": source_id}));
+    assert_eq!(branches["baseRef"].as_str(), Some("refs/heads/feat/auth"), "{branches}");
+    assert_eq!(branches["defaultBranchRef"].as_str(), Some("refs/heads/main"));
+    assert!(branches["currentBranch"].as_str().unwrap().starts_with("ottam/"));
+
+    // The agent commits once and leaves an edit; the base moves ahead.
+    std::fs::write(path.join("login.txt"), "login\n").unwrap();
+    run_git(&path, ["add", "login.txt"]);
+    run_git(&path, ["-c", "user.name=Agent", "-c", "user.email=agent@example.invalid", "commit", "--quiet", "-m", "Add login"]);
+    let agent_commit = run_git(&path, ["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(path.join("README.md"), "base\nedited\n").unwrap();
+    repo.write("later.txt", "later\n");
+    repo.commit_all("base moves ahead");
+
+    let base = git_request(
+        &mut core,
+        91,
+        "git.diffSnapshot",
+        json!({"projectSourceID": source_id, "target": {"kind": "base"}}),
+    );
+    assert_eq!(diff_paths(&base), vec!["README.md", "login.txt"], "{base}");
+    let named = git_request(
+        &mut core,
+        92,
+        "git.diffSnapshot",
+        json!({"projectSourceID": source_id, "target": {"kind": "base", "ref": "refs/heads/main"}}),
+    );
+    assert_eq!(diff_paths(&named), vec!["README.md", "auth.txt", "login.txt"], "{named}");
+    let uncommitted = git_request(
+        &mut core,
+        93,
+        "git.diffSnapshot",
+        json!({"projectSourceID": source_id, "target": {"kind": "workingTree"}}),
+    );
+    assert_eq!(diff_paths(&uncommitted), vec!["README.md"]);
+    let commit = git_request(
+        &mut core,
+        94,
+        "git.diffSnapshot",
+        json!({"projectSourceID": source_id, "target": {"kind": "commit", "sha": agent_commit}}),
+    );
+    assert_eq!(diff_paths(&commit), vec!["login.txt"]);
+
+    let log = git_request(
+        &mut core,
+        95,
+        "git.log",
+        json!({"projectSourceID": source_id, "baseRef": "refs/heads/feat/auth"}),
+    );
+    assert_eq!(log["recent"], false, "{log}");
+    assert_eq!(log["commits"].as_array().unwrap().len(), 1);
+    assert_eq!(log["commits"][0]["sha"].as_str(), Some(agent_commit.as_str()));
+    assert_eq!(log["commits"][0]["subject"].as_str(), Some("Add login"));
+    assert_eq!(log["commits"][0]["authorName"].as_str(), Some("Agent"));
+
+    // A primary checkout has no recorded base: the default branch stands in.
+    let primary = git_request(&mut core, 96, "git.branches", json!({"projectSourceID": primary_source}));
+    assert_eq!(primary["baseRef"].as_str(), Some("refs/heads/main"), "{primary}");
+    let recent = git_request(&mut core, 97, "git.log", json!({"projectSourceID": primary_source}));
+    assert_eq!(recent["recent"], true);
+    assert_eq!(recent["commits"][0]["subject"].as_str(), Some("base moves ahead"));
+
+    // Revision syntax is refused before git sees it.
+    let (refused, _) = core.send_for_id(
+        json!({
+            "id": 98,
+            "method": "git.diffSnapshot",
+            "params": {"projectSourceID": source_id, "target": {"kind": "commit", "sha": "HEAD~1"}}
+        }),
+        json!(98),
+    );
+    assert_error_data_kind(&refused, "gitInvalidCommit");
+    core.shutdown();
+}

@@ -47,6 +47,17 @@ override in the app are `#if DEBUG`, and a release app launches only the core
 in its own bundle. `scripts/check-release-seams.sh` proves the absence on a
 built bundle. `OTTAM_NODE` and `OTTAM_ATTACH` are user settings and stay.
 
+## Review Diffs
+
+`git.diffSnapshot` compares one target (2026-12-01): `workingTree` against
+`HEAD`; `base`, three-dot from the merge base of a ref and `HEAD` to the
+working tree plus untracked files, so a base that moves ahead adds no noise;
+or one `commit` against its first parent. Which target Review shows is the
+app's, per conversation; Core keeps none. A ref from a client is accepted
+only as an exact `refs/heads/…` or `refs/remotes/…` ref and a commit only as
+hex digits, so neither reaches git as revision syntax or an option
+(`git::resolve_commit`, `git::resolve_commit_sha`).
+
 ## Request Handling
 
 - Every handler decodes params through `request_params::decode_params`: a

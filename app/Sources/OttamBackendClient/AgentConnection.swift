@@ -111,8 +111,11 @@ public final class OttamCoreProcessClient: @unchecked Sendable {
         }
     }
 
-    public func diffSnapshot(projectSourceID: ProjectSourceID) async throws -> CoreDiffSnapshot {
-        try await connection.diffSnapshot(projectSourceID: projectSourceID)
+    public func diffSnapshot(
+        projectSourceID: ProjectSourceID,
+        target: GitDiffTarget = .workingTree
+    ) async throws -> CoreDiffSnapshot {
+        try await connection.diffSnapshot(projectSourceID: projectSourceID, target: target)
     }
 
     public func initializeResult() async throws -> InitializeResult {
@@ -936,10 +939,13 @@ public extension AgentConnection {
         )
     }
 
-    func diffSnapshot(projectSourceID: ProjectSourceID) async throws -> CoreDiffSnapshot {
+    func diffSnapshot(
+        projectSourceID: ProjectSourceID,
+        target: GitDiffTarget = .workingTree
+    ) async throws -> CoreDiffSnapshot {
         try await request(
             method: "git.diffSnapshot",
-            params: GitDiffSnapshotParams(projectSourceID: projectSourceID)
+            params: GitDiffSnapshotParams(projectSourceID: projectSourceID, target: target)
         )
     }
 

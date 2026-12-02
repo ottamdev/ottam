@@ -57,7 +57,12 @@ pub(super) fn create_checkout(
     base_ref: Option<&str>,
 ) -> Result<CreatedCheckout, CoreError> {
     // Before anything touches the disk, so a missing ref or repository with no
-    // commits leaves nothing behind.
+    // commits leaves nothing behind. Without an explicit base, the branch the
+    // primary checkout is on is what Review later compares against.
+    let recorded_base_ref = match base_ref {
+        Some(reference) => Some(reference.to_string()),
+        None => git::current_branch_ref(primary_path)?,
+    };
     let base_commit = match base_ref {
         Some(reference) => git::resolve_commit(primary_path, reference)?.ok_or_else(|| {
             CoreError::new(
@@ -143,6 +148,7 @@ pub(super) fn create_checkout(
             worktree: ManagedWorktree {
                 branch: branch.clone(),
                 base_commit: base_commit.clone(),
+                base_ref: recorded_base_ref.clone(),
             },
         };
         // Claims the branch the same way: another writer that made it since
