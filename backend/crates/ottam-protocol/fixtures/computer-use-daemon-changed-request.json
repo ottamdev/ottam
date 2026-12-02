@@ -2,6 +2,11 @@
   "id": 472,
   "method": "computerUse.daemonChanged",
   "params": {
-    "socket": "/Users/example/.ottam/computer-use.sock"
+    "socket": "/Users/example/.ottam/computer-use.sock",
+    "driverVersion": "0.70.7",
+    "grants": {
+      "accessibility": "granted",
+      "screenRecording": "notGranted"
+    }
   }
 }

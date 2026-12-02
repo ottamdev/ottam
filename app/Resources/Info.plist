@@ -42,5 +42,7 @@
   <string>© 2026 Ottam contributors</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>A program running in Ottam wants to use the microphone.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Computer use lets agents in Ottam see the windows of the apps they work in.</string>
 </dict>
 </plist>

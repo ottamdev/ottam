@@ -247,7 +247,43 @@ fn generated_computer_use_fixtures_match_types() {
     assert!(changed.params.socket.is_some());
     let cleared: ComputerUseDaemonChangedParams =
         serde_json::from_str(r#"{"socket":null}"#).unwrap();
-    assert_eq!(cleared.socket, None);
+    assert_eq!(cleared, ComputerUseDaemonChangedParams::default());
+    let fixtures = [
+        (
+            "fixtures/computer-use-get-request.json",
+            serde_json::to_value(computer_use_get_request_fixture()).unwrap(),
+        ),
+        (
+            "fixtures/computer-use-get-response.json",
+            serde_json::to_value(computer_use_get_response_fixture()).unwrap(),
+        ),
+        (
+            "fixtures/computer-use-set-request.json",
+            serde_json::to_value(computer_use_set_request_fixture()).unwrap(),
+        ),
+        (
+            "fixtures/computer-use-set-response.json",
+            serde_json::to_value(computer_use_set_response_fixture()).unwrap(),
+        ),
+        (
+            "fixtures/computer-use-state-changed-notification.json",
+            serde_json::to_value(computer_use_state_changed_notification_fixture()).unwrap(),
+        ),
+        (
+            "fixtures/computer-use-grant-failure-notification.json",
+            serde_json::to_value(computer_use_grant_failure_notification_fixture()).unwrap(),
+        ),
+    ];
+    for (path, expected) in fixtures {
+        assert_fixture_matches(path, &expected);
+    }
+    let set: ComputerUseSetParams = serde_json::from_str(r#"{"showAgentCursor":false}"#).unwrap();
+    assert_eq!(set.enabled, None);
+    assert_eq!(set.show_agent_cursor, Some(false));
+    let changed: ComputerUseStateChangedNotification =
+        read_fixture("fixtures/computer-use-state-changed-notification.json");
+    assert_eq!(changed.method, "computerUse.stateChanged");
+    assert_eq!(changed.params.daemon, ComputerUseDaemonStatus::Failed);
 }
 
 #[test]

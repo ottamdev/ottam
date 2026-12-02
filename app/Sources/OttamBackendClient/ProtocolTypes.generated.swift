@@ -698,6 +698,24 @@ public enum AttentionReason: String, Codable, Equatable, Sendable {
     case failed
 }
 
+public enum ComputerUseGrant: String, Codable, Equatable, Sendable {
+    case granted
+    case notGranted
+    /// No app has checked it.
+    case unknown
+}
+
+public enum ComputerUseDaemonStatus: String, Codable, Equatable, Sendable {
+    case starting
+    case ready
+    /// The switch is off.
+    case off
+    /// On, but no app has reported a daemon to this core: the CLI, or a spawned core.
+    case unavailable
+    /// The app ran out of restarts; `failure` says why.
+    case failed
+}
+
 public enum RuntimeInstallPhase: String, Codable, Equatable, Sendable {
     case extracting
     case ready
@@ -3747,13 +3765,91 @@ public struct AttentionChangedParams: Codable, Equatable, Sendable {
 
 public struct ComputerUseDaemonChangedParams: Codable, Equatable, Sendable {
     public var socket: String?
+    /// The running driver's version, from its metadata.
+    public var driverVersion: String?
+    /// Why the daemon stopped retrying, once it has.
+    public var failure: String?
+    /// Ottam's macOS grants as the app last checked them.
+    public var grants: ComputerUseGrants?
 
-    public init(socket: String? = nil) {
+    public init(
+        socket: String? = nil,
+        driverVersion: String? = nil,
+        failure: String? = nil,
+        grants: ComputerUseGrants? = nil
+    ) {
         self.socket = socket
+        self.driverVersion = driverVersion
+        self.failure = failure
+        self.grants = grants
+    }
+}
+
+public struct ComputerUseGrants: Codable, Equatable, Sendable {
+    public var accessibility: ComputerUseGrant
+    public var screenRecording: ComputerUseGrant
+
+    public init(accessibility: ComputerUseGrant, screenRecording: ComputerUseGrant) {
+        self.accessibility = accessibility
+        self.screenRecording = screenRecording
     }
 }
 
 public struct ComputerUseDaemonChangedResult: Codable, Equatable, Sendable {
+
+    public init() {}
+}
+
+public struct ComputerUseGetParams: Codable, Equatable, Sendable {
+
+    public init() {}
+}
+
+public struct ComputerUseState: Codable, Equatable, Sendable {
+    /// The revision of the last `computerUse.stateChanged` core sent at or before this state. A client keeps the state with the highest one.
+    public var revision: UInt64
+    public var enabled: Bool
+    public var showAgentCursor: Bool
+    public var daemon: ComputerUseDaemonStatus
+    public var failure: String?
+    public var driverVersion: String?
+    public var grants: ComputerUseGrants
+    /// Whether agents can be offered the `computer` route: it is on and the app reported a live daemon. A missing grant leaves it available; calls then fail saying which grant.
+    public var routeAvailable: Bool
+
+    public init(
+        revision: UInt64,
+        enabled: Bool,
+        showAgentCursor: Bool,
+        daemon: ComputerUseDaemonStatus,
+        failure: String? = nil,
+        driverVersion: String? = nil,
+        grants: ComputerUseGrants,
+        routeAvailable: Bool
+    ) {
+        self.revision = revision
+        self.enabled = enabled
+        self.showAgentCursor = showAgentCursor
+        self.daemon = daemon
+        self.failure = failure
+        self.driverVersion = driverVersion
+        self.grants = grants
+        self.routeAvailable = routeAvailable
+    }
+}
+
+public struct ComputerUseSetParams: Codable, Equatable, Sendable {
+    public var enabled: Bool?
+    /// Off launches the daemon without its agent cursor overlay.
+    public var showAgentCursor: Bool?
+
+    public init(enabled: Bool? = nil, showAgentCursor: Bool? = nil) {
+        self.enabled = enabled
+        self.showAgentCursor = showAgentCursor
+    }
+}
+
+public struct ComputerUseGrantFailureParams: Codable, Equatable, Sendable {
 
     public init() {}
 }

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OttamBackendClient
 import Testing
 @testable import OttamApp
 
@@ -59,6 +60,9 @@ struct ComputerUseLaunchTests {
             "--host-bundle-id", "dev.ottam.Ottam.dev.w1",
             "--permission-mode", "standard",
         ])
+        var hidden = launch
+        hidden.showAgentCursor = false
+        #expect(hidden.arguments == launch.arguments + ["--no-overlay"])
     }
 
     @Test("only the allowlisted environment reaches the driver")
@@ -267,7 +271,8 @@ struct ComputerUseDaemonTests {
         let rig = Rig()
         await rig.daemon.setEnabled(true)
         try await eventually { rig.daemon.state == .running(.init(socket: Rig.socket, pid: 1, driverVersion: "0.70.7")) }
-        try await eventually { await rig.reports.values == [Rig.socket] }
+        try await eventually { await rig.reports.values == [nil, Rig.socket] }
+        #expect(await rig.reports.reports.last?.driverVersion == "0.70.7")
         #expect(rig.host.prepared == [Rig.socket])
     }
 
@@ -275,12 +280,61 @@ struct ComputerUseDaemonTests {
     func crashRestarts() async throws {
         let rig = Rig()
         await rig.daemon.setEnabled(true)
-        try await eventually { await rig.reports.values == [Rig.socket] }
+        try await eventually { await rig.reports.values == [nil, Rig.socket] }
         rig.host.processes[0].crash()
         try await eventually { rig.host.processes.count == 2 && rig.daemon.state.isRunning }
         #expect(rig.host.delays == [1])
-        try await eventually { await rig.reports.values == [Rig.socket, nil, Rig.socket] }
+        try await eventually { await rig.reports.values == [nil, Rig.socket, nil, Rig.socket] }
         try await eventually { rig.host.removed == [Rig.socket] }
+    }
+
+    @Test("core hears why the daemon gave up, and that it is starting again")
+    func failureIsReported() async throws {
+        let rig = Rig()
+        rig.host.readyError = ComputerUseDaemonError.notReady("no socket")
+        await rig.daemon.setEnabled(true)
+        try await eventually {
+            await rig.reports.reports.last?.failure == "the daemon did not become ready: no socket"
+        }
+        rig.host.readyError = nil
+        await rig.daemon.setEnabled(true)
+        try await eventually { await rig.reports.values.last == Rig.socket }
+        let afterRetry = await rig.reports.reports.last(where: { $0.socket == nil })
+        #expect(afterRetry?.failure == nil)
+    }
+
+    @Test("restarting gives a fresh daemon and keeps it on")
+    func restarts() async throws {
+        let rig = Rig()
+        await rig.daemon.setEnabled(true)
+        try await eventually { rig.daemon.state.isRunning }
+        await rig.daemon.restart()
+        try await eventually { rig.host.processes.count == 2 && rig.daemon.state.isRunning }
+        #expect(rig.host.processes[0].livenessClosed)
+        #expect(rig.daemon.isEnabled)
+        #expect(rig.host.delays.isEmpty)
+    }
+
+    @Test("restarting while off starts nothing")
+    func restartWhileOff() async throws {
+        let rig = Rig()
+        await rig.daemon.restart()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.host.processes.isEmpty)
+        #expect(rig.daemon.state == .off)
+    }
+
+    @Test("hiding the agent cursor relaunches without the overlay")
+    func cursorToggleRelaunches() async throws {
+        let rig = Rig()
+        await rig.daemon.setShowAgentCursor(false)
+        #expect(rig.host.processes.isEmpty)
+        await rig.daemon.setEnabled(true)
+        try await eventually { rig.daemon.state.isRunning }
+        #expect(rig.host.launches[0].arguments.last == "--no-overlay")
+        await rig.daemon.setShowAgentCursor(true)
+        try await eventually { rig.host.processes.count == 2 && rig.daemon.state.isRunning }
+        #expect(!rig.host.launches[1].arguments.contains("--no-overlay"))
     }
 
     @Test("running out of restarts fails until turned on again")
@@ -396,7 +450,7 @@ struct ComputerUseDaemonTests {
         #expect(rig.daemon.state == .off)
         let process = rig.host.processes[0]
         #expect(process.livenessClosed && !process.killed)
-        try await eventually { await rig.reports.values == [Rig.socket, nil] }
+        try await eventually { await rig.reports.values == [nil, Rig.socket, nil] }
         try await Task.sleep(for: .milliseconds(50))
         #expect(rig.host.processes.count == 1)
         #expect(rig.host.removed == [Rig.socket])
@@ -417,25 +471,31 @@ struct ComputerUseDaemonTests {
         let rig = Rig()
         await rig.daemon.setEnabled(true)
         try await eventually { rig.daemon.state.isRunning }
-        try await eventually { await rig.reports.values == [Rig.socket] }
+        try await eventually { await rig.reports.values == [nil, Rig.socket] }
         rig.daemon.stopForQuit()
         #expect(rig.daemon.state == .off)
         #expect(rig.host.processes[0].livenessClosed)
         try await Task.sleep(for: .milliseconds(50))
-        #expect(await rig.reports.values == [Rig.socket])
+        #expect(await rig.reports.values == [nil, Rig.socket])
         #expect(rig.host.processes.count == 1)
     }
 
     @Test("a core that comes up again is told, and a failed report is retried")
     func reporterResends() async throws {
         let reports = ReportLog(failingFirst: 1)
-        let reporter = ComputerUseDaemonReporter(retryDelay: .milliseconds(5)) { socket in
-            try await reports.record(socket)
+        let reporter = ComputerUseDaemonReporter(retryDelay: .milliseconds(5)) { report in
+            try await reports.record(report)
         }
-        reporter.set("/tmp/a.sock")
+        reporter.setDaemon(socket: "/tmp/a.sock", driverVersion: "0.70.7", failure: nil)
         try await eventually { await reports.values == ["/tmp/a.sock"] }
         reporter.coreBecameReady()
         try await eventually { await reports.values == ["/tmp/a.sock", "/tmp/a.sock"] }
+        let grants = ComputerUseGrants(accessibility: .granted, screenRecording: .notGranted)
+        reporter.setGrants(grants)
+        try await eventually { await reports.reports.count == 3 }
+        #expect(await reports.reports.last == ComputerUseDaemonChangedParams(
+            socket: "/tmp/a.sock", driverVersion: "0.70.7", grants: grants
+        ))
     }
 }
 
@@ -462,16 +522,17 @@ extension ComputerUseDaemonTests {
             let clock = self.clock
             daemon = ComputerUseDaemon(
                 host: host,
-                makeLaunch: {
+                makeLaunch: { showAgentCursor in
                     ComputerUseDaemonLaunch(
                         executableURL: URL(fileURLWithPath: "/fake/cua-driver"),
                         socketPath: Rig.socket,
                         hostBundleID: "dev.test",
-                        environment: [:]
+                        environment: [:],
+                        showAgentCursor: showAgentCursor
                     )
                 },
-                reporter: ComputerUseDaemonReporter(retryDelay: .milliseconds(5)) { socket in
-                    try await reports.record(socket)
+                reporter: ComputerUseDaemonReporter(retryDelay: .milliseconds(5)) { report in
+                    try await reports.record(report)
                 },
                 now: { clock.now }
             )
@@ -487,19 +548,22 @@ final class FakeClock: @unchecked Sendable {
 }
 
 actor ReportLog {
-    private(set) var values: [String?] = []
+    private(set) var reports: [ComputerUseDaemonChangedParams] = []
     private var failNext: Int
 
     init(failingFirst: Int = 0) {
         failNext = failingFirst
     }
 
-    func record(_ socket: String?) throws {
+    /// The socket of each report core was sent.
+    var values: [String?] { reports.map(\.socket) }
+
+    func record(_ report: ComputerUseDaemonChangedParams) throws {
         if failNext > 0 {
             failNext -= 1
             throw ComputerUseDaemonError.endpoint("core is busy")
         }
-        values.append(socket)
+        reports.append(report)
     }
 }
 
@@ -516,6 +580,7 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
     private var _removed: [String] = []
     private var _delays: [Double] = []
     private var _processes: [FakeProcess] = []
+    private var _launches: [ComputerUseDaemonLaunch] = []
     var readyError: ComputerUseDaemonError?
     var stubborn = false
     /// SIGKILL marks the process killed but it exits only on `finishExit`.
@@ -528,6 +593,7 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
     var events: [String] { lock.withLock { _events } }
     var delays: [Double] { lock.withLock { _delays } }
     var processes: [FakeProcess] { lock.withLock { _processes } }
+    var launches: [ComputerUseDaemonLaunch] { lock.withLock { _launches } }
 
     func prepareEndpoint(_ path: String) throws {
         lock.withLock {
@@ -545,6 +611,7 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
                 pid: Int32(_processes.count + 1), stubborn: stubborn, slowKill: slowKill, onExit: onExit
             )
             _processes.append(process)
+            _launches.append(launch)
             return process
         }
     }

@@ -28,9 +28,9 @@ final class OttamAppRuntime {
     /// Core's attention for the sidebar, the Dock badge and banners.
     let attention: AttentionStore
     let focusReporter: FocusReporter
-    /// The embedded cua-driver daemon, which the app owns so it runs on
-    /// Ottam's grants.
-    let computerUse: ComputerUseDaemon
+    /// Runs the embedded cua-driver daemon while core's switch is on; the app
+    /// owns it so it runs on Ottam's grants.
+    let computerUse: ComputerUseController
     /// Nil without a notification center: tests and UI-test runs.
     var notifications: NotificationPresenter? { attention.presenter }
     private(set) var connectionState: ConnectionState = .starting {
@@ -77,7 +77,18 @@ final class OttamAppRuntime {
             }
         )
         self.focusReporter = FocusReporter(client: client, windows: windows)
-        self.computerUse = ComputerUseDaemon(client: client)
+        let environment = ProcessInfo.processInfo.environment
+#if DEBUG
+        let enableComputerUse = DevComputerUse.isRequested(environment: environment)
+#else
+        let enableComputerUse = false
+#endif
+        self.computerUse = ComputerUseController(
+            daemon: ComputerUseDaemon(client: client),
+            core: .live(client),
+            enableOnReady: enableComputerUse,
+            suppressed: environment["OTTAM_UI_TEST_MODE"] == "1"
+        )
         self.onboardingPending = onboardingStore.launchNeedsOnboarding()
         self.runtimeInstall = RuntimeInstallController(client: client)
         self.agentInstall = AgentInstallController(client: client)
@@ -139,6 +150,7 @@ final class OttamAppRuntime {
         // Off the startup path too: the first snapshot waits for the
         // subscription, so nothing here waits on it.
         attention.start()
+        computerUse.start()
         await refreshWorkspaces()
     }
 
