@@ -67,7 +67,7 @@ enum ComputerUseEndpoint {
 
     static func probe(_ path: String) -> Probe {
         do {
-            let fd = try connect(path, timeout: 0.5)
+            let fd = try connect(path, timeout: .milliseconds(500))
             close(fd)
             return .accepting
         } catch let error as ConnectError {
@@ -77,19 +77,30 @@ enum ComputerUseEndpoint {
         }
     }
 
-    /// One line out, one line back, all within `timeout`. A refused connect is
-    /// `notReady`: the daemon creates its socket a moment before it listens.
     static func requestMetadata(_ path: String, timeout: TimeInterval = 2) throws -> ComputerUseDaemonMetadata {
-        let deadline = ContinuousClock.now + .seconds(timeout)
+        try requestMetadata(path, deadline: .now + .seconds(timeout))
+    }
+
+    /// One line out, one line back, all before `deadline`. A refused connect
+    /// is `notReady`: the daemon creates its socket a moment before it listens.
+    static func requestMetadata(_ path: String, deadline: ContinuousClock.Instant) throws -> ComputerUseDaemonMetadata {
+        // Socket timeouts restart with every call, and a reply may come in
+        // chunks, so each step gets only what is left of the one deadline.
+        func remaining() throws -> Duration {
+            let left = deadline - .now
+            guard left > .zero else { throw ComputerUseDaemonError.notReady("metadata exchange timed out") }
+            return left
+        }
         let fd: Int32
         do {
-            fd = try connect(path, timeout: timeout)
+            fd = try connect(path, timeout: remaining())
         } catch let error as ConnectError {
             throw error.isRefused
                 ? ComputerUseDaemonError.notReady(error.description)
                 : ComputerUseDaemonError.endpoint(error.description)
         }
         defer { close(fd) }
+        setTimeout(fd, SO_SNDTIMEO, try remaining())
         let request = Array(#"{"method":"metadata"}"#.utf8) + [0x0A]
         let written = request.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
         guard written == request.count else {
@@ -98,11 +109,7 @@ enum ComputerUseEndpoint {
         var line = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while !line.contains(0x0A) {
-            // SO_RCVTIMEO restarts with every chunk, so each read gets only
-            // what is left of the one deadline.
-            let remaining = deadline - ContinuousClock.now
-            guard remaining > .zero else { throw ComputerUseDaemonError.notReady("metadata reply timed out") }
-            setTimeout(fd, SO_RCVTIMEO, remaining)
+            setTimeout(fd, SO_RCVTIMEO, try remaining())
             let count = read(fd, &buffer, buffer.count)
             guard count > 0 else { throw ComputerUseDaemonError.notReady("metadata read failed") }
             line.append(contentsOf: buffer[0..<count])
@@ -136,7 +143,7 @@ enum ComputerUseEndpoint {
         setsockopt(fd, SOL_SOCKET, option, &interval, socklen_t(MemoryLayout<timeval>.size))
     }
 
-    private static func connect(_ path: String, timeout: TimeInterval) throws -> Int32 {
+    private static func connect(_ path: String, timeout: Duration) throws -> Int32 {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8)
@@ -151,8 +158,8 @@ enum ComputerUseEndpoint {
         guard fd >= 0 else { throw ConnectError(path: path, code: errno) }
         var nosigpipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
-        setTimeout(fd, SO_RCVTIMEO, .seconds(timeout))
-        setTimeout(fd, SO_SNDTIMEO, .seconds(timeout))
+        setTimeout(fd, SO_RCVTIMEO, timeout)
+        setTimeout(fd, SO_SNDTIMEO, timeout)
         let result = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))

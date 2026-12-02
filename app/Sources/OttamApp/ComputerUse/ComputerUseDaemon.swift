@@ -222,7 +222,12 @@ final class ComputerUseDaemon {
             if await !process.waitForExit(timeout: Self.stopGrace) {
                 computerUseLogger.error("daemon ignored its closed liveness pipe; killing it")
                 process.forceKill()
-                _ = await process.waitForExit(timeout: Self.stopGrace)
+                // SIGKILL always lands, but a process stuck in the kernel can
+                // take longer; the next launch must not meet its listener.
+                if await !process.waitForExit(timeout: Self.stopGrace) {
+                    computerUseLogger.error("daemon outlived SIGKILL's grace; still waiting for it")
+                    while await !process.waitForExit(timeout: Self.stopGrace) {}
+                }
             }
             if let socketPath { await Task.detached { host.removeEndpoint(socketPath) }.value }
             if self?.stopping === process { self?.stopping = nil }

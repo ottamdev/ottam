@@ -143,6 +143,35 @@ struct ComputerUseEndpointTests {
         ))
     }
 
+    @Test("a reply that trickles in never outlasts the one deadline")
+    func slowChunks() throws {
+        let path = Self.shortSocketPath()
+        let fd = try Self.listen(path)
+        defer { close(fd); unlink(path) }
+        let server = Thread {
+            let client = accept(fd, nil, nil)
+            guard client >= 0 else { return }
+            defer { close(client) }
+            var nosigpipe: Int32 = 1
+            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
+            // Each byte lands well inside one read's timeout; no newline ever comes.
+            for _ in 0..<40 {
+                var byte: UInt8 = 0x20
+                guard write(client, &byte, 1) == 1 else { return }
+                usleep(100_000)
+            }
+        }
+        server.start()
+        let start = ContinuousClock.now
+        #expect {
+            try ComputerUseEndpoint.requestMetadata(path, timeout: 0.4)
+        } throws: { error in
+            guard case .notReady = error as? ComputerUseDaemonError else { return false }
+            return true
+        }
+        #expect(ContinuousClock.now - start < .seconds(2))
+    }
+
     @Test("a socket bound but not yet listening is not ready, not an error")
     func refusedIsNotReady() throws {
         let path = Self.shortSocketPath()
@@ -298,6 +327,26 @@ struct ComputerUseDaemonTests {
         await stopping.value
         try await eventually { rig.host.processes.count == 2 && rig.daemon.state.isRunning }
         #expect(first.killed)
+        #expect(rig.host.events == ["prepare", "remove", "prepare"])
+    }
+
+    @Test("a daemon that outlives SIGKILL's grace still holds back the next launch")
+    func slowKillHoldsLaunch() async throws {
+        let rig = Rig()
+        rig.host.stubborn = true
+        rig.host.slowKill = true
+        await rig.daemon.setEnabled(true)
+        try await eventually { rig.daemon.state.isRunning }
+        let first = rig.host.processes[0]
+        let stopping = Task { await rig.daemon.setEnabled(false) }
+        try await eventually { first.killed }
+        await rig.daemon.setEnabled(true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.host.processes.count == 1)
+        #expect(rig.host.events == ["prepare"])
+        first.finishExit()
+        await stopping.value
+        try await eventually { rig.host.processes.count == 2 && rig.daemon.state.isRunning }
         #expect(rig.host.events == ["prepare", "remove", "prepare"])
     }
 
@@ -461,6 +510,8 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
     private var _processes: [FakeProcess] = []
     var readyError: ComputerUseDaemonError?
     var stubborn = false
+    /// SIGKILL marks the process killed but it exits only on `finishExit`.
+    var slowKill = false
 
     private var _events: [String] = []
     var prepared: [String] { lock.withLock { _prepared } }
@@ -482,7 +533,9 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
         onExit: @escaping @Sendable (ComputerUseDaemonExit) -> Void
     ) throws -> any ComputerUseDaemonProcess {
         lock.withLock {
-            let process = FakeProcess(pid: Int32(_processes.count + 1), stubborn: stubborn, onExit: onExit)
+            let process = FakeProcess(
+                pid: Int32(_processes.count + 1), stubborn: stubborn, slowKill: slowKill, onExit: onExit
+            )
             _processes.append(process)
             return process
         }
@@ -508,6 +561,7 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
 final class FakeProcess: ComputerUseDaemonProcess, @unchecked Sendable {
     let pid: Int32
     private let stubborn: Bool
+    private let slowKill: Bool
     private let onExit: @Sendable (ComputerUseDaemonExit) -> Void
     private let lock = NSLock()
     private var exited = false
@@ -518,9 +572,13 @@ final class FakeProcess: ComputerUseDaemonProcess, @unchecked Sendable {
     var livenessClosed: Bool { lock.withLock { _livenessClosed } }
     var killed: Bool { lock.withLock { _killed } }
 
-    init(pid: Int32, stubborn: Bool, onExit: @escaping @Sendable (ComputerUseDaemonExit) -> Void) {
+    init(
+        pid: Int32, stubborn: Bool, slowKill: Bool = false,
+        onExit: @escaping @Sendable (ComputerUseDaemonExit) -> Void
+    ) {
         self.pid = pid
         self.stubborn = stubborn
+        self.slowKill = slowKill
         self.onExit = onExit
     }
 
@@ -537,13 +595,17 @@ final class FakeProcess: ComputerUseDaemonProcess, @unchecked Sendable {
 
     func forceKill() {
         lock.withLock { _killed = true }
-        exit(.signal(9))
+        if !slowKill { exit(.signal(9)) }
     }
+
+    func finishExit() { exit(.signal(9)) }
 
     func waitForExit(timeout: Double) async -> Bool {
         while lock.withLock({ held && !exited }) {
             try? await Task.sleep(for: .milliseconds(5))
         }
+        // A wait that times out takes a moment, so a retry loop never spins.
+        if !lock.withLock({ exited }) { try? await Task.sleep(for: .milliseconds(5)) }
         return lock.withLock { exited }
     }
 

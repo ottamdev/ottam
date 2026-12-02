@@ -49,9 +49,10 @@ struct ProcessComputerUseDaemonHost: ComputerUseDaemonHost {
             if ComputerUseEndpoint.socketExists(launch.socketPath) {
                 do {
                     let path = launch.socketPath
-                    let budget = min(2, (deadline - ContinuousClock.now) / .seconds(1))
+                    // Absolute, so the detached task's scheduling counts too.
+                    let exchangeDeadline = min(deadline, .now + .seconds(2))
                     let metadata = try await Task.detached {
-                        try ComputerUseEndpoint.requestMetadata(path, timeout: budget)
+                        try ComputerUseEndpoint.requestMetadata(path, deadline: exchangeDeadline)
                     }.value
                     guard metadata.pid == pid else {
                         throw ComputerUseDaemonError.endpoint("socket answers for pid \(metadata.pid), not \(pid)")
