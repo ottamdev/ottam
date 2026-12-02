@@ -227,7 +227,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   default sign-in is its `terminal-login`: the launch plus `--login`. Models
   arrive as `configOptions` selects (family, thinking level), which core
   reads, and again as legacy `models` ids with the effort baked in, which it
-  ignores. At 1.5.16 a bare `session/new` writes a conversation, so the probe
+  ignores. At 1.5.20 a bare `session/new` writes a conversation, so the probe
   runs on a scratch `--gemini-dir`. A CLI setup is always the default
   `~/.gemini`, launched with no `--gemini-dir`. Detection never runs the
   user's `agy` (it updates itself), and counts only a Keychain sign-in: a
