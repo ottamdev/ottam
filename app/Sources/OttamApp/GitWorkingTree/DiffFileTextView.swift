@@ -200,6 +200,7 @@ final class DiffTextView: NSTextView {
         isVerticallyResizable = false
         autoresizingMask = []
         textContainerInset = NSSize(width: DiffTextMetrics.textInset, height: 0)
+        textLayoutManager?.delegate = self
         if let container = textContainer {
             container.widthTracksTextView = false
             container.heightTracksTextView = false
@@ -337,7 +338,12 @@ extension DiffTextView: @MainActor NSTextFinderClient {
               let storage = textStorage,
               NSMaxRange(range) <= storage.length
         else { return }
-        storage.attributedSubstring(from: range).draw(with: rect, options: [.usesLineFragmentOrigin])
+        // Without a line fragment origin, the rect's origin is the baseline.
+        let characters = storage.attributedSubstring(from: range)
+        let font = characters.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            ?? diffText?.metrics.codeFont ?? .monospacedSystemFont(ofSize: 0, weight: .regular)
+        let baseline = rect.minY + DiffTextMetrics.centeredBaseline(lineHeight: rect.height, font: font)
+        characters.draw(with: NSRect(x: rect.minX, y: baseline, width: rect.width, height: 0), options: [])
     }
 }
 
@@ -406,6 +412,42 @@ final class DiffGutterView: NSRulerView {
 
     // Line numbers are drawn, not interactive yet.
     override func mouseDown(with event: NSEvent) {}
+}
+
+extension DiffTextView: @MainActor NSTextLayoutManagerDelegate {
+    func textLayoutManager(
+        _ textLayoutManager: NSTextLayoutManager,
+        textLayoutFragmentFor location: any NSTextLocation,
+        in textElement: NSTextElement
+    ) -> NSTextLayoutFragment {
+        DiffLayoutFragment(textElement: textElement, range: textElement.elementRange)
+    }
+}
+
+/// Draws a line's glyphs centered in its fixed height. TextKit 2 puts a tall
+/// line's spare height above the glyphs; moving the drawing, not the layout,
+/// keeps every line fragment at its index's band for selection and hits.
+final class DiffLayoutFragment: NSTextLayoutFragment {
+    /// How far up the glyphs are drawn from where TextKit placed them.
+    var glyphLift: CGFloat {
+        guard let line = textLineFragments.first, line.characterRange.length > 0,
+              let font = line.attributedString.attribute(
+                  .font, at: line.characterRange.location, effectiveRange: nil
+              ) as? NSFont
+        else { return 0 }
+        let placed = line.typographicBounds.minY + line.glyphOrigin.y
+        let centered = DiffTextMetrics.centeredBaseline(lineHeight: line.typographicBounds.height, font: font)
+        return max(0, placed - centered)
+    }
+
+    override var renderingSurfaceBounds: CGRect {
+        let bounds = super.renderingSurfaceBounds
+        return bounds.union(bounds.offsetBy(dx: 0, dy: -glyphLift))
+    }
+
+    override func draw(at point: CGPoint, in context: CGContext) {
+        super.draw(at: CGPoint(x: point.x, y: point.y - glyphLift), in: context)
+    }
 }
 
 /// The colors a line kind takes in the text and the gutter.

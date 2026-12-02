@@ -183,7 +183,9 @@ spacing equals the card gap so cards stay apart at rest.
   not in text layout fragments, so they stay put during sideways scrolling
   and the gutter can be hit-tested. Every line has one fixed height; the
   gutter and line backgrounds place a line by its index. Never add a
-  baseline offset to the text: TextKit 2 takes it out of the line height.
+  baseline offset to the text: TextKit 2 takes it out of the line height and
+  puts a tall line's spare height above the glyphs, so the layout fragment
+  draws them centered instead (`DiffLayoutFragment`).
 - The text keeps a map from text lines to old and new diff line numbers;
   Copy takes code only, never numbers or separator labels.
 - Find is one bar above the file list, searching the focused file; no card

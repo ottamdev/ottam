@@ -201,8 +201,8 @@ struct DiffTextMetrics {
     let lineHeight: CGFloat
     let characterWidth: CGFloat
     let gutterWidth: CGFloat
-    /// The code's baseline below a line's top. A line taller than the font
-    /// keeps the spare height above the glyphs.
+    /// The code's baseline below a line's top, with the glyphs centered in
+    /// the line. See `DiffLayoutFragment`.
     let codeBaseline: CGFloat
     private let paragraph: NSParagraphStyle
 
@@ -218,7 +218,7 @@ struct DiffTextMetrics {
         separatorFont = typography.nsFont(.label)
         let natural = ceil(codeFont.ascender - codeFont.descender + codeFont.leading)
         lineHeight = max(18, natural + 4)
-        codeBaseline = lineHeight + codeFont.descender - codeFont.leading
+        codeBaseline = Self.centeredBaseline(lineHeight: lineHeight, font: codeFont)
         characterWidth = codeFont.advancement(forGlyph: codeFont.glyph(withName: "space")).width
             .nonZero ?? codeFont.maximumAdvancement.width
 
@@ -235,6 +235,12 @@ struct DiffTextMetrics {
         paragraph.tabStops = []
         paragraph.defaultTabInterval = characterWidth * 4
         self.paragraph = paragraph
+    }
+
+    /// The baseline that centers a font's ascender-to-descender box in a
+    /// line, on a whole point.
+    static func centeredBaseline(lineHeight: CGFloat, font: NSFont) -> CGFloat {
+        ((lineHeight + font.ascender + font.descender) / 2).rounded()
     }
 
     func codeAttributes(color: NSColor) -> [NSAttributedString.Key: Any] {

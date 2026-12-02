@@ -191,6 +191,33 @@ struct DiffFileTextTests {
         #expect(clip.bounds.minX == 100 - inset)
     }
 
+    @Test("each line's glyphs are drawn centered in its fixed height, where the gutter's numbers sit")
+    func centeredGlyphs() throws {
+        let (window, _, file) = try nestedFile(lines: 5)
+        defer { window.close() }
+        let textView = file.textView
+        let metrics = try #require(textView.diffText?.metrics)
+        let layout = try #require(textView.textLayoutManager)
+        layout.ensureLayout(for: layout.documentRange)
+        var lines = 0
+        var drawnBaselines: [CGFloat] = []
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+            lines += 1
+            guard let fragment = fragment as? DiffLayoutFragment,
+                  let line = fragment.textLineFragments.first
+            else { return true }
+            #expect(fragment.layoutFragmentFrame.height == metrics.lineHeight)
+            drawnBaselines.append(line.typographicBounds.minY + line.glyphOrigin.y - fragment.glyphLift)
+            return true
+        }
+        #expect(lines == 5)
+        #expect(drawnBaselines == Array(repeating: metrics.codeBaseline, count: 5))
+        // Centered: the font's box leaves as much room above as below.
+        let above = metrics.codeBaseline - metrics.codeFont.ascender
+        let below = metrics.lineHeight - (metrics.codeBaseline - metrics.codeFont.descender)
+        #expect(abs(above - below) <= 1)
+    }
+
     @Test("Find opens the pane's find bar for the focused file")
     func findBar() throws {
         let (window, _, file) = try nestedFile(lines: 20)

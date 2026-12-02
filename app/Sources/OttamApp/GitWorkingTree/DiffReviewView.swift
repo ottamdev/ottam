@@ -79,7 +79,7 @@ struct DiffReviewView: View {
                                 isCollapsed: collapsed,
                                 canExpand: canExpand,
                                 isPinned: pinnedHeaderPaths.contains(file.path),
-                                toggle: { toggleCollapse(file.path) }
+                                toggle: { toggleCollapse(file.path, proxy: proxy) }
                             )
                             .padding(.bottom, canExpand && !collapsed ? 0 : 12)
                             .id(file.path)
@@ -124,11 +124,26 @@ struct DiffReviewView: View {
         }
     }
 
-    private func toggleCollapse(_ path: String) {
-        if collapsedFiles.contains(path) {
+    /// Collapsing a file the reader is scrolled into keeps its header at the
+    /// top; left alone, the offset stays put while the content above it
+    /// shrinks, landing in a later file or past the end of the list.
+    private func toggleCollapse(_ path: String, proxy: ScrollViewProxy) {
+        guard !collapsedFiles.contains(path) else {
             collapsedFiles.remove(path)
-        } else {
-            collapsedFiles.insert(path)
+            return
+        }
+        let isScrolledInto = pinnedHeaderPaths.contains(path)
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            _ = collapsedFiles.insert(path)
+        }
+        guard isScrolledInto else { return }
+        // A scroll in the same update measures the list before the collapse.
+        Task { @MainActor in
+            withTransaction(transaction) {
+                proxy.scrollTo(path, anchor: .top)
+            }
         }
     }
 }
