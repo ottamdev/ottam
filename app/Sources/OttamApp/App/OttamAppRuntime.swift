@@ -28,6 +28,9 @@ final class OttamAppRuntime {
     /// Core's attention for the sidebar, the Dock badge and banners.
     let attention: AttentionStore
     let focusReporter: FocusReporter
+    /// The embedded cua-driver daemon, which the app owns so it runs on
+    /// Ottam's grants.
+    let computerUse: ComputerUseDaemon
     /// Nil without a notification center: tests and UI-test runs.
     var notifications: NotificationPresenter? { attention.presenter }
     private(set) var connectionState: ConnectionState = .starting {
@@ -37,6 +40,7 @@ final class OttamAppRuntime {
             guard case .ready(let instance) = connectionState, connectionState != oldValue else { return }
             attention.connected(to: instance)
             focusReporter.coreBecameReady()
+            computerUse.coreBecameReady()
         }
     }
     private(set) var coreExitError: CoreExitError?
@@ -73,6 +77,7 @@ final class OttamAppRuntime {
             }
         )
         self.focusReporter = FocusReporter(client: client, windows: windows)
+        self.computerUse = ComputerUseDaemon(client: client)
         self.onboardingPending = onboardingStore.launchNeedsOnboarding()
         self.runtimeInstall = RuntimeInstallController(client: client)
         self.agentInstall = AgentInstallController(client: client)

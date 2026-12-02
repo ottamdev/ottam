@@ -96,6 +96,22 @@ fn attached_request_round_trips_with_its_original_id() {
 }
 
 #[test]
+fn only_the_primary_reports_a_computer_use_daemon() {
+    let mut core = CoreProcess::new();
+    core.initialize();
+    let mut attach = AttachClient::connect(core.ottam_home_path());
+
+    attach.send(json!({
+        "id": "att/cu",
+        "method": "computerUse.daemonChanged",
+        "params": {"socket": "/tmp/ottam-test/computer-use.sock"}
+    }));
+    let (response, _) = attach.read_response_id(&json!("att/cu"));
+    crate::support::assert_error_response(&response, &json!("att/cu"), -32602, "only the app");
+    core.shutdown();
+}
+
+#[test]
 fn core_to_client_requests_stay_on_the_primary() {
     use crate::client_roundtrip::{
         asking_conversation, asking_core, skip, wait_for_question,

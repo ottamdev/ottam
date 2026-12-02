@@ -36,6 +36,7 @@ mod attention;
 mod auth_terminal;
 mod chat;
 mod client_link;
+mod computer_use;
 mod deferred;
 mod engines;
 pub(crate) use engines::engine_display_name;
@@ -179,6 +180,7 @@ pub struct AgentServer {
     /// Servers, upstream connections, and proxy paths; set once `serve` has
     /// an outbound sink for their state notifications.
     mcp: Option<crate::mcp::McpService>,
+    computer_use: computer_use::ComputerUseDaemon,
 }
 
 #[derive(Clone, Default)]
@@ -253,6 +255,7 @@ impl AgentServer {
             deferred: None,
             worktree_lane: None,
             attachment_sweeps: AttachmentSweeps::default(),
+            computer_use: computer_use::ComputerUseDaemon::default(),
         }
     }
 
@@ -715,6 +718,9 @@ impl AgentServer {
             ottam_protocol::METHOD_ATTENTION_LIST | ottam_protocol::METHOD_ATTENTION_SET_FOCUS
         ) {
             return Some(self.handle_attention(origin, request));
+        }
+        if request.method == ottam_protocol::METHOD_COMPUTER_USE_DAEMON_CHANGED {
+            return Some(self.handle_computer_use_daemon_changed(origin, request));
         }
         if request.method.starts_with("agent.") {
             return self.handle_agent_request(origin, request);

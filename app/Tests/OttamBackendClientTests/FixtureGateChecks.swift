@@ -282,6 +282,9 @@ struct FixtureGateChecks {
             request("attention-set-focus-request.json", AttentionSetFocusParams.self),
             response("attention-set-focus-response.json", AttentionSetFocusResult.self),
             notification("attention-changed-notification.json", AttentionChangedParams.self),
+            // Computer use
+            request("computer-use-daemon-changed-request.json", ComputerUseDaemonChangedParams.self),
+            response("computer-use-daemon-changed-response.json", ComputerUseDaemonChangedResult.self),
             // Managed Node runtime
             request("runtime-install-request.json", RuntimeInstallParams.self),
             response("runtime-install-response.json", RuntimeInstallResult.self),

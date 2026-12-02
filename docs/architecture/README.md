@@ -104,6 +104,15 @@ GitHub labels every `cua-driver-rs-v*` release a pre-release; upstream treats a
 plain SemVer tag as stable, so pins take the latest one
 (`scripts/fetch-cua-driver.sh`).
 
+The app, not Core, spawns the driver as `serve --embedded` while computer use
+is on (2026-11-30): TCC charges grants through the launch chain, and upstream's
+embedding contract supports only a GUI app as the daemon's direct parent. The
+daemon reads a stdin pipe whose write end only the app holds, so it exits when
+the app does, `kill -9` included. Its socket is `computer-use.sock` in the
+home, or `<hash>-computer-use.sock` in the private `/tmp/ottam-<uid>`
+directory `core.sock` falls back to when that path is too long. The driver's own update check and telemetry stay off
+(`app/Sources/OttamApp/ComputerUse/ComputerUseDaemon.swift`).
+
 ## Current Limits
 
 There is no persistent broker or multi-client daemon. A second process cannot

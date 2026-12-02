@@ -2985,6 +2985,20 @@ pub fn attention_set_focus_response_fixture() -> AttentionSetFocusResponse {
     ProtocolResponse::success(RequestID::Number(471), AttentionSetFocusResult {})
 }
 
+pub fn computer_use_daemon_changed_request_fixture() -> ComputerUseDaemonChangedRequest {
+    ProtocolRequest::new(
+        RequestID::Number(472),
+        METHOD_COMPUTER_USE_DAEMON_CHANGED,
+        ComputerUseDaemonChangedParams {
+            socket: Some("/Users/example/.ottam/computer-use.sock".to_string()),
+        },
+    )
+}
+
+pub fn computer_use_daemon_changed_response_fixture() -> ComputerUseDaemonChangedResponse {
+    ProtocolResponse::success(RequestID::Number(472), ComputerUseDaemonChangedResult {})
+}
+
 /// A permission ask, the variant carrying every optional field.
 pub fn attention_changed_notification_fixture() -> AttentionChangedNotification {
     ProtocolNotification::new(

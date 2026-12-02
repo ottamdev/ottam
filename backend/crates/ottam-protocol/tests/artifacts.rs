@@ -232,6 +232,25 @@ fn generated_attention_fixtures_match_types() {
 }
 
 #[test]
+fn generated_computer_use_fixtures_match_types() {
+    assert_fixture_matches(
+        "fixtures/computer-use-daemon-changed-request.json",
+        &computer_use_daemon_changed_request_fixture(),
+    );
+    assert_fixture_matches(
+        "fixtures/computer-use-daemon-changed-response.json",
+        &computer_use_daemon_changed_response_fixture(),
+    );
+    let changed: ComputerUseDaemonChangedRequest =
+        read_fixture("fixtures/computer-use-daemon-changed-request.json");
+    assert_eq!(changed.method, "computerUse.daemonChanged");
+    assert!(changed.params.socket.is_some());
+    let cleared: ComputerUseDaemonChangedParams =
+        serde_json::from_str(r#"{"socket":null}"#).unwrap();
+    assert_eq!(cleared.socket, None);
+}
+
+#[test]
 fn generated_agent_fixtures_match_types() {
     let fixtures = [
         (
