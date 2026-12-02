@@ -83,6 +83,11 @@ check_bundle_layout() {
     echo "$app_dir carries an update feed; only release assembly adds one." >&2
     return 1
   fi
+  # Only run-app.sh's isolated bundles bake a launch environment.
+  if plutil -extract LSEnvironment xml1 -o - "$contents_dir/Info.plist" >/dev/null 2>&1; then
+    echo "$app_dir carries LSEnvironment; only isolated dev bundles have one." >&2
+    return 1
+  fi
 
   codesign --verify --deep --strict --verbose=2 "$app_dir"
 }

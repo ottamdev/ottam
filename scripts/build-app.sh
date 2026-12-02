@@ -21,6 +21,7 @@ SKIP_BUILD=0
 CONFIGURATION=debug
 RELEASE_VERSION=""
 NO_SIGN=0
+LAUNCH_ENVIRONMENT=()
 
 usage() {
   cat <<'USAGE'
@@ -40,6 +41,8 @@ Options:
   --version <YY.M.N>         With --release: stamp a release version, require
                              Cargo.lock to be current, and strip local paths
   --no-sign                  With --version: leave signing to the release script
+  --env <KEY=VALUE>          Bake into Info.plist LSEnvironment so a relaunch
+                             by macOS keeps it (repeatable; not with --version)
   -h, --help                 Show this help
 USAGE
 }
@@ -86,6 +89,10 @@ while [ "$#" -gt 0 ]; do
       NO_SIGN=1
       shift
       ;;
+    --env)
+      LAUNCH_ENVIRONMENT+=("${2:?--env requires KEY=VALUE}")
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -117,9 +124,18 @@ if [ -n "$RELEASE_VERSION" ]; then
     echo "--version requires --release." >&2
     exit 64
   fi
+  if [ "${#LAUNCH_ENVIRONMENT[@]}" -gt 0 ]; then
+    echo "--env is for development bundles; a release never carries LSEnvironment." >&2
+    exit 64
+  fi
 elif [ "$NO_SIGN" = 1 ]; then
   echo "--no-sign requires --version." >&2
   exit 64
+fi
+if [ "${#LAUNCH_ENVIRONMENT[@]}" -gt 0 ]; then
+  # shellcheck source=scripts/lib/launch-environment.sh
+  source "$ROOT_DIR/scripts/lib/launch-environment.sh"
+  launch_environment_is_valid "${LAUNCH_ENVIRONMENT[@]}" || exit 64
 fi
 
 case "$OUTPUT_ROOT" in
@@ -263,6 +279,9 @@ plutil -replace CFBundleExecutable -string "$EXECUTABLE_NAME" "$CONTENTS_DIR/Inf
 if [ -n "$RELEASE_VERSION" ]; then
   plutil -replace CFBundleShortVersionString -string "$RELEASE_VERSION" "$CONTENTS_DIR/Info.plist"
   plutil -replace CFBundleVersion -string "$RELEASE_VERSION" "$CONTENTS_DIR/Info.plist"
+fi
+if [ "${#LAUNCH_ENVIRONMENT[@]}" -gt 0 ]; then
+  write_launch_environment "$CONTENTS_DIR/Info.plist" "${LAUNCH_ENVIRONMENT[@]}"
 fi
 
 if [ ! -d "$APP_PACKAGE_DIR/Resources/AppResources" ]; then
