@@ -2,7 +2,8 @@
 //!
 //! The app spawns `cua-driver serve --embedded` itself, so TCC charges its
 //! grants to Ottam, and reports the daemon's private socket here. Core only
-//! keeps that socket; it never starts, stops, or probes the daemon.
+//! keeps that socket, and serves the MCP proxy's `computer` route through it
+//! while there is one; it never starts, stops, or probes the daemon.
 
 use super::outbound::ConnectionId;
 use super::request_params::{decode_params, InvalidParamsLog};
@@ -13,14 +14,34 @@ use ottam_protocol::{
 };
 use serde_json::Value;
 use std::path::PathBuf;
+use tokio::sync::watch;
 
-/// The socket of the daemon the app last reported, or none.
-#[derive(Debug, Default)]
+/// The socket of the daemon the app last reported, or none, watched by the
+/// MCP proxy's `computer` route.
+#[derive(Debug)]
 pub(super) struct ComputerUseDaemon {
-    socket: Option<PathBuf>,
+    socket: watch::Sender<Option<PathBuf>>,
+}
+
+impl Default for ComputerUseDaemon {
+    fn default() -> Self {
+        Self {
+            socket: watch::Sender::new(None),
+        }
+    }
 }
 
 impl ComputerUseDaemon {
+    #[cfg(test)]
+    fn socket(&self) -> Option<PathBuf> {
+        self.socket.borrow().clone()
+    }
+
+    /// Sees every change to [`Self::socket`], latest value first.
+    pub(super) fn subscribe(&self) -> watch::Receiver<Option<PathBuf>> {
+        self.socket.subscribe()
+    }
+
     /// Only the primary connection, normally the app, reports: an attached
     /// inspector has no daemon.
     fn report(
@@ -35,21 +56,20 @@ impl ComputerUseDaemon {
         if socket.as_ref().is_some_and(|path| !path.is_absolute()) {
             return Err("the computer-use daemon socket must be an absolute path");
         }
-        if socket != self.socket {
+        self.socket.send_if_modified(|current| {
+            if *current == socket {
+                return false;
+            }
             match &socket {
                 Some(path) => {
                     tracing::info!(socket = %path.display(), "computer-use daemon reported")
                 }
                 None => tracing::info!("computer-use daemon cleared"),
             }
-            self.socket = socket;
-        }
+            *current = socket;
+            true
+        });
         Ok(())
-    }
-
-    #[cfg(test)]
-    fn socket(&self) -> Option<&std::path::Path> {
-        self.socket.as_deref()
     }
 }
 
@@ -82,15 +102,37 @@ mod tests {
         }
     }
 
+    fn path(path: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(path))
+    }
+
     #[test]
     fn the_app_sets_and_clears_the_socket() {
         let mut daemon = ComputerUseDaemon::default();
         daemon
             .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
             .unwrap();
-        assert_eq!(daemon.socket(), Some(std::path::Path::new("/tmp/cu.sock")));
+        assert_eq!(daemon.socket(), path("/tmp/cu.sock"));
         daemon.report(ConnectionId::Primary, params(None)).unwrap();
         assert_eq!(daemon.socket(), None);
+    }
+
+    #[test]
+    fn a_subscriber_sees_changes_but_not_repeats() {
+        let mut daemon = ComputerUseDaemon::default();
+        let mut sockets = daemon.subscribe();
+        assert!(!sockets.has_changed().unwrap());
+        daemon
+            .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
+            .unwrap();
+        assert!(sockets.has_changed().unwrap());
+        assert_eq!(*sockets.borrow_and_update(), path("/tmp/cu.sock"));
+        daemon
+            .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
+            .unwrap();
+        assert!(!sockets.has_changed().unwrap());
+        daemon.report(ConnectionId::Primary, params(None)).unwrap();
+        assert_eq!(*sockets.borrow_and_update(), None);
     }
 
     #[test]
@@ -102,7 +144,7 @@ mod tests {
         assert!(daemon
             .report(ConnectionId::Attached(3), params(None))
             .is_err());
-        assert_eq!(daemon.socket(), Some(std::path::Path::new("/tmp/cu.sock")));
+        assert_eq!(daemon.socket(), path("/tmp/cu.sock"));
     }
 
     #[test]

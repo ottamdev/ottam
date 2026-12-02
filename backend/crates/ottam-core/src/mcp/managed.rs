@@ -177,7 +177,7 @@ impl McpEndpoint for ManagedEndpoint {
 
 /// An upstream failure as the MCP error the agent sees: the server's own
 /// error when it sent one, else what went wrong reaching it.
-fn upstream_error(error: ServiceError) -> ErrorData {
+pub(super) fn upstream_error(error: ServiceError) -> ErrorData {
     match error {
         ServiceError::McpError(error) => error,
         other => {

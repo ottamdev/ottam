@@ -286,6 +286,22 @@ pub(super) async fn connect(
     }
 }
 
+/// A local process no workspace owns: no roots, and core's own working
+/// directory.
+pub(super) async fn connect_stdio(
+    command: &str,
+    args: &[String],
+    env: &[(String, String)],
+    hooks: ConnectionHooks,
+) -> Result<Connection, String> {
+    let client = UpstreamClient {
+        roots: Arc::default(),
+        calls: InFlightCalls::default(),
+        hooks,
+    };
+    connect_local(command, args, env, None, client).await
+}
+
 async fn connect_local(
     command: &str,
     args: &[String],
