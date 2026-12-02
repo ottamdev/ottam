@@ -89,6 +89,12 @@ struct DiffFileTextTests {
         #expect(textView.writeSelection(to: pasteboard, types: [.string]))
         #expect(pasteboard.string(forType: .string) == "let a = 1\nlet b = 2\nlet b = 3\nlet c = 4\n\treturn a")
         #expect(textView.accessibilityRole() == .textArea)
+        // A visible ruler that is not an element breaks AppKit's child list.
+        let children = scrollView.accessibilityChildren() ?? []
+        #expect(children.contains { ($0 as AnyObject) === textView })
+        let gutter = try #require(scrollView.verticalRulerView)
+        #expect(gutter.isAccessibilityElement())
+        #expect(gutter.accessibilityLabel() == "Line numbers")
         #expect(textView.accessibilityLabel() == "Sources/App.swift")
     }
 
@@ -159,6 +165,32 @@ struct DiffFileTextTests {
         #expect(scrollView.textView.frame.width == scrollView.contentView.bounds.width - insets.left - insets.right)
     }
 
+    @Test("sliding open through widths narrower than the gutter keeps the sideways scroll")
+    func slideKeepsScroll() throws {
+        let (window, _, file) = try nestedFile(lines: 3)
+        defer { window.close() }
+        let clip = file.contentView
+        // A split view's slide is a live resize, and at its end the text view
+        // scrolls its caret into view without minding the gutter.
+        @MainActor func slide() {
+            for width in [400.0, 0, 10, 39, 41, 200, 400] {
+                file.setFrameSize(NSSize(width: width, height: file.frame.height))
+                file.layoutSubtreeIfNeeded()
+                if width == 0 { file.textView.viewWillStartLiveResize() }
+            }
+            file.textView.viewDidEndLiveResize()
+        }
+        let inset = clip.contentInsets.left
+        #expect(inset > 0)
+        slide()
+        #expect(clip.bounds.minX == -inset)
+
+        clip.scroll(to: NSPoint(x: 100 - inset, y: 0))
+        file.reflectScrolledClipView(clip)
+        slide()
+        #expect(clip.bounds.minX == 100 - inset)
+    }
+
     @Test("Find opens the pane's find bar for the focused file")
     func findBar() throws {
         let (window, _, file) = try nestedFile(lines: 20)
@@ -184,6 +216,16 @@ struct DiffFileTextTests {
         #expect(finder.findBarView != nil)
         let searched = finder.contentView() === file.textView
         #expect(searched)
+
+        // SwiftUI puts the bar in the window after the finder shows it; its
+        // field must still end up with the keyboard.
+        let bar = try #require(finder.findBarView)
+        let host = DiffFindBar.Host()
+        host.controller = finder
+        host.addSubview(bar)
+        window.contentView?.addSubview(host)
+        let typing = (window.firstResponder as? NSView)?.isDescendant(of: bar) ?? false
+        #expect(typing)
     }
 }
 

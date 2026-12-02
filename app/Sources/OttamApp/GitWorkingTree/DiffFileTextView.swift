@@ -52,6 +52,9 @@ final class DiffFileScrollView: NSScrollView {
         gutter.scrollView = self
         gutter.textView = textView
         gutter.clipsToBounds = true
+        // Stays an accessibility element: a visible ruler that is not one
+        // makes AppKit's child list for the scroll view fail outright.
+        gutter.setAccessibilityLabel("Line numbers")
         verticalRulerView = gutter
         hasVerticalRuler = true
         rulersVisible = true
@@ -82,9 +85,54 @@ final class DiffFileScrollView: NSScrollView {
         fitTextWidth()
     }
 
+    /// How far the code is scrolled past the gutter, as the reader left it.
+    /// A pane sliding open passes through widths narrower than the ruler,
+    /// where AppKit drops the ruler's inset and the scroll origin with it;
+    /// restoring this keeps the code from coming back tucked under the gutter.
+    private var sidewaysOffset: CGFloat = 0
+    private var isLayingOut = false
+
+    /// The ruler's inset is in place and there is room beside it.
+    private var hasSteadyInset: Bool {
+        let inset = contentView.contentInsets.left
+        return inset == gutter.ruleThickness && contentView.bounds.width > inset
+    }
+
     override func tile() {
-        super.tile()
-        fitTextWidth()
+        keepingSidewaysOffset {
+            super.tile()
+            fitTextWidth()
+        }
+    }
+
+    override func layout() {
+        keepingSidewaysOffset { super.layout() }
+    }
+
+    /// Runs AppKit's own scrolling, such as the text view's caret scroll at
+    /// the end of a live resize, which ignores the ruler's inset, and then
+    /// puts the reader's sideways offset back.
+    func keepingSidewaysOffset(_ body: () -> Void) {
+        let wasLayingOut = isLayingOut
+        isLayingOut = true
+        body()
+        isLayingOut = wasLayingOut
+        restoreSidewaysOffset()
+    }
+
+    /// Scrolls outside layout are the reader's, or Find's, or selection's.
+    override func reflectScrolledClipView(_ clipView: NSClipView) {
+        super.reflectScrolledClipView(clipView)
+        guard !isLayingOut, hasSteadyInset else { return }
+        sidewaysOffset = clipView.bounds.minX + clipView.contentInsets.left
+    }
+
+    private func restoreSidewaysOffset() {
+        guard !isLayingOut, hasSteadyInset else { return }
+        let target = sidewaysOffset - contentView.contentInsets.left
+        guard contentView.bounds.minX != target else { return }
+        contentView.scroll(to: NSPoint(x: target, y: contentView.bounds.minY))
+        reflectScrolledClipView(contentView)
     }
 
     /// At least as wide as the visible area, so line backgrounds reach the
@@ -126,6 +174,15 @@ final class DiffFileScrollView: NSScrollView {
 final class DiffTextView: NSTextView {
     private(set) var diffText: DiffFileText?
     weak var finder: DiffFindController?
+
+    /// A split view's slide ends a live resize, and AppKit then scrolls the
+    /// caret into view past the gutter.
+    override func viewDidEndLiveResize() {
+        guard let scrollView = enclosingScrollView as? DiffFileScrollView else {
+            return super.viewDidEndLiveResize()
+        }
+        scrollView.keepingSidewaysOffset { super.viewDidEndLiveResize() }
+    }
 
     func configure() {
         isEditable = false
@@ -347,11 +404,8 @@ final class DiffGutterView: NSRulerView {
         image.draw(in: NSRect(x: x, y: band.midY - size.height / 2, width: size.width, height: size.height))
     }
 
-    // Line numbers are drawn, not interactive yet, and the text area already
-    // carries the file for assistive apps.
+    // Line numbers are drawn, not interactive yet.
     override func mouseDown(with event: NSEvent) {}
-
-    override func isAccessibilityElement() -> Bool { false }
 }
 
 /// The colors a line kind takes in the text and the gutter.
@@ -434,6 +488,17 @@ final class DiffFindController: NSObject, @MainActor NSTextFinderBarContainer {
         finder.noteClientStringWillChange()
     }
 
+    /// The finder focuses its field when it shows the bar, which is before
+    /// SwiftUI puts the bar in the window, leaving the keyboard with the
+    /// window; showing it again once it is there focuses the field, as a
+    /// second Find does. A pane coming back with the bar open leaves the
+    /// keyboard where the reader has it.
+    func findBarDidMoveToWindow(_ window: NSWindow) {
+        guard isFindBarVisible, let client else { return }
+        guard window.firstResponder === window || window.firstResponder === client else { return }
+        finder.performAction(.showFindInterface)
+    }
+
     /// The file under search changed text.
     func noteTextChanged(in textView: DiffTextView) {
         guard client === textView else { return }
@@ -447,9 +512,19 @@ struct DiffFindBar: NSViewRepresentable {
     let bar: NSView
 
     func makeNSView(context: Context) -> NSView {
-        let container = NSView()
+        let container = Host()
+        container.controller = controller
         container.addSubview(bar)
         return container
+    }
+
+    final class Host: NSView {
+        weak var controller: DiffFindController?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { controller?.findBarDidMoveToWindow(window) }
+        }
     }
 
     func updateNSView(_ container: NSView, context: Context) {
