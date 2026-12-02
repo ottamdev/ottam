@@ -34,11 +34,14 @@ In scope:
 - MCP server secrets and sign-in.
 - Ottam's GhosttyKit build: its manual-IO patch and the artifact
   `scripts/fetch-ghosttykit.sh` downloads.
+- How Ottam bundles and signs cua-driver: the pinned binary
+  `scripts/fetch-cua-driver.sh` downloads and the entitlements a release
+  signs it with.
 
 Out of scope:
 
 - Bugs in Claude Code, Codex, OpenCode, oh-my-pi, their ACP adapters, or
-  upstream Ghostty. Report those upstream, unless Ottam's handling is what
+  upstream Ghostty or cua-driver. Report those upstream, unless Ottam's handling is what
   makes them exploitable.
 - Actions an agent takes after you approved them, turned on **Always allow tool
   actions** for its conversation (delegated child conversations use the

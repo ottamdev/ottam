@@ -62,8 +62,10 @@ expect_name "Ottam Test · 1234567890👩‍💻…" "$test_root/$joined_emoji" 
 builder_root="$test_root/builder"
 mkdir -p "$builder_root/scripts"
 cp "$repo_root/scripts/build-app.sh" "$builder_root/scripts/build-app.sh"
-printf '#!/bin/sh\n' > "$builder_root/scripts/fetch-ghosttykit.sh"
-chmod +x "$builder_root/scripts/fetch-ghosttykit.sh"
+for fetch in fetch-ghosttykit.sh fetch-cua-driver.sh; do
+  printf '#!/bin/sh\n' > "$builder_root/scripts/$fetch"
+  chmod +x "$builder_root/scripts/$fetch"
+done
 for name in "Ottam Dev · 1234567890👩‍💻…" $'Ottam Dev\ndiagnostic'; do
   status=0
   LC_ALL=en_US.UTF-8 /bin/bash "$builder_root/scripts/build-app.sh" \

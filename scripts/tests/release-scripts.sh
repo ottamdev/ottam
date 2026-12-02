@@ -85,8 +85,10 @@ builder="$test_root/builder"
 mkdir -p "$builder/scripts/lib"
 cp "$repo_root/scripts/build-app.sh" "$builder/scripts/"
 cp "$repo_root/scripts/lib/release-version.sh" "$builder/scripts/lib/"
-printf '#!/bin/sh\n' > "$builder/scripts/fetch-ghosttykit.sh"
-chmod +x "$builder/scripts/fetch-ghosttykit.sh"
+for fetch in fetch-ghosttykit.sh fetch-cua-driver.sh; do
+  printf '#!/bin/sh\n' > "$builder/scripts/$fetch"
+  chmod +x "$builder/scripts/$fetch"
+done
 
 build_app() {
   /bin/bash "$builder/scripts/build-app.sh" --skip-build "$@"
@@ -242,6 +244,7 @@ app="$test_root/Fake.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp /usr/bin/true "$app/Contents/MacOS/Ottam"
 cp /usr/bin/true "$app/Contents/MacOS/ottam-core"
+cp /usr/bin/true "$app/Contents/MacOS/cua-driver"
 sparkle="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
 for helper in XPCServices/Installer.xpc/Contents/MacOS/Installer \
   XPCServices/Downloader.xpc/Contents/MacOS/Downloader \

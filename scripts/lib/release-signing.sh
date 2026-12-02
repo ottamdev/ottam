@@ -15,6 +15,7 @@ release_nested_code() {
   echo "$RELEASE_SPARKLE/Versions/B/Updater.app"
   echo "$RELEASE_SPARKLE"
   echo "Contents/MacOS/ottam-core"
+  echo "Contents/MacOS/cua-driver"
 }
 
 # Sparkle signs its Downloader service keeping whatever entitlements upstream
@@ -22,6 +23,16 @@ release_nested_code() {
 # change surfaces as a failed release rather than shipping silently.
 release_preserves_entitlements() {
   [ "$1" = "$RELEASE_SPARKLE/Versions/B/XPCServices/Downloader.xpc" ]
+}
+
+# Prints the repository-relative entitlements file a nested entry is signed
+# with, or nothing when it carries none. The hardened cua-driver needs
+# upstream's Apple Events and screen-capture entitlements; the fetch refuses a
+# pin whose set differs from this file.
+release_nested_entitlements() {
+  if [ "$1" = "Contents/MacOS/cua-driver" ]; then
+    echo "app/Signing/cua-driver.entitlements"
+  fi
 }
 
 # Binaries Ottam builds itself, checked for leaked build-machine paths.

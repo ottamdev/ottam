@@ -91,6 +91,19 @@ entitlement and still prompt.
 There are no JIT or library-validation exceptions; add one only when a failing
 case proves the need (`app/Signing/Ottam.entitlements`).
 
+The computer-use driver ships in the bundle at a pinned version
+(2026-11-30), so each driver bump is a tested app release and nothing
+downloads at runtime. Only the `cua-driver` executable ships, at
+`Contents/MacOS/cua-driver` beside `ottam-core`, thinned to the app's
+architectures. A release re-signs it with Ottam's identity and keeps the
+entitlements upstream signs it with (Apple events and screen capture), so the
+hardened driver runs as upstream tests it. It is the one nested binary with
+entitlements, and the fetch refuses a pin whose set differs
+(`app/Signing/cua-driver.entitlements`).
+GitHub labels every `cua-driver-rs-v*` release a pre-release; upstream treats a
+plain SemVer tag as stable, so pins take the latest one
+(`scripts/fetch-cua-driver.sh`).
+
 ## Current Limits
 
 There is no persistent broker or multi-client daemon. A second process cannot

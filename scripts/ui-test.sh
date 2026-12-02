@@ -266,9 +266,11 @@ build_isolated_source_app() {
         "$ROOT_DIR/backend/Cargo.lock" \
         "$ROOT_DIR/backend/crates" \
         "$ROOT_DIR/scripts/build-app.sh" \
+        "$ROOT_DIR/scripts/fetch-cua-driver.sh" \
         "$ROOT_DIR/THIRD_PARTY_NOTICES.md"
       fingerprint_metadata \
-        "$ROOT_DIR/app/Vendor/ottam-ghostty/.artifact_tag"
+        "$ROOT_DIR/app/Vendor/ottam-ghostty/.artifact_tag" \
+        "$ROOT_DIR/app/Vendor/cua-driver/.artifact_tag"
       swift --version 2>&1
       rustc --version
       printf '%s\n' "$SOURCE_APP_CONFIGURATION"

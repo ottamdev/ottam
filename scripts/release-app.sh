@@ -208,11 +208,14 @@ build_and_sign() {
   [ -z "$FEED_URL" ] || inject_update_feed "$app" "$FEED_URL"
 
   xattr -cr "$app"
-  local preserve_args
+  local preserve_args nested_entitlements
   while read -r relative_path; do
     preserve_args=()
+    nested_entitlements="$(release_nested_entitlements "$relative_path")"
     if release_preserves_entitlements "$relative_path"; then
       preserve_args=(--preserve-metadata=entitlements)
+    elif [ -n "$nested_entitlements" ]; then
+      preserve_args=(--entitlements "$ROOT_DIR/$nested_entitlements")
     fi
     codesign --force --options runtime --timestamp \
       "${preserve_args[@]+"${preserve_args[@]}"}" --sign "$identity" "$app/$relative_path"

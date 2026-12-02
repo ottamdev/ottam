@@ -186,6 +186,30 @@ IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## Computer use
+
+### cua-driver
+
+`Contents/MacOS/cua-driver` is the
+[Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver)
+executable, unmodified apart from architecture thinning and re-signing. MIT
+License, Copyright (c) 2025 Cua AI, Inc.
+
+Cua Driver credits these MIT-licensed projects in its
+[third-party notices](https://github.com/trycua/cua/blob/main/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md):
+
+- [yabai](https://github.com/koekeishiya/yabai): Copyright (c) 2019 Åsmund
+  Vikane.
+- [QuickJS-ng](https://github.com/quickjs-ng/quickjs): Copyright (c)
+  2017-2026 Fabrice Bellard; (c) 2017-2024 Charlie Gordon; (c) 2023-2026 Ben
+  Noordhuis; (c) 2023-2026 Saúl Ibarra Corretgé.
+- [rquickjs](https://github.com/DelSkayn/rquickjs): Copyright (c) 2020 Mees
+  Delzenne; (c) 2025 Rquickjs Contributors.
+- [trope-cua](https://github.com/voctory/trope-cua): Copyright (c) 2026 Victor
+  Vannara.
+- [T3 Code](https://github.com/pingdotgg/t3code): Copyright (c) 2026 T3 Tools
+  Inc.
+
 ## Fonts
 
 ### Hack Nerd Font Mono
