@@ -318,9 +318,9 @@ struct ComputerUseDaemonTests {
         let rig = Rig()
         rig.host.readyError = ComputerUseDaemonError.notReady("no socket")
         await rig.daemon.setEnabled(true)
-        try await eventually {
+        try await eventually({
             await rig.reports.reports.last?.failure == "the daemon did not become ready: no socket"
-        }
+        }, describe: rig.describe)
         rig.host.readyError = nil
         await rig.daemon.setEnabled(true)
         try await eventually { await rig.reports.values.last == Rig.socket }
@@ -367,10 +367,10 @@ struct ComputerUseDaemonTests {
         let rig = Rig()
         rig.host.readyError = ComputerUseDaemonError.notReady("no socket")
         await rig.daemon.setEnabled(true)
-        try await eventually {
+        try await eventually({
             if case .failed = rig.daemon.state { return true }
             return false
-        }
+        }, describe: rig.describe)
         #expect(rig.host.delays == ComputerUseDaemon.restartDelays)
         #expect(rig.host.processes.count == ComputerUseDaemon.restartDelays.count + 1)
         let allKilled = rig.host.processes.allSatisfy { $0.killed }
@@ -563,6 +563,13 @@ extension ComputerUseDaemonTests {
                 now: { clock.now }
             )
         }
+
+        /// What a failed wait saw last.
+        func describe() async -> String {
+            let reports = await reports.reports.map { "\($0.socket ?? "nil")/\($0.failure ?? "-")" }
+            return "state \(daemon.state), processes \(host.processes.count), delays \(host.delays), "
+                + "events \(host.events), reports \(reports)"
+        }
     }
 }
 
@@ -607,16 +614,28 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
     private var _delays: [Double] = []
     private var _processes: [FakeProcess] = []
     private var _launches: [ComputerUseDaemonLaunch] = []
-    var readyError: ComputerUseDaemonError?
+    private var _readyError: ComputerUseDaemonError?
     private var _screenRecording: Bool?
+    private var _stubborn = false
+    private var _slowKill = false
+    var readyError: ComputerUseDaemonError? {
+        get { lock.withLock { _readyError } }
+        set { lock.withLock { _readyError = newValue } }
+    }
     /// The daemon's Screen Recording reading; nil fails the check.
     var screenRecording: Bool? {
         get { lock.withLock { _screenRecording } }
         set { lock.withLock { _screenRecording = newValue } }
     }
-    var stubborn = false
+    var stubborn: Bool {
+        get { lock.withLock { _stubborn } }
+        set { lock.withLock { _stubborn = newValue } }
+    }
     /// SIGKILL marks the process killed but it exits only on `finishExit`.
-    var slowKill = false
+    var slowKill: Bool {
+        get { lock.withLock { _slowKill } }
+        set { lock.withLock { _slowKill = newValue } }
+    }
 
     private var _events: [String] = []
     var prepared: [String] { lock.withLock { _prepared } }
@@ -645,7 +664,7 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
     ) throws -> any ComputerUseDaemonProcess {
         lock.withLock {
             let process = FakeProcess(
-                pid: Int32(_processes.count + 1), stubborn: stubborn, slowKill: slowKill, onExit: onExit
+                pid: Int32(_processes.count + 1), stubborn: _stubborn, slowKill: _slowKill, onExit: onExit
             )
             _processes.append(process)
             _launches.append(launch)
@@ -736,15 +755,35 @@ final class FakeProcess: ComputerUseDaemonProcess, @unchecked Sendable {
 
 /// Polls `condition` until it holds. The deadline is generous: under the full
 /// parallel suite the main actor and the cooperative pool are both contended.
+/// A failure says how often the condition ran and the longest wait for it or
+/// between checks, telling a starved poll from state that never changed;
+/// `describe` adds the state it saw last.
 func eventually(
     _ condition: @escaping () async -> Bool,
+    describe: (() async -> String)? = nil,
     sourceLocation: SourceLocation = #_sourceLocation
 ) async throws {
-    let deadline = ContinuousClock.now + .seconds(20)
+    let start = ContinuousClock.now
+    let deadline = start + .seconds(20)
+    var checks = 0
+    var slowestCheck = Duration.zero
+    var longestGap = Duration.zero
+    var lastCheck = start
     while ContinuousClock.now < deadline {
-        if await condition() { return }
+        let before = ContinuousClock.now
+        longestGap = max(longestGap, before - lastCheck)
+        let held = await condition()
+        lastCheck = ContinuousClock.now
+        slowestCheck = max(slowestCheck, lastCheck - before)
+        checks += 1
+        if held { return }
         try await Task.sleep(for: .milliseconds(5))
     }
+    let state = await describe?() ?? ""
     // Throws, so a caller that indexes what it waited for never traps.
-    try #require(Bool(false), "condition never held", sourceLocation: sourceLocation)
+    try #require(
+        Bool(false),
+        "condition never held: \(checks) checks, slowest \(slowestCheck), longest gap \(longestGap); \(state)",
+        sourceLocation: sourceLocation
+    )
 }
