@@ -121,6 +121,9 @@ struct Grant {
     /// and servers each was granted.
     pending: HashMap<u64, (WorkspaceID, Vec<McpServerID>)>,
     leases: HashMap<(McpServerID, WorkspaceID), McpLease>,
+    /// Core's own paths any mint of the token was given, which hold no
+    /// lease. A shared token keeps them while it lives.
+    unleased: Vec<McpServerID>,
 }
 
 impl Grant {
@@ -180,7 +183,7 @@ impl Grant {
         let mut servers: Vec<McpServerID> = Vec::new();
         let granted = self.leases.keys().map(|(server_id, _)| server_id);
         let pending = self.pending.values().flat_map(|(_, servers)| servers);
-        for server_id in granted.chain(pending) {
+        for server_id in granted.chain(pending).chain(&self.unleased) {
             if !servers.contains(server_id) {
                 servers.push(server_id.clone());
             }
@@ -228,6 +231,9 @@ pub(crate) struct GrantRequest {
     pub(crate) scope: TokenScope,
     /// One lease per server the session's entries name.
     pub(crate) leases: Vec<(McpServerID, McpLease)>,
+    /// Core's own paths the entries name that check the token's servers,
+    /// and hold no lease.
+    pub(crate) unleased: Vec<McpServerID>,
 }
 
 #[derive(Clone, Default)]
@@ -271,6 +277,11 @@ impl McpTokens {
             Some(token) => {
                 let grant = grants.get_mut(&token).expect("found above");
                 grant.pending.insert(mint, pending);
+                for server_id in request.unleased {
+                    if !grant.unleased.contains(&server_id) {
+                        grant.unleased.push(server_id);
+                    }
+                }
                 token
             }
             None => {
@@ -294,6 +305,7 @@ impl McpTokens {
                         sessions: BTreeMap::new(),
                         pending: HashMap::from([(mint, pending)]),
                         leases: HashMap::new(),
+                        unleased: request.unleased,
                     },
                 );
                 token

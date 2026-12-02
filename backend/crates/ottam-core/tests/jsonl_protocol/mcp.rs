@@ -159,7 +159,8 @@ fn sent_entries(runtime: &crate::support::FakeAcpRuntime, method: &str) -> Vec<V
 }
 
 /// The entry named `name`, after checking the session was sent exactly
-/// Ottam's own server and `name`.
+/// Ottam's own server and `name`: no app hosts a computer-use daemon for
+/// these cores, so no `computer` entry either.
 #[cfg(unix)]
 fn only_entry<'a>(entries: &'a Value, name: &str) -> &'a Value {
     let entries = entries.as_array().expect("entries");

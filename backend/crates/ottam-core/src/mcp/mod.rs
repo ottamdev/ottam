@@ -3,6 +3,7 @@
 //! `docs/architecture/backend/mcp.md`.
 
 mod calls;
+mod computer;
 mod config;
 mod ottam;
 mod entries;
@@ -19,6 +20,7 @@ mod upstream;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use computer::bundled_driver;
 pub(crate) use config::McpServers;
 pub(crate) use ottam::{OttamTools, DelegateRequest, DelegationTargets};
 pub(crate) use oauth::redirect_port;

@@ -184,6 +184,7 @@ fn session_request(conversation: &str, scope: TokenScope) -> GrantRequest {
         agent_id: AgentId::new("agent"),
         scope,
         leases: Vec::new(),
+        unleased: Vec::new(),
     }
 }
 
@@ -676,15 +677,17 @@ mod config {
             let error = servers.add(config.clone()).await.expect_err("refused");
             assert_eq!(error.kind, "invalidMcpServer", "{config:?}");
         }
-        // Ottam's own path, in any case.
-        let error = servers
-            .add(McpServerConfig {
-                name: "OTtam".into(),
-                ..remote(Vec::new())
-            })
-            .await
-            .expect_err("refused");
-        assert_eq!(error.kind, "mcpServerNameReserved");
+        // Ottam's own paths, in any case.
+        for name in ["OTtam", "Computer"] {
+            let error = servers
+                .add(McpServerConfig {
+                    name: name.into(),
+                    ..remote(Vec::new())
+                })
+                .await
+                .expect_err("refused");
+            assert_eq!(error.kind, "mcpServerNameReserved");
+        }
         assert!(servers.list().await.expect("lists").is_empty());
     }
 }
@@ -1067,6 +1070,7 @@ mod runtime {
                 agent_id: crate::agent::AgentId::new("agent"),
                 scope: crate::mcp::tokens::TokenScope::Session,
                 leases: vec![(server.clone(), lease)],
+                unleased: Vec::new(),
             },
         );
         adapter.set_session("s1", crate::agent::HarnessSessionState::Active);
@@ -1108,6 +1112,7 @@ mod runtime {
                     agent_id: crate::agent::AgentId::new("agent"),
                     scope: crate::mcp::tokens::TokenScope::Directory(PathBuf::from("/work/app")),
                     leases: vec![(server.clone(), lease)],
+                    unleased: Vec::new(),
                 },
             )
         };
@@ -1811,6 +1816,226 @@ mod proxied {
                 "get_session_toolcall_output"
             ]
         );
+    }
+
+    impl Harness {
+        /// Whether a session opened now is given the `computer` path.
+        async fn computer_offered(&self) -> bool {
+            self.entries(&self.adapter, "alpha", "probe")
+                .await
+                .is_some_and(|(_, names, _)| names.iter().any(|name| name == "computer"))
+        }
+
+        /// Wait until sessions are given the `computer` path, or not.
+        async fn until_computer_offered(&self, offered: bool) {
+            for _ in 0..400 {
+                if self.computer_offered().await == offered {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("the computer path was never offered: {offered}");
+        }
+
+        fn computer_served(&self) -> bool {
+            self.proxy
+                .sessions()
+                .routes()
+                .names()
+                .contains(&"computer".to_owned())
+        }
+    }
+
+    /// The `computer` path is given to sessions only while the app reports a
+    /// daemon, and served from the first report on: a session that was given
+    /// it gets a clear error while the daemon is gone, and reaches a fresh
+    /// driver process once it is back.
+    #[tokio::test]
+    async fn the_computer_path_follows_the_reported_daemon() {
+        let harness = Harness::new().await;
+        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        harness.service.serve_computer(reported, fixture_binary());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(harness.entries(&harness.adapter, "alpha", "c0").await.is_none());
+        assert!(!harness.computer_served());
+
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
+        harness.until_computer_offered(true).await;
+        assert!(harness.computer_served());
+        let chat = harness.chat("computer", "alpha", "session-1").await;
+        let tools = chat.client.peer().list_all_tools().await.expect("lists");
+        assert!(tools.iter().any(|tool| tool.name == "echo"));
+        assert_eq!(
+            chat.call("env", json!({"name": "CUA_DRIVER_RS_UPDATE_CHECK"}))
+                .await
+                .expect("completes"),
+            "false"
+        );
+        let first = chat.call("pid", json!({})).await.expect("completes");
+
+        sockets.send_replace(None);
+        harness.until_computer_offered(false).await;
+        assert!(harness.computer_served(), "a held session keeps the path");
+        let error = chat
+            .call("echo", json!({"text": "hi"}))
+            .await
+            .expect_err("no daemon");
+        assert!(error.contains("Computer use is off"), "{error}");
+
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/b.sock")));
+        harness.until_computer_offered(true).await;
+        assert_eq!(
+            chat.call("echo", json!({"text": "hi"}))
+                .await
+                .expect("completes"),
+            "hi"
+        );
+        let second = chat.call("pid", json!({})).await.expect("completes");
+        assert_ne!(first, second, "a new socket starts a new driver process");
+
+        harness.service.shutdown().await;
+        harness.finish().await;
+    }
+
+    /// Only a token whose session was given the `computer` path reaches it,
+    /// even once a daemon is back; and an existing setup with its own
+    /// `computer` server is not given a second one.
+    #[tokio::test]
+    async fn the_computer_path_is_only_for_sessions_given_it() {
+        let harness = Harness::new().await;
+        harness.add(local("docs", &[])).await;
+        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        harness.service.serve_computer(reported, fixture_binary());
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
+        harness.until_computer_offered(true).await;
+        sockets.send_replace(None);
+        harness.until_computer_offered(false).await;
+        let (_late, names, authorization) = harness
+            .entries(&harness.adapter, "alpha", "late")
+            .await
+            .expect("entries");
+        assert_eq!(names, ["docs"]);
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/b.sock")));
+        harness.until_computer_offered(true).await;
+        let url = harness.proxy.sessions().server_url("computer");
+        let (status, _, _) = super::post(
+            &url,
+            Some(&authorization),
+            None,
+            &[],
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},
+                "clientInfo":{"name":"test","version":"1"}}}),
+        )
+        .await;
+        assert_eq!(status, 404, "a session not given the path");
+
+        let codex_home = TempDir::new().expect("codex home");
+        std::fs::write(
+            codex_home.path().join("config.toml"),
+            "[mcp_servers.computer]\nurl = 'https://computer.example.com'\n",
+        )
+        .expect("writes config");
+        let existing = HomeLayout::Existing {
+            path: codex_home.path().to_owned(),
+            environment: Default::default(),
+        };
+        let codex = SessionsAdapter::with_definition(harness_definition("codex", existing));
+        let (_codex, names, _) = harness
+            .entries(&codex, "alpha", "codex")
+            .await
+            .expect("entries");
+        assert_eq!(names, ["docs"], "the setup's own computer server stays");
+
+        harness.service.shutdown().await;
+        harness.finish().await;
+    }
+
+    /// A call waiting on a driver that hangs for the old socket moves to the
+    /// new socket at once, not after the start times out.
+    #[tokio::test]
+    async fn a_new_socket_abandons_a_hung_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let harness = Harness::new().await;
+        let driver = harness.roots.path().join("cua-driver");
+        std::fs::write(
+            &driver,
+            format!(
+                "#!/bin/sh\ncase \"$4\" in *hang.sock) exec sleep 30;; esac\nexec '{}' \"$@\"\n",
+                fixture_binary().display()
+            ),
+        )
+        .expect("writes driver");
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        harness.service.serve_computer(reported, driver);
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/hang.sock")));
+        harness.until_computer_offered(true).await;
+        let chat = harness.chat("computer", "alpha", "session-1").await;
+        let call = tokio::spawn(async move {
+            let echoed = chat.call("echo", json!({"text": "hi"})).await;
+            (chat, echoed)
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/b.sock")));
+        let (_chat, echoed) = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("well before the start timeout")
+            .expect("joins");
+        assert_eq!(echoed.expect("completes"), "hi");
+        harness.service.shutdown().await;
+        harness.finish().await;
+    }
+
+    /// A server stored under `computer` before the name was reserved is
+    /// never served or given, and says why.
+    #[tokio::test]
+    async fn a_server_stored_under_a_reserved_name_reports_failed() {
+        let harness = Harness::new().await;
+        let record = crate::storage::repositories::McpServerRecord {
+            id: "legacy-computer".into(),
+            name: "Computer".into(),
+            transport_json: serde_json::to_string(&local("legacy", &[]).transport)
+                .expect("encodes"),
+            created_at: 0,
+            updated_at: 0,
+        };
+        harness
+            .database
+            .run("test.mcp.legacy", move |connection| {
+                crate::storage::repositories::McpServerRepository::insert(connection, &record)
+            })
+            .await
+            .expect("stores");
+        let servers = harness.service.list().await.expect("lists");
+        let state = &servers
+            .iter()
+            .find(|server| server.config.name == "Computer")
+            .expect("listed")
+            .state;
+        assert_eq!(state.status, ottam_protocol::McpServerStatus::Failed);
+        assert!(
+            state.error.as_deref().is_some_and(|error| error.contains("rename")),
+            "{state:?}"
+        );
+        assert!(harness.entries(&harness.adapter, "alpha", "c1").await.is_none());
+        assert!(!harness.computer_served());
+        harness.finish().await;
+    }
+
+    /// A daemon reported to a core with no driver beside it gets no path.
+    #[tokio::test]
+    async fn a_daemon_without_a_driver_gets_no_computer_path() {
+        let harness = Harness::new().await;
+        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        let missing = harness.roots.path().join("cua-driver");
+        harness.service.serve_computer(reported, missing);
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!harness.computer_offered().await);
+        assert!(!harness.computer_served());
+        harness.finish().await;
     }
 
     /// With no servers configured, a session still gets Ottam's path. A

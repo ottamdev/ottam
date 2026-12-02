@@ -4,6 +4,7 @@
 //! too, and a server's tokens go with it.
 
 use super::calls::{self, CallOrigin, UpstreamEvents};
+use super::computer::{computer_server_id, ComputerEndpoint, COMPUTER_ROUTE};
 use super::config::McpServers;
 use super::ottam::{OttamEndpoint, OttamTools, OTTAM_ROUTE};
 use super::entries;
@@ -20,7 +21,8 @@ use crate::agent::{
 use crate::core_error::CoreError;
 use ottam_protocol::{
     ConversationID, McpImportCandidatesResult, McpImportSource, McpServerConfig, McpServerID,
-    McpServerSummary, McpServerTransport, McpSignInFinishedParams, McpSignInOutcome,
+    McpServerState, McpServerStatus, McpServerSummary, McpServerTransport,
+    McpSignInFinishedParams, McpSignInOutcome,
     McpSignInResult, WorkspaceID,
 };
 use futures::future::BoxFuture;
@@ -45,6 +47,12 @@ struct ProxyLink {
     sessions: McpSessions,
     /// Whether the `ottam` path is served, so every session is given it.
     ottam: std::sync::atomic::AtomicBool,
+    /// The `computer` path, given to sessions while a daemon is reported.
+    computer: OnceLock<ComputerEndpoint>,
+    /// Whether the `computer` path is served: from the first reported
+    /// daemon on, so sessions that were given it get a clear error, not a
+    /// 404, while no daemon runs.
+    computer_served: std::sync::atomic::AtomicBool,
     /// One sync at a time, each reading the list once it holds this, so the
     /// last to run reflects every change already committed.
     sync: tokio::sync::Mutex<()>,
@@ -81,6 +89,9 @@ impl McpService {
     /// local process has been reaped.
     pub(crate) async fn shutdown(&self) {
         self.sign_ins.shutdown().await;
+        if let Some(computer) = self.proxy.get().and_then(|proxy| proxy.computer.get()) {
+            computer.shutdown().await;
+        }
         self.runtime.shutdown().await;
     }
 
@@ -104,6 +115,8 @@ impl McpService {
         let _ = self.proxy.set(ProxyLink {
             sessions,
             ottam: std::sync::atomic::AtomicBool::new(false),
+            computer: OnceLock::new(),
+            computer_served: std::sync::atomic::AtomicBool::new(false),
             sync: tokio::sync::Mutex::new(()),
         });
         self.sync_routes().await?;
@@ -125,6 +138,65 @@ impl McpService {
         }
     }
 
+    /// Serve cua-driver's tools on the reserved `computer` path through
+    /// whichever daemon socket `sockets` holds, running `driver`. The path
+    /// is served from the first socket on, and given to sessions opened
+    /// while there is one. Needs [`Self::attach_proxy`].
+    pub(crate) fn serve_computer(
+        &self,
+        mut sockets: tokio::sync::watch::Receiver<Option<PathBuf>>,
+        driver: PathBuf,
+    ) {
+        let Some(proxy) = self.proxy.get() else {
+            return;
+        };
+        let computer = proxy
+            .computer
+            .get_or_init(|| ComputerEndpoint::new(driver))
+            .clone();
+        let service = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let socket = sockets.borrow_and_update().clone();
+                let socket = socket.filter(|_| {
+                    let present = computer.driver().is_file();
+                    if !present {
+                        tracing::warn!(
+                            driver = %computer.driver().display(),
+                            "a computer-use daemon was reported, but cua-driver is not beside core"
+                        );
+                    }
+                    present
+                });
+                if socket.is_some() {
+                    service.serve_computer_route(&computer).await;
+                }
+                computer.set_socket(socket).await;
+                tokio::select! {
+                    changed = sockets.changed() => if changed.is_err() { break },
+                    () = computer.closed().cancelled() => break,
+                }
+            }
+        });
+    }
+
+    /// Put the `computer` path on the proxy, once.
+    async fn serve_computer_route(&self, computer: &ComputerEndpoint) {
+        let Some(proxy) = self.proxy.get() else {
+            return;
+        };
+        let _sync = proxy.sync.lock().await;
+        if !proxy
+            .computer_served
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            proxy
+                .sessions
+                .routes()
+                .insert(COMPUTER_ROUTE, Arc::new(computer.clone()));
+        }
+    }
+
     /// Try each remote server without stored tokens once, in the
     /// background, so one that needs a sign-in shows signed out from
     /// launch, as it did when added, rather than not started.
@@ -134,7 +206,10 @@ impl McpService {
             let Ok(list) = servers.list().await else {
                 return;
             };
-            for server in list.into_iter().filter(|server| is_remote(&server.config)) {
+            let probed = list.into_iter().filter(|server| {
+                is_remote(&server.config) && !super::config::is_reserved_name(&server.config.name)
+            });
+            for server in probed {
                 if !servers.oauth(&server.server_id).signed_in().await {
                     runtime.probe(&server.server_id).await;
                 }
@@ -175,7 +250,11 @@ impl McpService {
             })
             .collect();
         let ottam = proxy.ottam.load(std::sync::atomic::Ordering::Acquire);
-        if servers.is_empty() && !ottam {
+        let mut computer = proxy
+            .computer
+            .get()
+            .is_some_and(ComputerEndpoint::is_available);
+        if servers.is_empty() && !ottam && !computer {
             return None;
         }
         let definition = session.adapter.definition();
@@ -183,7 +262,7 @@ impl McpService {
             .instance
             .as_ref()
             .map(|instance| &instance.home)
-            .filter(|_| !servers.is_empty())
+            .filter(|_| !servers.is_empty() || computer)
         {
             let (harness, path, environment, cwd) = (
                 definition.harness_id().to_owned(),
@@ -200,6 +279,12 @@ impl McpService {
             .await
             .unwrap_or_default();
             servers.retain(|server| !native.has(&server.config));
+            // A setup's own `computer` server keeps its name; two entries
+            // under one name would clash in the agent.
+            computer &= !native.has_name(COMPUTER_ROUTE);
+            if servers.is_empty() && !ottam && !computer {
+                return None;
+            }
         }
         let roots = match self.servers.workspace_roots(&session.workspace_id).await {
             Ok(roots) if !roots.is_empty() => roots,
@@ -212,6 +297,11 @@ impl McpService {
         let mut names = Vec::new();
         if ottam {
             names.push(OTTAM_ROUTE.to_owned());
+        }
+        let mut unleased = Vec::new();
+        if computer {
+            names.push(COMPUTER_ROUTE.to_owned());
+            unleased.push(computer_server_id());
         }
         let mut leases = Vec::new();
         for server in servers {
@@ -242,6 +332,7 @@ impl McpService {
                 agent_id: session.agent_id,
                 scope,
                 leases,
+                unleased,
             },
         )
     }
@@ -429,6 +520,17 @@ impl McpService {
     }
 
     async fn with_state(&self, mut server: McpServerSummary) -> McpServerSummary {
+        if super::config::is_reserved_name(&server.config.name) {
+            // Stored before the name was reserved: never served, so say why.
+            server.state = McpServerState {
+                status: McpServerStatus::Failed,
+                error: Some(format!(
+                    "The name {} is now Ottam's own; rename this server to use it",
+                    server.config.name.to_ascii_lowercase()
+                )),
+            };
+            return server;
+        }
         server.state = self.runtime.state(&server.server_id);
         if is_remote(&server.config) {
             server.signed_in = self.oauth(&server.server_id).signed_in().await;
@@ -446,12 +548,18 @@ impl McpService {
         let servers = self.servers.list().await?;
         let routes = proxy.sessions.routes();
         let served = routes.served();
-        // Ottam's own path stays; a server stored under its name before
-        // the name was reserved is not served.
+        // Ottam's own paths stay; a server stored under one of their names
+        // before the name was reserved is not served.
         let mut names = BTreeSet::from([OTTAM_ROUTE.to_owned()]);
+        if proxy
+            .computer_served
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            names.insert(COMPUTER_ROUTE.to_owned());
+        }
         for server in servers {
             let name = server.config.name;
-            if name.eq_ignore_ascii_case(OTTAM_ROUTE) {
+            if super::config::is_reserved_name(&name) {
                 continue;
             }
             if served.get(&name) != Some(&Some(server.server_id.clone())) {

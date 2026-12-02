@@ -38,8 +38,9 @@ primary; its focus ends when it disconnects.
 Core does not own the computer-use daemon. The app spawns it and reports its
 socket with `computerUse.daemonChanged`; Core keeps only the last socket its
 primary connection, normally the app, reported and refuses reports from
-attached clients. An app-less Core has none unless its primary reports one
-(`server/computer_use.rs`).
+attached clients, and serves the MCP proxy's `computer` route through it
+([MCP › Computer Use](mcp.md#computer-use)). An app-less Core has none unless
+its primary reports one (`server/computer_use.rs`).
 
 ## Release Contents
 

@@ -44,6 +44,11 @@ impl NativeServers {
             }
     }
 
+    /// Whether the setup defines a server named `name`.
+    pub(crate) fn has_name(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
     fn add(&mut self, name: &str, signature: Option<Signature>) {
         self.names
             .insert(name.split_whitespace().collect::<Vec<_>>().join("_"));
