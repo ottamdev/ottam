@@ -246,66 +246,38 @@ struct FileDiffBody: View {
 
 // MARK: - Sticky file header
 
-/// The header's disclosure chevron: a hit area larger than the glyph that
-/// highlights on hover, as toolbar buttons do. The system accessory bar
-/// style draws a wide capsule even at rest. A button takes clicks only
-/// inside its laid-out frame, so the header makes room for the full square.
-private struct DisclosureButtonStyle: ButtonStyle {
-    static let side: CGFloat = 22
-
-    func makeBody(configuration: Configuration) -> some View {
-        Highlight(configuration: configuration)
-    }
-
-    private struct Highlight: View {
-        let configuration: Configuration
-        @State private var isHovered = false
-
-        private let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
-
-        var body: some View {
-            configuration.label
-                .frame(width: DisclosureButtonStyle.side, height: DisclosureButtonStyle.side)
-                .background {
-                    if configuration.isPressed {
-                        shape.fill(.tertiary)
-                    } else if isHovered {
-                        shape.fill(.quaternary)
-                    }
-                }
-                .contentShape(shape)
-                .onHover { isHovered = $0 }
-        }
-    }
-}
-
+/// A file's header. When the file has a line diff, the whole row is its
+/// disclosure button, so a click anywhere on it collapses or expands it.
 struct FileSectionHeader: View {
     let file: CoreDiffFile
     let isCollapsed: Bool
     let canExpand: Bool
     let toggle: () -> Void
 
+    /// The disclosure glyph's square, which takes the room of the row's
+    /// leading padding and the gap before the icon.
+    private static let disclosureSide: CGFloat = 22
+
     var body: some View {
+        if canExpand {
+            Button(action: toggle) { row }
+                .buttonStyle(.plain)
+                .accessibilityLabel(file.path)
+                .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+                .accessibilityHint(isCollapsed ? "Expands the file" : "Collapses the file")
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
         let state = DiffFileDisplayState(file: file)
-        HStack(spacing: 8) {
-            // The chevron's square takes the room of the header's leading
-            // padding and the gap before the icon, so neither moves.
+        return HStack(spacing: 8) {
             HStack(spacing: 4) {
-                if canExpand {
-                    Button(action: toggle) {
-                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(ReviewColors.secondaryText)
-                    }
-                    .buttonStyle(DisclosureButtonStyle())
-                    .accessibilityLabel(isCollapsed ? "Expand file" : "Collapse file")
-                } else {
-                    Image(systemName: "minus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(ReviewColors.tertiaryText)
-                        .frame(width: DisclosureButtonStyle.side)
-                        .help("No line diff to expand")
-                }
+                Image(systemName: disclosureSymbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(canExpand ? ReviewColors.secondaryText : ReviewColors.tertiaryText)
+                    .frame(width: Self.disclosureSide, height: Self.disclosureSide)
 
                 Image(systemName: icon.symbol)
                     .font(.system(size: 12))
@@ -345,7 +317,12 @@ struct FileSectionHeader: View {
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ReviewColors.fileHeaderBackground)
-        .help(helpText(state: state))
+        .contentShape(Rectangle())
+    }
+
+    private var disclosureSymbol: String {
+        guard canExpand else { return "minus" }
+        return isCollapsed ? "chevron.right" : "chevron.down"
     }
 
     private var icon: (symbol: String, color: Color) {
@@ -365,24 +342,6 @@ struct FileSectionHeader: View {
         case "go": return ("curlybraces", .blue)
         case "json", "plist", "yaml", "yml": return ("curlybraces.square", .purple)
         default: return ("doc", ReviewColors.secondaryText)
-        }
-    }
-
-    private func helpText(state: DiffFileDisplayState) -> String {
-        switch state {
-        case .renamed(let oldPath):
-            if let oldPath, !oldPath.isEmpty {
-                return "Renamed from \(oldPath) to \(file.path)"
-            }
-            return "Renamed \(file.path)"
-        case .deleted:
-            return "Deleted \(file.path)"
-        case .added:
-            return "Added \(file.path)"
-        case .modified:
-            return file.path
-        case .other(let status):
-            return "\(status.capitalized) \(file.path)"
         }
     }
 }
