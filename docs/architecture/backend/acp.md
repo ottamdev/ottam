@@ -202,9 +202,10 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   profile disables the CLI's shared background service (`config/service.json`;
   fixed port 49374 would mix profiles' sign-ins). At 2.0.27: plan mode not
   enforced, write/patch emit no diffs, slash output doesn't stream.
-- Oh-My-Pi mounts MCP tools as devices (`write xd://<tool>`);
-  `agent/acp/xd_devices.rs` rewrites them to `mcp__<server>_<tool>` calls
-  stamped `ottamDeviceCall` so they never count as file changes. It disables
+- Oh-My-Pi 19 runs MCP tools as shell commands (`mcp__<server>_<tool>`
+  under its `bash` tool), so they reach core as `execute` calls, never as
+  file changes. `agent/acp/xd_devices.rs` rewrote the `xd://` devices omp
+  used before 19 and sees none at the pin. It disables
   its own MCP config under ACP, is not forked despite advertising
   `session/fork`, sends no `async_task_*`, and rejects a prompt while busy
   (`-32003`, `session_busy`) instead of queueing, so the runner resends.

@@ -1,5 +1,6 @@
-//! Oh-My-Pi mounts rarely used tools, MCP tools among them, as `xd://<tool>`
-//! devices (its `tools.xdev` setting, on by default). The model runs one with
+//! Before 19, Oh-My-Pi mounted rarely used tools, MCP tools among them, as
+//! `xd://<tool>` devices (its `tools.xdev` setting); 19 runs them as shell
+//! commands instead, so the pin sends none of these. The model ran one with
 //! `write xd://<tool>`, the JSON arguments as the content, and reads its docs
 //! with `read xd://<tool>[/<topic>]`. Both reach Ottam as an ordinary
 //! `write` or `read` with a `path`, which would record a tool call as a file
