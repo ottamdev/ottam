@@ -40,7 +40,7 @@ pub const TEST_BINARY_AGENT_ID: &str = "test.binary";
 /// `session/new`: recheck it with `scripts/check-probe-leftovers.py`. Each
 /// bump also re-records the agent's `fixtures/` session with
 /// `scripts/record-acp-fixture.py`.
-const CODEX_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/codex-acp", "2.7.0");
+const CODEX_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/codex-acp", "2.12.1");
 const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp", "0.108.0");
 /// Each adapter's own `engines.node`, per engine rather than one figure for
 /// all: a floor is a rejection threshold, so borrowing the strictest engine's
@@ -2683,7 +2683,7 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             sign_in_proof: SignInProof::Session,
             terminal_login_args: None,
             mcp_connections: McpConnections::PerSession,
-            // At 2.7.0 the rollout file is written with the first prompt, so
+            // At 2.12.1 the rollout file is written with the first prompt, so
             // a bare `session/new` stores no thread.
             catalog_probe: ProbeCleanup::Nothing,
         },
@@ -3356,11 +3356,11 @@ mod tests {
         assert_eq!(codex.terminal_login_reveal, TerminalLoginReveal::Immediate);
         assert_eq!(
             codex.launch.arguments,
-            ["-y", "@agentclientprotocol/codex-acp@2.7.0"]
+            ["-y", "@agentclientprotocol/codex-acp@2.12.1"]
         );
         assert_eq!(
             codex.adapter.as_ref().map(AdapterPackage::spec).as_deref(),
-            Some("@agentclientprotocol/codex-acp@2.7.0")
+            Some("@agentclientprotocol/codex-acp@2.12.1")
         );
         // Literals, not the constants: mirroring each adapter's declared
         // `engines.node` is the whole point, so moving a floor should be a
