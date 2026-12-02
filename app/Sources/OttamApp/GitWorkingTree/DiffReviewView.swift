@@ -243,6 +243,39 @@ struct FileDiffBody: View {
 
 // MARK: - Sticky file header
 
+/// The header's disclosure chevron: a hit area larger than the glyph that
+/// highlights on hover, as toolbar buttons do. The system accessory bar
+/// style draws a wide capsule even at rest. A button takes clicks only
+/// inside its laid-out frame, so the header makes room for the full square.
+private struct DisclosureButtonStyle: ButtonStyle {
+    static let side: CGFloat = 22
+
+    func makeBody(configuration: Configuration) -> some View {
+        Highlight(configuration: configuration)
+    }
+
+    private struct Highlight: View {
+        let configuration: Configuration
+        @State private var isHovered = false
+
+        private let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+
+        var body: some View {
+            configuration.label
+                .frame(width: DisclosureButtonStyle.side, height: DisclosureButtonStyle.side)
+                .background {
+                    if configuration.isPressed {
+                        shape.fill(.tertiary)
+                    } else if isHovered {
+                        shape.fill(.quaternary)
+                    }
+                }
+                .contentShape(shape)
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
 struct FileSectionHeader: View {
     let file: CoreDiffFile
     let isCollapsed: Bool
@@ -252,26 +285,30 @@ struct FileSectionHeader: View {
     var body: some View {
         let state = DiffFileDisplayState(file: file)
         HStack(spacing: 8) {
-            if canExpand {
-                Button(action: toggle) {
-                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+            // The chevron's square takes the room of the header's leading
+            // padding and the gap before the icon, so neither moves.
+            HStack(spacing: 4) {
+                if canExpand {
+                    Button(action: toggle) {
+                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(ReviewColors.secondaryText)
+                    }
+                    .buttonStyle(DisclosureButtonStyle())
+                    .accessibilityLabel(isCollapsed ? "Expand file" : "Collapse file")
+                } else {
+                    Image(systemName: "minus")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(ReviewColors.secondaryText)
-                        .frame(width: 14)
+                        .foregroundStyle(ReviewColors.tertiaryText)
+                        .frame(width: DisclosureButtonStyle.side)
+                        .help("No line diff to expand")
                 }
-                .buttonStyle(.plain)
-            } else {
-                Image(systemName: "minus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(ReviewColors.tertiaryText)
-                    .frame(width: 14)
-                    .help("No line diff to expand")
-            }
 
-            Image(systemName: icon.symbol)
-                .font(.system(size: 12))
-                .foregroundStyle(icon.color)
-                .frame(width: 16)
+                Image(systemName: icon.symbol)
+                    .font(.system(size: 12))
+                    .foregroundStyle(icon.color)
+                    .frame(width: 16)
+            }
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.path)
@@ -288,6 +325,7 @@ struct FileSectionHeader: View {
                         .truncationMode(.middle)
                 }
             }
+            .padding(.vertical, 3)
 
             Spacer(minLength: 8)
 
@@ -299,8 +337,9 @@ struct FileSectionHeader: View {
             }
             DiffCountBadge(additions: file.additions, deletions: file.deletions)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ReviewColors.fileHeaderBackground)
         .help(helpText(state: state))
