@@ -1,0 +1,7 @@
+{
+  "id": 472,
+  "method": "computerUse.daemonChanged",
+  "params": {
+    "socket": "/Users/example/.ottam/computer-use.sock"
+  }
+}

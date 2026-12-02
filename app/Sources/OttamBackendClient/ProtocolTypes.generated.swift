@@ -3745,6 +3745,19 @@ public struct AttentionChangedParams: Codable, Equatable, Sendable {
     }
 }
 
+public struct ComputerUseDaemonChangedParams: Codable, Equatable, Sendable {
+    public var socket: String?
+
+    public init(socket: String? = nil) {
+        self.socket = socket
+    }
+}
+
+public struct ComputerUseDaemonChangedResult: Codable, Equatable, Sendable {
+
+    public init() {}
+}
+
 public struct AgentUninstallParams: Codable, Equatable, Sendable {
     public var operationKey: String?
     public var agentID: AgentID

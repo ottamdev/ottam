@@ -146,6 +146,8 @@ pub fn protocol_schema_bundle() -> Value {
             "attentionSetFocusRequest": schema_value::<crate::AttentionSetFocusRequest>(),
             "attentionSetFocusResponse": response_schema_value::<crate::AttentionSetFocusResult>(),
             "attentionChangedNotification": schema_value::<crate::AttentionChangedNotification>(),
+            "computerUseDaemonChangedRequest": schema_value::<crate::ComputerUseDaemonChangedRequest>(),
+            "computerUseDaemonChangedResponse": response_schema_value::<crate::ComputerUseDaemonChangedResult>(),
             "agentUninstallRequest": schema_value::<AgentUninstallRequest>(),
             "agentUninstallResponse": response_schema_value::<AgentEmptyResult>(),
             "runtimeInstallRequest": schema_value::<RuntimeInstallRequest>(),

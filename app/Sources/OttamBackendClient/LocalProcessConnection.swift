@@ -290,6 +290,17 @@ public actor LocalProcessConnection: AgentConnection {
         )
     }
 
+    /// Like focus, the daemon goes only to a core that is up; a core that
+    /// starts later is told when it becomes ready.
+    public func setComputerUseDaemonIfRunning(socket: String?) async throws {
+        guard latestInitializeResult != nil, let process, process.isRunning else { return }
+        guard let connection, await connection.isActive else { throw AgentConnectionError.failedToStart("The running core is not responding.") }
+        let _: ComputerUseDaemonChangedResult = try await connection.request(
+            method: "computerUse.daemonChanged",
+            params: ComputerUseDaemonChangedParams(socket: socket)
+        )
+    }
+
     public func prepareShutdownIfRunning(operationKey: String) async throws {
         guard latestInitializeResult != nil, let process, process.isRunning else { return }
         guard let connection, await connection.isActive else { throw AgentConnectionError.failedToStart("The running core is not responding.") }

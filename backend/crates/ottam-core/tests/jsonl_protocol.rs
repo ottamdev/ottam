@@ -24,6 +24,8 @@ mod attachments;
 mod binary_lane;
 #[path = "jsonl_protocol/client_roundtrip.rs"]
 mod client_roundtrip;
+#[path = "jsonl_protocol/computer_use.rs"]
+mod computer_use;
 #[cfg(unix)]
 #[path = "jsonl_protocol/conversation_pagination.rs"]
 mod conversation_pagination;

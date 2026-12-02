@@ -161,6 +161,10 @@ public final class OttamCoreProcessClient: @unchecked Sendable {
         try await connection.setAttentionFocusIfRunning(conversationID: conversationID)
     }
 
+    public func setComputerUseDaemonIfRunning(socket: String?) async throws {
+        try await connection.setComputerUseDaemonIfRunning(socket: socket)
+    }
+
     public func prepareShutdownIfRunning(operationKey: String) async throws {
         try await connection.prepareShutdownIfRunning(operationKey: operationKey)
     }

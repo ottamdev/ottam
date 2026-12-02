@@ -111,6 +111,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         attention_set_focus_request_fixture,
         attention_set_focus_response_fixture,
         attention_changed_notification_fixture,
+        computer_use_daemon_changed_request_fixture,
+        computer_use_daemon_changed_response_fixture,
         runtime_install_request_fixture,
         runtime_install_response_fixture,
         runtime_install_cancel_request_fixture,
