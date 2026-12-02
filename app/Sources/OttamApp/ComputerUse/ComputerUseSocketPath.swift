@@ -23,14 +23,25 @@ enum ComputerUseSocketPath {
         for byte in canonicalHome.utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
         }
-        return "/tmp/ottam-\(uid)/\(String(format: "%016llx", hash))-\(fileName)"
+        return "\(shortDirectory(uid: uid))/\(String(format: "%016llx", hash))-\(fileName)"
+    }
+
+    static func shortDirectory(uid: uid_t) -> String { "/tmp/ottam-\(uid)" }
+
+    /// Whether `socketPath` has the fallback's shape, not merely a `/tmp`
+    /// prefix: a home the user chose there keeps its own permissions.
+    static func isShortPath(_ socketPath: String, uid: uid_t = getuid()) -> Bool {
+        let path = socketPath as NSString
+        let name = path.lastPathComponent
+        return path.deletingLastPathComponent == shortDirectory(uid: uid)
+            && name != fileName && name.hasSuffix("-\(fileName)")
     }
 
     /// Creates the short path's directory, or refuses one this user does not
     /// own exclusively: `/tmp` is shared.
     static func prepareDirectory(for socketPath: String) throws {
+        guard isShortPath(socketPath) else { return }
         let directory = (socketPath as NSString).deletingLastPathComponent
-        guard directory.hasPrefix("/tmp/ottam-") else { return }
         if mkdir(directory, 0o700) != 0, errno != EEXIST {
             throw ComputerUseDaemonError.endpoint("cannot create \(directory): \(String(cString: strerror(errno)))")
         }

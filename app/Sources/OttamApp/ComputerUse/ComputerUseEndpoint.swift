@@ -31,19 +31,24 @@ enum ComputerUseEndpoint {
         guard info.st_mode & S_IFMT == S_IFSOCK else {
             throw ComputerUseDaemonError.endpoint("refusing to replace \(path): it is not a socket")
         }
-        if isAccepting(path) {
+        switch probe(path) {
+        case .accepting:
             throw ComputerUseDaemonError.endpoint("another daemon is accepting connections at \(path)")
+        case .unknown(let reason):
+            throw ComputerUseDaemonError.endpoint("cannot tell whether \(path) is live: \(reason)")
+        case .refused:
+            break
         }
         guard unlink(path) == 0 || errno == ENOENT else {
             throw ComputerUseDaemonError.endpoint("cannot remove stale socket \(path): \(String(cString: strerror(errno)))")
         }
     }
 
-    /// After the daemon exits: removes its socket unless something else now
-    /// accepts there.
+    /// After the daemon exits: removes its socket only when connecting to it
+    /// is refused outright.
     static func removeIfDead(_ path: String) {
         var info = stat()
-        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK, !isAccepting(path) else { return }
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK, probe(path) == .refused else { return }
         unlink(path)
     }
 
@@ -52,15 +57,38 @@ enum ComputerUseEndpoint {
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
     }
 
-    static func isAccepting(_ path: String) -> Bool {
-        guard let fd = try? connect(path, timeout: 0.5) else { return false }
-        close(fd)
-        return true
+    enum Probe: Equatable {
+        case accepting
+        /// Nothing listens: the socket is safe to remove.
+        case refused
+        /// Any other failure, such as running out of descriptors, proves nothing.
+        case unknown(String)
     }
 
-    /// One line out, one line back, within `timeout`.
+    static func probe(_ path: String) -> Probe {
+        do {
+            let fd = try connect(path, timeout: 0.5)
+            close(fd)
+            return .accepting
+        } catch let error as ConnectError {
+            return error.isRefused ? .refused : .unknown(error.description)
+        } catch {
+            return .unknown(String(describing: error))
+        }
+    }
+
+    /// One line out, one line back, all within `timeout`. A refused connect is
+    /// `notReady`: the daemon creates its socket a moment before it listens.
     static func requestMetadata(_ path: String, timeout: TimeInterval = 2) throws -> ComputerUseDaemonMetadata {
-        let fd = try connect(path, timeout: timeout)
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        let fd: Int32
+        do {
+            fd = try connect(path, timeout: timeout)
+        } catch let error as ConnectError {
+            throw error.isRefused
+                ? ComputerUseDaemonError.notReady(error.description)
+                : ComputerUseDaemonError.endpoint(error.description)
+        }
         defer { close(fd) }
         let request = Array(#"{"method":"metadata"}"#.utf8) + [0x0A]
         let written = request.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
@@ -70,6 +98,11 @@ enum ComputerUseEndpoint {
         var line = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while !line.contains(0x0A) {
+            // SO_RCVTIMEO restarts with every chunk, so each read gets only
+            // what is left of the one deadline.
+            let remaining = deadline - ContinuousClock.now
+            guard remaining > .zero else { throw ComputerUseDaemonError.notReady("metadata reply timed out") }
+            setTimeout(fd, SO_RCVTIMEO, remaining)
             let count = read(fd, &buffer, buffer.count)
             guard count > 0 else { throw ComputerUseDaemonError.notReady("metadata read failed") }
             line.append(contentsOf: buffer[0..<count])
@@ -87,6 +120,22 @@ enum ComputerUseEndpoint {
         return metadata
     }
 
+    /// A failed connect, keeping its errno so callers can tell a refusal from
+    /// anything else.
+    struct ConnectError: Error, CustomStringConvertible {
+        var path: String
+        var code: Int32
+        var description: String { "connect to \(path): \(String(cString: strerror(code)))" }
+        /// Nothing listening, or the path is already gone.
+        var isRefused: Bool { code == ECONNREFUSED || code == ENOENT }
+    }
+
+    private static func setTimeout(_ fd: Int32, _ option: Int32, _ duration: Duration) {
+        let (seconds, attoseconds) = duration.components
+        var interval = timeval(tv_sec: Int(seconds), tv_usec: Int32(attoseconds / 1_000_000_000_000))
+        setsockopt(fd, SOL_SOCKET, option, &interval, socklen_t(MemoryLayout<timeval>.size))
+    }
+
     private static func connect(_ path: String, timeout: TimeInterval) throws -> Int32 {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
@@ -99,21 +148,20 @@ enum ComputerUseEndpoint {
         }
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw ComputerUseDaemonError.endpoint("socket() failed") }
+        guard fd >= 0 else { throw ConnectError(path: path, code: errno) }
         var nosigpipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
-        var interval = timeval(tv_sec: Int(timeout), tv_usec: Int32((timeout - floor(timeout)) * 1_000_000))
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &interval, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &interval, socklen_t(MemoryLayout<timeval>.size))
+        setTimeout(fd, SO_RCVTIMEO, .seconds(timeout))
+        setTimeout(fd, SO_SNDTIMEO, .seconds(timeout))
         let result = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         guard result == 0 else {
-            let reason = String(cString: strerror(errno))
+            let code = errno
             close(fd)
-            throw ComputerUseDaemonError.endpoint("connect to \(path): \(reason)")
+            throw ConnectError(path: path, code: code)
         }
         return fd
     }

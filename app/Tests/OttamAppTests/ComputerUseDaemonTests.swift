@@ -24,6 +24,20 @@ struct ComputerUseSocketPathTests {
         let path = ComputerUseSocketPath.path(home: home)
         #expect(path.utf8.count <= ComputerUseSocketPath.maxBytes)
         #expect(path != ComputerUseSocketPath.path(home: home.appendingPathComponent("other")))
+        #expect(ComputerUseSocketPath.isShortPath(path))
+    }
+
+    @Test("a home the user chose under /tmp/ottam- keeps its permissions")
+    func chosenTmpHome() throws {
+        let home = "/tmp/ottam-cu-home-\(UUID().uuidString.prefix(8))"
+        #expect(mkdir(home, 0o755) == 0)
+        defer { rmdir(home) }
+        let path = ComputerUseSocketPath.path(home: URL(fileURLWithPath: home))
+        #expect(path == "\(home)/computer-use.sock")
+        #expect(!ComputerUseSocketPath.isShortPath(path))
+        try ComputerUseSocketPath.prepareDirectory(for: path)
+        var info = stat()
+        #expect(lstat(home, &info) == 0 && info.st_mode & 0o777 == 0o755)
     }
 }
 
@@ -110,11 +124,17 @@ struct ComputerUseEndpointTests {
         let server = Thread {
             let client = accept(fd, nil, nil)
             guard client >= 0 else { return }
-            var buffer = [UInt8](repeating: 0, count: 256)
-            _ = read(client, &buffer, buffer.count)
+            defer { close(client) }
+            var interval = timeval(tv_sec: 2, tv_usec: 0)
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &interval, socklen_t(MemoryLayout<timeval>.size))
+            var request = [UInt8]()
+            var byte: UInt8 = 0
+            while request.last != 0x0A, request.count < 256, read(client, &byte, 1) == 1 {
+                request.append(byte)
+            }
+            guard String(decoding: request, as: UTF8.self) == #"{"method":"metadata"}"# + "\n" else { return }
             let reply = #"{"ok":true,"result":{"driver_version":"0.70.7","pid":42,"embedded":true,"host_bundle_id":"dev.ottam.Ottam","contract_version":"0.9.0"}}"# + "\n"
             _ = reply.withCString { write(client, $0, strlen($0)) }
-            close(client)
         }
         server.start()
         let metadata = try ComputerUseEndpoint.requestMetadata(path)
@@ -123,11 +143,25 @@ struct ComputerUseEndpointTests {
         ))
     }
 
+    @Test("a socket bound but not yet listening is not ready, not an error")
+    func refusedIsNotReady() throws {
+        let path = Self.shortSocketPath()
+        let fd = try Self.listen(path, listening: false)
+        defer { close(fd); unlink(path) }
+        #expect(ComputerUseEndpoint.probe(path) == .refused)
+        #expect {
+            try ComputerUseEndpoint.requestMetadata(path)
+        } throws: { error in
+            guard case .notReady = error as? ComputerUseDaemonError else { return false }
+            return true
+        }
+    }
+
     static func shortSocketPath() -> String {
         "/tmp/ottam-cu-test-\(UUID().uuidString.prefix(8)).sock"
     }
 
-    static func listen(_ path: String) throws -> Int32 {
+    static func listen(_ path: String, listening: Bool = true) throws -> Int32 {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { raw in
@@ -141,7 +175,7 @@ struct ComputerUseEndpointTests {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard bound == 0, Darwin.listen(fd, 4) == 0 else {
+        guard bound == 0, !listening || Darwin.listen(fd, 4) == 0 else {
             close(fd)
             throw ComputerUseDaemonError.endpoint("bind failed")
         }
@@ -256,10 +290,31 @@ struct ComputerUseDaemonTests {
         let stopping = Task { await rig.daemon.setEnabled(false) }
         try await eventually { first.livenessClosed }
         await rig.daemon.setEnabled(true)
+        // The new launch waits for the old daemon to exit and its socket to go.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.host.processes.count == 1)
+        #expect(rig.daemon.state == .starting)
         first.releaseWaits()
         await stopping.value
         try await eventually { rig.host.processes.count == 2 && rig.daemon.state.isRunning }
-        #expect(rig.host.removed.isEmpty)
+        #expect(first.killed)
+        #expect(rig.host.events == ["prepare", "remove", "prepare"])
+    }
+
+    @Test("quit kills a daemon whose stop is still waiting out its grace")
+    func quitDuringStop() async throws {
+        let rig = Rig()
+        rig.host.stubborn = true
+        await rig.daemon.setEnabled(true)
+        try await eventually { rig.daemon.state.isRunning }
+        let first = rig.host.processes[0]
+        first.holdWaits()
+        let stopping = Task { await rig.daemon.setEnabled(false) }
+        try await eventually { first.livenessClosed }
+        rig.daemon.stopForQuit()
+        #expect(first.killed)
+        first.releaseWaits()
+        await stopping.value
     }
 
     @Test("a daemon that ran a while starts the count over")
@@ -407,13 +462,19 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
     var readyError: ComputerUseDaemonError?
     var stubborn = false
 
+    private var _events: [String] = []
     var prepared: [String] { lock.withLock { _prepared } }
     var removed: [String] { lock.withLock { _removed } }
+    /// Endpoint calls in order: "prepare" and "remove".
+    var events: [String] { lock.withLock { _events } }
     var delays: [Double] { lock.withLock { _delays } }
     var processes: [FakeProcess] { lock.withLock { _processes } }
 
     func prepareEndpoint(_ path: String) throws {
-        lock.withLock { _prepared.append(path) }
+        lock.withLock {
+            _prepared.append(path)
+            _events.append("prepare")
+        }
     }
 
     func spawn(
@@ -433,7 +494,10 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
     }
 
     func removeEndpoint(_ path: String) {
-        lock.withLock { _removed.append(path) }
+        lock.withLock {
+            _removed.append(path)
+            _events.append("remove")
+        }
     }
 
     func sleep(seconds: Double) async throws {
@@ -507,5 +571,6 @@ func eventually(
         if await condition() { return }
         try await Task.sleep(for: .milliseconds(5))
     }
-    Issue.record("condition never held", sourceLocation: sourceLocation)
+    // Throws, so a caller that indexes what it waited for never traps.
+    try #require(Bool(false), "condition never held", sourceLocation: sourceLocation)
 }

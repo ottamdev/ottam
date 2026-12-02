@@ -54,8 +54,12 @@ final class ComputerUseDaemon {
     @ObservationIgnored private var readyAt: ContinuousClock.Instant?
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var launchFailure: String?
-    /// Removal of an exited daemon's socket; the next launch waits for it so
-    /// it never unlinks the new daemon's socket.
+    /// A daemon being stopped, kept until it has exited so quit can still
+    /// kill it.
+    @ObservationIgnored private var stopping: (any ComputerUseDaemonProcess)?
+    /// The previous daemon's shutdown: its exit, then its socket's removal.
+    /// The next launch waits for it, so it never prepares a path the old
+    /// daemon still holds, and old cleanup never unlinks the new socket.
     @ObservationIgnored private var endpointCleanup: Task<Void, Never>?
 
     init(
@@ -102,15 +106,21 @@ final class ComputerUseDaemon {
         enabled = false
         generation += 1
         launchFailure = nil
-        guard let process else { return }
-        self.process = nil
-        process.closeLiveness()
-        if !process.waitForExitBlocking(timeout: Self.stopGrace) {
-            computerUseLogger.error("daemon outlived quit's grace; killing it")
-            process.forceKill()
+        state = .off
+        // A stop still waiting out its grace cannot finish while quit holds
+        // the main actor, so its daemon is escalated here too.
+        let live = [process, stopping].compactMap { $0 }
+        process = nil
+        stopping = nil
+        guard !live.isEmpty else { return }
+        for process in live {
+            process.closeLiveness()
+            if !process.waitForExitBlocking(timeout: Self.stopGrace) {
+                computerUseLogger.error("daemon outlived quit's grace; killing it")
+                process.forceKill()
+            }
         }
         if let socketPath { host.removeEndpoint(socketPath) }
-        state = .off
     }
 
     private var isFailed: Bool {
@@ -168,7 +178,7 @@ final class ComputerUseDaemon {
         reporter.set(nil)
         if let socketPath {
             let host = self.host
-            endpointCleanup = Task.detached { host.removeEndpoint(socketPath) }
+            queueEndpointCleanup { await Task.detached { host.removeEndpoint(socketPath) }.value }
         }
         if let readyAt, now() - readyAt >= Self.healthyRun { failures = 0 }
         readyAt = nil
@@ -198,23 +208,39 @@ final class ComputerUseDaemon {
 
     private func stop() async {
         generation += 1
-        let generation = self.generation
         state = .off
         launchFailure = nil
         reporter.set(nil)
         guard let process else { return }
         self.process = nil
         readyAt = nil
+        stopping = process
         process.closeLiveness()
-        if await !process.waitForExit(timeout: Self.stopGrace) {
-            computerUseLogger.error("daemon ignored its closed liveness pipe; killing it")
-            process.forceKill()
-            _ = await process.waitForExit(timeout: Self.stopGrace)
-        }
-        // Turned on again while this waited: the path may be the new daemon's.
-        guard generation == self.generation, let socketPath else { return }
+        let socketPath = self.socketPath
         let host = self.host
-        await Task.detached { host.removeEndpoint(socketPath) }.value
+        let shutdown = queueEndpointCleanup { [weak self] in
+            if await !process.waitForExit(timeout: Self.stopGrace) {
+                computerUseLogger.error("daemon ignored its closed liveness pipe; killing it")
+                process.forceKill()
+                _ = await process.waitForExit(timeout: Self.stopGrace)
+            }
+            if let socketPath { await Task.detached { host.removeEndpoint(socketPath) }.value }
+            if self?.stopping === process { self?.stopping = nil }
+        }
+        await shutdown.value
+    }
+
+    /// Chains work that ends the previous daemon's hold on the socket path
+    /// onto any already queued, and registers it before anything can await.
+    @discardableResult
+    private func queueEndpointCleanup(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = endpointCleanup
+        let task = Task { @MainActor in
+            await previous?.value
+            await work()
+        }
+        endpointCleanup = task
+        return task
     }
 }
 
