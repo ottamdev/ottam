@@ -36,7 +36,8 @@ check_bundle_layout() {
   # its own; nothing else from upstream's tarball ships.
   local driver="$contents_dir/MacOS/cua-driver"
   test -x "$driver"
-  [ "$(lipo -archs "$driver")" = "$(lipo -archs "$contents_dir/MacOS/Ottam")" ]
+  [ "$(lipo -archs "$driver" | tr ' ' '\n' | sort)" = \
+    "$(lipo -archs "$contents_dir/MacOS/Ottam" | tr ' ' '\n' | sort)" ]
   codesign --verify --strict "$driver"
   local upstream_extras
   upstream_extras="$(find "$app_dir" \( -name 'libcua_driver_sdk.dylib' -o -name '*.node' \

@@ -191,12 +191,12 @@ POSSIBILITY OF SUCH DAMAGE.
 ### cua-driver
 
 `Contents/MacOS/cua-driver` is the
-[Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) 0.70.7
+[Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver)
 executable, unmodified apart from architecture thinning and re-signing. MIT
 License, Copyright (c) 2025 Cua AI, Inc.
 
 Cua Driver credits these MIT-licensed projects in its
-[third-party notices](https://github.com/trycua/cua/blob/cua-driver-rs-v0.70.7/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md):
+[third-party notices](https://github.com/trycua/cua/blob/main/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md):
 
 - [yabai](https://github.com/koekeishiya/yabai): Copyright (c) 2019 Åsmund
   Vikane.

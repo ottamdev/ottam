@@ -35,8 +35,23 @@ artifact_is_complete() {
     lipo "$1/cua-driver" -verify_arch x86_64
 }
 
+# Prints the binary's entitlements as normalized XML, or nothing when it has none.
+binary_entitlements() {
+  local xml
+  xml="$(codesign -d --entitlements - --xml "$1" 2>/dev/null || true)"
+  [ -z "$xml" ] || plutil -convert xml1 -o - - <<< "$xml"
+}
+
+# A release re-signs the driver with the committed entitlements, so a pin
+# whose upstream set differs fails here and gets reviewed, never shipped as is.
+entitlements_match() {
+  local actual
+  actual="$(binary_entitlements "$1")"
+  [ -n "$actual" ] && [ "$actual" = "$(plutil -convert xml1 -o - "$ENTITLEMENTS")" ]
+}
+
 if [ "$VERIFY" = 0 ] && [ -f "$MARKER" ] && [ "$(cat "$MARKER")" = "$ARTIFACT_TAG" ] &&
-   artifact_is_complete "$OUTPUT_DIR"; then
+   artifact_is_complete "$OUTPUT_DIR" && entitlements_match "$OUTPUT_DIR/cua-driver"; then
   exit 0
 fi
 
@@ -69,13 +84,10 @@ if ! artifact_is_complete "$TMP_DIR/cua-driver"; then
   exit 1
 fi
 
-# A release re-signs the driver with the committed entitlements, so a pin
-# whose upstream set differs fails here and gets reviewed, never shipped as is.
-upstream_entitlements="$(codesign -d --entitlements - --xml "$TMP_DIR/cua-driver/cua-driver" 2>/dev/null |
-  plutil -convert xml1 -o - -)"
-if [ "$upstream_entitlements" != "$(plutil -convert xml1 -o - "$ENTITLEMENTS")" ]; then
+if ! entitlements_match "$TMP_DIR/cua-driver/cua-driver"; then
   echo "$ARTIFACT_TAG's entitlements differ from ${ENTITLEMENTS#"$ROOT_DIR"/}:" >&2
-  echo "$upstream_entitlements" >&2
+  binary_entitlements "$TMP_DIR/cua-driver/cua-driver" >&2 || true
+  echo "(end of upstream entitlements; empty means none)" >&2
   exit 1
 fi
 

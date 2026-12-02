@@ -44,6 +44,13 @@ destination="$executable_dir/ottam-core"
 cp "$CORE_BINARY" "$destination"
 chmod 755 "$destination"
 
+# The computer-use driver sits beside the executable, as in Contents/MacOS.
+# It stays universal: this pre-action runs before the executable exists.
+"$ROOT_DIR/scripts/fetch-cua-driver.sh"
+driver_destination="$executable_dir/cua-driver"
+cp "$ROOT_DIR/app/Vendor/cua-driver/cua-driver" "$driver_destination"
+chmod 755 "$driver_destination"
+
 fallback_dir="$TARGET_BUILD_DIR/.build/ottam-core"
 mkdir -p "$fallback_dir"
 fallback_destination="$fallback_dir/ottam-core"
@@ -52,5 +59,7 @@ chmod 755 "$fallback_destination"
 
 echo "Prepared $destination"
 echo "Prepared $fallback_destination"
+echo "Prepared $driver_destination"
 log "prepared $destination"
+log "prepared $driver_destination"
 log "prepared $fallback_destination"
