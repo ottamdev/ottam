@@ -143,6 +143,14 @@ struct ComputerUseEndpointTests {
         ))
     }
 
+    @Test("a sliver of deadline never becomes the zero timeval that means forever")
+    func socketTimeoutRounding() {
+        let sliver = ComputerUseEndpoint.socketTimeout(.nanoseconds(500))
+        #expect(sliver.tv_sec == 0 && sliver.tv_usec == 1)
+        let plain = ComputerUseEndpoint.socketTimeout(.milliseconds(1500))
+        #expect(plain.tv_sec == 1 && plain.tv_usec == 500_000)
+    }
+
     @Test("a reply that trickles in never outlasts the one deadline")
     func slowChunks() throws {
         let path = Self.shortSocketPath()

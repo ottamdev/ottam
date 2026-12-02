@@ -138,9 +138,17 @@ enum ComputerUseEndpoint {
     }
 
     private static func setTimeout(_ fd: Int32, _ option: Int32, _ duration: Duration) {
-        let (seconds, attoseconds) = duration.components
-        var interval = timeval(tv_sec: Int(seconds), tv_usec: Int32(attoseconds / 1_000_000_000_000))
+        var interval = socketTimeout(duration)
         setsockopt(fd, SOL_SOCKET, option, &interval, socklen_t(MemoryLayout<timeval>.size))
+    }
+
+    /// A zero `timeval` means no timeout at all, so a positive duration under
+    /// a microsecond rounds up to one instead of truncating to zero.
+    static func socketTimeout(_ duration: Duration) -> timeval {
+        let (seconds, attoseconds) = duration.components
+        let micros = Int32(attoseconds / 1_000_000_000_000)
+        if seconds == 0, micros == 0, duration > .zero { return timeval(tv_sec: 0, tv_usec: 1) }
+        return timeval(tv_sec: Int(seconds), tv_usec: micros)
     }
 
     private static func connect(_ path: String, timeout: Duration) throws -> Int32 {
