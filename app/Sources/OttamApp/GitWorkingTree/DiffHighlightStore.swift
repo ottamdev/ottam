@@ -283,30 +283,26 @@ private extension CGFloat {
 // MARK: - Row building
 
 enum DiffRowBuilder {
-    struct UnifiedRow: Identifiable {
+    struct UnifiedRow {
         enum Content {
             case separator(Int)
             case line(CoreDiffLine)
         }
-        let id: Int
         let content: Content
     }
 
     static func unifiedRows(for file: CoreDiffFile) -> [UnifiedRow] {
         var rows: [UnifiedRow] = []
         rows.reserveCapacity(file.hunks.reduce(0) { $0 + $1.lines.count + 1 })
-        var index = 0
         var previousOldEnd = 0
 
         for hunk in file.hunks where hunk.kind != .metadata {
             let unchanged = hunk.oldStart - previousOldEnd - 1
             if unchanged > 0 {
-                rows.append(UnifiedRow(id: index, content: .separator(unchanged)))
-                index += 1
+                rows.append(UnifiedRow(content: .separator(unchanged)))
             }
             for line in hunk.lines {
-                rows.append(UnifiedRow(id: index, content: .line(line)))
-                index += 1
+                rows.append(UnifiedRow(content: .line(line)))
             }
             previousOldEnd = hunk.oldStart + max(hunk.oldLines, 1) - 1
         }
