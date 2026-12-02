@@ -62,19 +62,18 @@ public extension UIScenarioDefinition {
         // The tabs sit in the toolbar, outside the route capture's scope.
         try await context.waitFor(.exists(tabs), timeout: 5)
         // Review diffs the fixture's working tree, a local checkout's own
-        // changes, so its rows can run past any node budget.
+        // changes. Each file is one text area, so the capture fits the route
+        // policy however long the diff runs.
         try await context.capture(routeCapture(
             id: "chat-tools-review",
             scope: AccessibilityID.conversationTools,
             required: [
                 AccessibilityID.conversationTools,
                 AccessibilityID.conversationToolsReview,
-            ],
-            snapshotPolicy: reviewSnapshot
+            ]
         ))
 
-        // Shown again, the pane slides open over a loader, and Review joins
-        // it after the slide.
+        // Shown again, the pane slides open with Review already in it.
         try await context.pressControl(named: "Tools", waitForText: "Tools")
         try await context.waitFor(.notExists(pane), timeout: 10)
         try await context.pressControl(named: "Tools", waitForText: "Tools")
@@ -129,15 +128,3 @@ public extension UIScenarioDefinition {
         ))
     }
 }
-
-/// A route capture of the tools pane that keeps its first rows when the diff
-/// runs long.
-private let reviewSnapshot = SemanticSnapshotPolicy(
-    name: "review",
-    maxDepth: SemanticSnapshotPolicy.route.maxDepth,
-    maxNodes: SemanticSnapshotPolicy.route.maxNodes,
-    maxValueLength: SemanticSnapshotPolicy.route.maxValueLength,
-    timeoutSeconds: SemanticSnapshotPolicy.route.timeoutSeconds,
-    maxDurationMilliseconds: SemanticSnapshotPolicy.route.maxDurationMilliseconds,
-    allowsTruncation: true
-)

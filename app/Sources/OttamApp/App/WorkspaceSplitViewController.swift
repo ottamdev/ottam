@@ -262,7 +262,6 @@ final class WorkspaceSplitViewController: NSSplitViewController {
         // Read before returning, so the next change still wakes the observer.
         let conversationID = session.chatWorkspace.selectedConversationID
         let collapsed = !session.isToolsPaneShown
-        let selected = toolsState.selected
         // The conversation stays unrecorded, so a switch snaps at the end.
         guard !isToolsSliding else { return }
         defer { toolsConversationID = conversationID }
@@ -274,12 +273,6 @@ final class WorkspaceSplitViewController: NSSplitViewController {
         guard animates else {
             toolsItem.isCollapsed = collapsed
             return settleToolsPane()
-        }
-        if !collapsed {
-            // Content joining the window rebuilds its views there, and Review's
-            // rebuild stalls the slide for as long as it takes. So Review joins
-            // once the pane has slid open, a loader in its place until then.
-            if selected == .review { toolsPane.deferContent() } else { toolsPane.attachContent() }
         }
         isToolsSliding = true
         NSAnimationContext.runAnimationGroup { _ in
@@ -293,12 +286,10 @@ final class WorkspaceSplitViewController: NSSplitViewController {
         }
     }
 
-    /// Past any slide, a shown pane holds its content, and its tabs once the
-    /// conversation has one; before that the pane shows the tool picker.
+    /// Past any slide, a shown pane holds its tabs once the conversation has
+    /// one; before that the pane shows the tool picker.
     private func settleToolsPane() {
-        let shown = !toolsItem.isCollapsed
-        setToolsTabsShown(shown && !toolsState.tools.isEmpty)
-        if shown { toolsPane.attachContent() }
+        setToolsTabsShown(!toolsItem.isCollapsed && !toolsState.tools.isEmpty)
     }
 
     /// Scenarios read Core's state from the workspace root's label.
@@ -337,14 +328,10 @@ final class WorkspaceSplitView: NSSplitView {
 /// After an animated show the pane loses the band from its safe area (macOS
 /// 27 beta), so the band's height comes from the window's content layout
 /// guide, which holds however the pane was shown.
-///
-/// The content can wait out of the pane, a loader in its place, so it
-/// joins the window after a slide rather than during one.
 final class ToolsPaneViewController: NSViewController {
     private let content: NSViewController
-    /// Holds the content, or the loader, below the band.
+    /// Holds the content below the band.
     private let container = NSView()
-    private let loader = ToolsLoaderView()
     private var band: NSLayoutConstraint?
 
     init(content: NSViewController) {
@@ -356,8 +343,6 @@ final class ToolsPaneViewController: NSViewController {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is unavailable")
     }
-
-    var isContentDeferred: Bool { loader.superview != nil }
 
     override func loadView() {
         let view = WindowAttachedView()
@@ -372,24 +357,7 @@ final class ToolsPaneViewController: NSViewController {
             container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        fill(with: content.view)
-    }
-
-    /// Takes the content out of the pane, the loader in its place.
-    func deferContent() {
-        guard !isContentDeferred else { return }
-        loadViewIfNeeded()
-        content.view.removeFromSuperview()
-        fill(with: loader)
-    }
-
-    func attachContent() {
-        guard isContentDeferred else { return }
-        loader.removeFromSuperview()
-        fill(with: content.view)
-    }
-
-    private func fill(with subview: NSView) {
+        let subview = content.view
         subview.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(subview)
         NSLayoutConstraint.activate([
@@ -409,43 +377,6 @@ final class ToolsPaneViewController: NSViewController {
         // would pull the split view, sidebar glass and all, below the toolbar.
         band?.priority = NSLayoutConstraint.Priority(748)
         band?.isActive = true
-    }
-}
-
-/// Stands in for the pane's content while it waits: the editor's
-/// background under a spinner.
-private final class ToolsLoaderView: NSView {
-    private let spinner = NSProgressIndicator()
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(spinner)
-        NSLayoutConstraint.activate([
-            spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is unavailable")
-    }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = ReviewColors.editorBackgroundNS.cgColor
-        }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil { spinner.stopAnimation(nil) } else { spinner.startAnimation(nil) }
     }
 }
 

@@ -200,6 +200,8 @@ public enum AccessibilityID {
     public static let conversationTools = "conversation-tools"
     /// The Review tool's diff surface, in each of its states.
     public static let conversationToolsReview = "conversation-tools.review"
+    /// Each expanded file in Review: one text area, labeled with its path.
+    public static let conversationToolsReviewFile = "conversation-tools.review.file"
     /// The tab strip above the tools pane.
     public static let conversationToolsTabs = "conversation-tools.tabs"
     /// Each tab in the strip; its label is the tool's title.
@@ -256,8 +258,9 @@ public enum AccessibilityID {
     /// `chatContinuedAutomatically`, `chatEngineSwitched`, and the subagent
     /// thread and count) repeat
     /// once per transcript entry, and per-tab ones
-    /// (`conversationToolsTab`, `conversationToolsTabClose`) once per tool, so
-    /// they are deliberately not here.
+    /// (`conversationToolsTab`, `conversationToolsTabClose`) once per tool, and
+    /// `conversationToolsReviewFile` once per file, so they are deliberately
+    /// not here.
     public static let all: [String] = [
         workspaceRoot,
         workspaceSidebar,

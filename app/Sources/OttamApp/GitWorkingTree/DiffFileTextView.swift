@@ -1,0 +1,471 @@
+import AppKit
+import OttamAccessibility
+import SwiftUI
+
+/// One expanded Review file: a read-only TextKit 2 text view in a scroll view
+/// that scrolls only sideways, with the line numbers in its vertical ruler so
+/// they stay put while the code scrolls. Vertical scrolling belongs to the
+/// Review list around it.
+///
+/// One text view per file, not a view per line: selection, Copy and Find are
+/// the text system's, and the file is one accessibility text area.
+struct DiffFileTextView: NSViewRepresentable {
+    let text: DiffFileText
+    let path: String
+    let finder: DiffFindController
+
+    func makeNSView(context: Context) -> DiffFileScrollView {
+        DiffFileScrollView()
+    }
+
+    func updateNSView(_ scrollView: DiffFileScrollView, context: Context) {
+        scrollView.show(text, path: path, finder: finder)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DiffFileScrollView, context: Context) -> CGSize? {
+        CGSize(
+            width: proposal.width ?? nsView.bounds.width,
+            height: text.height + nsView.horizontalScrollerReserve
+        )
+    }
+}
+
+/// Scrolls its file sideways and hands vertical scrolling to the list it
+/// sits in, deciding once per gesture.
+final class DiffFileScrollView: NSScrollView {
+    let textView: DiffTextView = DiffTextView(usingTextLayoutManager: true)
+    private let gutter: DiffGutterView
+    private var scrollsSideways: Bool?
+
+    init() {
+        gutter = DiffGutterView(scrollView: nil, orientation: .verticalRuler)
+        super.init(frame: .zero)
+        drawsBackground = false
+        hasHorizontalScroller = true
+        hasVerticalScroller = false
+        autohidesScrollers = true
+        verticalScrollElasticity = .none
+        horizontalScrollElasticity = .automatic
+
+        textView.configure()
+        documentView = textView
+        gutter.scrollView = self
+        gutter.textView = textView
+        gutter.clipsToBounds = true
+        verticalRulerView = gutter
+        hasVerticalRuler = true
+        rulersVisible = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
+
+    /// Legacy scrollers take room below the text; overlay scrollers float.
+    var horizontalScrollerReserve: CGFloat {
+        scrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+            : 0
+    }
+
+    func show(_ text: DiffFileText, path: String, finder: DiffFindController) {
+        textView.finder = finder
+        textView.setAccessibilityLabel(path)
+        guard textView.diffText !== text else { return }
+        textView.show(text)
+        if gutter.ruleThickness != text.metrics.gutterWidth {
+            gutter.ruleThickness = text.metrics.gutterWidth
+            tile()
+        }
+        gutter.needsDisplay = true
+        fitTextWidth()
+    }
+
+    override func tile() {
+        super.tile()
+        fitTextWidth()
+    }
+
+    /// At least as wide as the visible area, so line backgrounds reach the
+    /// trailing edge, and as wide as the longest line. The ruler floats over
+    /// the clip view, which insets its content by the ruler's thickness.
+    private func fitTextWidth() {
+        guard let text = textView.diffText else { return }
+        let insets = contentView.contentInsets
+        let visibleWidth = contentView.bounds.width - insets.left - insets.right
+        // Wide glyphs can outrun the estimate; keep what layout already found.
+        let laidOut = textView.textLayoutManager?.usageBoundsForTextContainer.width ?? 0
+        let width = max(visibleWidth, max(text.estimatedWidth, laidOut) + 2 * DiffTextMetrics.textInset)
+        let size = NSSize(width: width, height: text.height)
+        textView.minSize = size
+        textView.maxSize = NSSize(width: .greatestFiniteMagnitude, height: text.height)
+        if textView.frame.size != size { textView.setFrameSize(size) }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.phase == .began || event.phase == .mayBegin {
+            scrollsSideways = nil
+        }
+        let gesture = event.phase != [] || event.momentumPhase != []
+        if scrollsSideways == nil || !gesture {
+            let dx = abs(event.scrollingDeltaX)
+            let dy = abs(event.scrollingDeltaY)
+            if dx > 0 || dy > 0 { scrollsSideways = dx > dy }
+        }
+        if scrollsSideways == true {
+            super.scrollWheel(with: event)
+        } else {
+            nextResponder?.scrollWheel(with: event)
+        }
+    }
+}
+
+/// The file's text. Read-only and selectable; line backgrounds are drawn
+/// behind the text, and Copy leaves out the separator labels.
+final class DiffTextView: NSTextView {
+    private(set) var diffText: DiffFileText?
+    weak var finder: DiffFindController?
+
+    func configure() {
+        isEditable = false
+        isSelectable = true
+        isRichText = true
+        importsGraphics = false
+        allowsUndo = false
+        usesRuler = false
+        usesFontPanel = false
+        usesFindBar = false
+        drawsBackground = false
+        isAutomaticLinkDetectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isHorizontallyResizable = true
+        isVerticallyResizable = false
+        autoresizingMask = []
+        textContainerInset = NSSize(width: DiffTextMetrics.textInset, height: 0)
+        if let container = textContainer {
+            container.widthTracksTextView = false
+            container.heightTracksTextView = false
+            container.lineFragmentPadding = 0
+            container.size = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        }
+        setAccessibilityIdentifier(AccessibilityID.conversationToolsReviewFile)
+        setAccessibilityRoleDescription("diff")
+    }
+
+    func show(_ text: DiffFileText) {
+        diffText = text
+        textStorage?.setAttributedString(text.string)
+        setSelectedRange(NSRange(location: 0, length: 0))
+        finder?.noteTextChanged(in: self)
+        needsDisplay = true
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let text = diffText,
+              let indices = text.lineIndices(in: rect.minY...rect.maxY)
+        else { return }
+        let lineHeight = text.metrics.lineHeight
+        for index in indices {
+            guard let color = DiffLineStyle.background(for: text.lines[index].kind) else { continue }
+            color.setFill()
+            NSRect(x: rect.minX, y: CGFloat(index) * lineHeight, width: rect.width, height: lineHeight)
+                .fill(using: .sourceOver)
+        }
+    }
+
+    // MARK: Copy
+
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
+
+    override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard type == .string, let text = diffText else {
+            return super.writeSelection(to: pboard, type: type)
+        }
+        let ranges = selectedRanges.map(\.rangeValue)
+        return pboard.setString(text.copiedText(in: ranges), forType: .string)
+    }
+
+    // MARK: Find
+
+    /// Find runs in the Review pane's find bar, searching the file that has
+    /// focus, rather than in a bar inside this file's card.
+    override func performTextFinderAction(_ sender: Any?) {
+        guard let action = Self.finderAction(sender), let finder else {
+            return super.performTextFinderAction(sender)
+        }
+        finder.perform(action, in: self)
+    }
+
+    override func performFindPanelAction(_ sender: Any?) {
+        performTextFinderAction(sender)
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(performTextFinderAction(_:))
+            || item.action == #selector(performFindPanelAction(_:)) {
+            guard let action = NSTextFinder.Action(rawValue: item.tag), let finder else { return false }
+            return finder.validate(action, in: self)
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    /// The find shortcuts work even where the menu bar has no Find items.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, let finder,
+              let action = Self.finderAction(for: event)
+        else { return super.performKeyEquivalent(with: event) }
+        guard finder.validate(action, in: self) else { return false }
+        finder.perform(action, in: self)
+        return true
+    }
+
+    private static func finderAction(_ sender: Any?) -> NSTextFinder.Action? {
+        guard let tag = (sender as? NSValidatedUserInterfaceItem)?.tag else { return nil }
+        return NSTextFinder.Action(rawValue: tag)
+    }
+
+    private static func finderAction(for event: NSEvent) -> NSTextFinder.Action? {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
+        case ("f", .command): return .showFindInterface
+        case ("g", .command): return .nextMatch
+        case ("g", [.command, .shift]): return .previousMatch
+        case ("e", .command): return .setSearchString
+        default: return nil
+        }
+    }
+}
+
+/// The text view is its own finder client. AppKit's conformance is not
+/// public, so the geometry comes from the TextKit 2 layout here.
+extension DiffTextView: @MainActor NSTextFinderClient {
+    var firstSelectedRange: NSRange { selectedRange() }
+
+    var allowsMultipleSelection: Bool { false }
+
+    func contentView(at index: Int, effectiveCharacterRange outRange: NSRangePointer) -> NSView {
+        outRange.pointee = NSRange(location: 0, length: (string as NSString).length)
+        return self
+    }
+
+    func rects(forCharacterRange range: NSRange) -> [NSValue]? {
+        guard let layout = textLayoutManager,
+              let content = layout.textContentManager,
+              let start = content.location(content.documentRange.location, offsetBy: range.location),
+              let end = content.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end)
+        else { return nil }
+        let origin = textContainerOrigin
+        var rects: [NSValue] = []
+        layout.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+            rects.append(NSValue(rect: frame.offsetBy(dx: origin.x, dy: origin.y)))
+            return true
+        }
+        return rects
+    }
+
+    var visibleCharacterRanges: [NSValue] {
+        guard let text = diffText, let indices = text.lineIndices(in: visibleRect.minY...visibleRect.maxY) else {
+            return []
+        }
+        let first = text.lines[indices.lowerBound].range
+        let last = text.lines[indices.upperBound].range
+        return [NSValue(range: NSRange(location: first.location, length: NSMaxRange(last) - first.location))]
+    }
+
+    func drawCharacters(in range: NSRange, forContentView view: NSView) {
+        guard let rect = rects(forCharacterRange: range)?.first?.rectValue,
+              let storage = textStorage,
+              NSMaxRange(range) <= storage.length
+        else { return }
+        storage.attributedSubstring(from: range).draw(with: rect, options: [.usesLineFragmentOrigin])
+    }
+}
+
+/// The ruler beside a file's text: line numbers and change markers, with the
+/// line backgrounds continued under them. It does not scroll sideways.
+final class DiffGutterView: NSRulerView {
+    weak var textView: DiffTextView?
+
+    override var isFlipped: Bool { true }
+
+    override var requiredThickness: CGFloat { ruleThickness }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // A view no longer clips to its bounds, and the dirty rect can run
+        // past them, over the text the ruler floats beside.
+        let dirtyRect = dirtyRect.intersection(bounds)
+        ReviewColors.editorBackgroundNS.setFill()
+        dirtyRect.fill()
+        guard let textView, let text = textView.diffText else { return }
+        // The ruler and the text share their vertical extent; the scroll
+        // view never scrolls vertically, but convert rather than assume.
+        let offset = convert(NSPoint.zero, from: textView).y
+        guard let indices = text.lineIndices(in: (dirtyRect.minY - offset)...(dirtyRect.maxY - offset)) else {
+            return
+        }
+        let metrics = text.metrics
+        let lineHeight = metrics.lineHeight
+        for index in indices {
+            let line = text.lines[index]
+            let band = NSRect(x: 0, y: offset + CGFloat(index) * lineHeight, width: bounds.width, height: lineHeight)
+            if let background = DiffLineStyle.background(for: line.kind) {
+                background.setFill()
+                band.fill(using: .sourceOver)
+            }
+            if let marker = DiffLineStyle.marker(for: line.kind) {
+                marker.setFill()
+                NSRect(x: 0, y: band.minY, width: DiffTextMetrics.markerWidth, height: lineHeight).fill()
+            }
+            let trailing = bounds.width - DiffTextMetrics.gutterPadding
+            if case .separator = line.kind {
+                drawSeparatorGlyph(in: band, trailing: trailing, metrics: metrics)
+            } else if let number = line.displayNumber {
+                let label = NSAttributedString(string: String(number), attributes: [
+                    .font: metrics.gutterFont,
+                    .foregroundColor: DiffLineStyle.numberColor(for: line.kind),
+                ])
+                // On the code's baseline, not centered: the numbers are a
+                // smaller size than the code beside them.
+                let y = band.minY + metrics.codeBaseline - metrics.gutterFont.ascender
+                label.draw(at: NSPoint(x: trailing - label.size().width, y: y))
+            }
+        }
+    }
+
+    private func drawSeparatorGlyph(in band: NSRect, trailing: CGFloat, metrics: DiffTextMetrics) {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(hierarchicalColor: ReviewColors.secondaryTextNS))
+        guard let image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration)
+        else { return }
+        let size = image.size
+        let leading = DiffTextMetrics.markerWidth + DiffTextMetrics.gutterPadding
+        let x = leading + (trailing - leading - size.width) / 2
+        image.draw(in: NSRect(x: x, y: band.midY - size.height / 2, width: size.width, height: size.height))
+    }
+
+    // Line numbers are drawn, not interactive yet, and the text area already
+    // carries the file for assistive apps.
+    override func mouseDown(with event: NSEvent) {}
+
+    override func isAccessibilityElement() -> Bool { false }
+}
+
+/// The colors a line kind takes in the text and the gutter.
+enum DiffLineStyle {
+    static func background(for kind: DiffFileText.Line.Kind) -> NSColor? {
+        switch kind {
+        case .separator: return ReviewColors.separatorBackgroundNS.withAlphaComponent(0.5)
+        case .diff(.addition): return ReviewColors.additionBackgroundNS
+        case .diff(.deletion): return ReviewColors.deletionBackgroundNS
+        case .diff(.hunk): return ReviewColors.hunkBackgroundNS
+        case .diff(.metadata), .diff(.note): return ReviewColors.separatorBackgroundNS
+        case .diff(.context): return nil
+        }
+    }
+
+    static func marker(for kind: DiffFileText.Line.Kind) -> NSColor? {
+        switch kind {
+        case .diff(.addition): return ReviewColors.additionAccentNS
+        case .diff(.deletion): return ReviewColors.deletionAccentNS
+        default: return nil
+        }
+    }
+
+    static func numberColor(for kind: DiffFileText.Line.Kind) -> NSColor {
+        switch kind {
+        case .diff(.addition): return ReviewColors.additionAccentNS
+        case .diff(.deletion): return ReviewColors.deletionAccentNS
+        default: return ReviewColors.tertiaryTextNS
+        }
+    }
+}
+
+// MARK: - Find
+
+/// Review's find bar, above its file list. It searches whichever file's text
+/// view last asked for it, so one bar serves every file instead of each card
+/// growing its own.
+@MainActor
+@Observable
+final class DiffFindController: NSObject, @MainActor NSTextFinderBarContainer {
+    @ObservationIgnored private let finder = NSTextFinder()
+    @ObservationIgnored private weak var client: DiffTextView?
+
+    var findBarView: NSView?
+    var isFindBarVisible = false
+    /// Bumped when the bar's height changes, so its host measures it again.
+    private(set) var barHeightGeneration = 0
+
+    override init() {
+        super.init()
+        finder.findBarContainer = self
+        finder.isIncrementalSearchingEnabled = true
+        finder.incrementalSearchingShouldDimContentView = false
+    }
+
+    func findBarViewDidChangeHeight() {
+        barHeightGeneration += 1
+    }
+
+    func contentView() -> NSView? { client }
+
+    func perform(_ action: NSTextFinder.Action, in textView: DiffTextView) {
+        attach(textView)
+        finder.performAction(action)
+    }
+
+    /// Showing the bar is always available; the finder reports it invalid
+    /// until a bar exists.
+    func validate(_ action: NSTextFinder.Action, in textView: DiffTextView) -> Bool {
+        attach(textView)
+        return action == .showFindInterface || finder.validateAction(action)
+    }
+
+    /// A different file, or the same file with new text, starts the search
+    /// over in it.
+    private func attach(_ textView: DiffTextView) {
+        guard client !== textView else { return }
+        client = textView
+        finder.client = textView
+        finder.noteClientStringWillChange()
+    }
+
+    /// The file under search changed text.
+    func noteTextChanged(in textView: DiffTextView) {
+        guard client === textView else { return }
+        finder.noteClientStringWillChange()
+    }
+}
+
+/// Hosts the find bar's view at its own height.
+struct DiffFindBar: NSViewRepresentable {
+    let controller: DiffFindController
+    let bar: NSView
+
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView()
+        container.addSubview(bar)
+        return container
+    }
+
+    func updateNSView(_ container: NSView, context: Context) {
+        _ = controller.barHeightGeneration
+        if bar.superview !== container {
+            container.subviews.forEach { $0.removeFromSuperview() }
+            container.addSubview(bar)
+        }
+        bar.autoresizingMask = [.width]
+        bar.frame = NSRect(x: 0, y: 0, width: container.bounds.width, height: bar.frame.height)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        _ = controller.barHeightGeneration
+        let width = proposal.width ?? nsView.bounds.width
+        bar.frame.size.width = width
+        return CGSize(width: width, height: bar.frame.height)
+    }
+}

@@ -33,16 +33,9 @@ final class DiffReviewModel {
     var errorText: String?
     private(set) var visibleFiles: [CoreDiffFile] = []
 
-    // Memoization, not state. These are filled *during* view updates — a row body
-    // asks for its rows, which reads the cache and writes it on a miss. Left
-    // observable, that read registers every row as a dependent and the write then
-    // invalidates all of them, so one cache miss re-renders the whole diff. They
-    // are derived entirely from `snapshot`, so nothing needs to observe them; the
-    // resets below keep them honest.
-    @ObservationIgnored private var unifiedRowCache: [String: [DiffRowBuilder.UnifiedRow]] = [:]
-
-    /// Rows take this directly rather than reaching through the model. Same
-    /// reasoning as the caches above, made structural — see `DiffHighlightStore`.
+    /// Each file's text, filled during view updates. File views take this
+    /// directly rather than reaching through the model; see
+    /// `DiffHighlightStore`.
     @ObservationIgnored let highlighter = DiffHighlightStore()
 
     init(
@@ -581,7 +574,6 @@ final class DiffReviewModel {
         snapshot = nil
         selectedFilePath = nil
         visibleFiles = []
-        unifiedRowCache.removeAll(keepingCapacity: true)
         highlighter.invalidate()
     }
 
@@ -589,20 +581,10 @@ final class DiffReviewModel {
         self.snapshot = snapshot
         errorText = nil
         visibleFiles = snapshot.files
-        unifiedRowCache.removeAll(keepingCapacity: true)
         highlighter.invalidate()
         if selectedFilePath == nil || !snapshot.files.contains(where: { $0.path == selectedFilePath }) {
             selectedFilePath = defaultSelection(in: snapshot.files)
         }
-    }
-
-    func unifiedRows(for file: CoreDiffFile) -> [DiffRowBuilder.UnifiedRow] {
-        if let cached = unifiedRowCache[file.path] {
-            return cached
-        }
-        let rows = DiffRowBuilder.unifiedRows(for: file)
-        unifiedRowCache[file.path] = rows
-        return rows
     }
 
     func hasRenderableDiff(_ file: CoreDiffFile) -> Bool {
