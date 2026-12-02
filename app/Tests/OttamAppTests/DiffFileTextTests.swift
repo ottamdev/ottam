@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OttamCore
+import SwiftUI
 import Testing
 @testable import OttamApp
 
@@ -268,6 +269,47 @@ struct DiffFileTextTests {
         #expect(!finder.isSearching(file.textView))
         #expect(finder.contentView() == nil)
         #expect(finder.isFindBarVisible)
+    }
+
+    @Test("a new snapshot keeps the text, and so the selection, of files it did not change")
+    func unchangedFilesKeepText() throws {
+        let store = DiffHighlightStore()
+        let kept = try file()
+        var edited = kept
+        edited.path = "Sources/Other.swift"
+        let keptText = store.text(for: kept, typography: .builtIn)
+        let editedText = store.text(for: edited, typography: .builtIn)
+
+        let scrollView = DiffFileScrollView()
+        scrollView.show(keptText, path: kept.path, finder: DiffFindController())
+        scrollView.textView.setSelectedRange(NSRange(location: 3, length: 4))
+
+        edited.additions += 1
+        store.retain([kept, edited])
+        let keptAgain = store.text(for: kept, typography: .builtIn)
+        #expect(keptAgain === keptText)
+        #expect(store.text(for: edited, typography: .builtIn) !== editedText)
+        scrollView.show(keptAgain, path: kept.path, finder: DiffFindController())
+        #expect(scrollView.textView.selectedRange() == NSRange(location: 3, length: 4))
+
+        store.retain([edited])
+        #expect(store.text(for: kept, typography: .builtIn) !== keptText)
+    }
+
+    @Test("a file makes room below its text for a legacy scroller, and none for an overlay one")
+    func scrollerReserve() throws {
+        let text = DiffFileText(file: try file(), typography: .builtIn)
+        func height(_ style: NSScroller.Style) -> CGFloat {
+            let view = NSHostingView(rootView: DiffFileTextView(
+                text: text,
+                path: "A",
+                finder: DiffFindController(),
+                scrollerStyle: style
+            ))
+            return view.fittingSize.height
+        }
+        #expect(height(.overlay) == text.height)
+        #expect(height(.legacy) == text.height + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
     }
 
     @Test("a file header's button reads the path, status and line counts it shows")

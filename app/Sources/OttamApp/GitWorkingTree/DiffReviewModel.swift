@@ -580,8 +580,8 @@ final class DiffReviewModel {
     private func apply(_ snapshot: CoreDiffSnapshot) {
         self.snapshot = snapshot
         errorText = nil
+        highlighter.retain(snapshot.files)
         visibleFiles = snapshot.files
-        highlighter.invalidate()
         if selectedFilePath == nil || !snapshot.files.contains(where: { $0.path == selectedFilePath }) {
             selectedFilePath = defaultSelection(in: snapshot.files)
         }

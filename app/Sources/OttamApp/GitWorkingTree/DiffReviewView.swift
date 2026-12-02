@@ -234,13 +234,22 @@ struct FileDiffBody: View {
     let highlighter: DiffHighlightStore
     let file: CoreDiffFile
     let finder: DiffFindController
+    /// Plugging in a mouse can switch scrollers to legacy, which take room
+    /// below the text.
+    @State private var scrollerStyle = NSScroller.preferredScrollerStyle
 
     var body: some View {
         DiffFileTextView(
             text: highlighter.text(for: file, typography: typography),
             path: file.path,
-            finder: finder
+            finder: finder,
+            scrollerStyle: scrollerStyle
         )
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSScroller.preferredScrollerStyleDidChangeNotification
+        )) { _ in
+            scrollerStyle = NSScroller.preferredScrollerStyle
+        }
     }
 }
 

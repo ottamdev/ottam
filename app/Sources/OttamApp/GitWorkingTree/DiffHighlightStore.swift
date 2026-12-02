@@ -1,25 +1,41 @@
 import AppKit
 import OttamCore
 
-/// Each Review file's highlighted text, built once per snapshot and typography.
+/// Each Review file's highlighted text, built once per file version and
+/// typography.
 ///
 /// Deliberately not `@Observable`, and deliberately not a member of
 /// `DiffReviewModel`'s observable surface. A file view asks for its text while
 /// SwiftUI updates it, so a cache miss is a *write* during a view update; left
 /// observable, it would invalidate every view that had already read the cache.
 ///
-/// Lifetime is tied to a snapshot: the model invalidates on every load.
+/// A new snapshot keeps the text of files it did not change, so their
+/// selection, sideways scroll and search survive another file's edit.
 @MainActor
 final class DiffHighlightStore {
-    private var cache: [String: DiffFileText] = [:]
+    private struct Entry {
+        let file: CoreDiffFile
+        let text: DiffFileText
+    }
+
+    private var cache: [String: Entry] = [:]
 
     func text(for file: CoreDiffFile, typography: AppTypography.Resolution) -> DiffFileText {
-        if let cached = cache[file.path], cached.typography == typography {
-            return cached
+        if let cached = cache[file.path], cached.text.typography == typography {
+            return cached.text
         }
         let text = DiffFileText(file: file, typography: typography)
-        cache[file.path] = text
+        cache[file.path] = Entry(file: file, text: text)
         return text
+    }
+
+    /// Keeps the text of the files `files` still holds unchanged, so a file
+    /// view sees the same text and leaves its selection alone. Compared
+    /// here, once per snapshot, rather than on every view update.
+    func retain(_ files: [CoreDiffFile]) {
+        var current: [String: CoreDiffFile] = [:]
+        for file in files { current[file.path] = file }
+        cache = cache.filter { path, entry in current[path] == entry.file }
     }
 
     func invalidate() {

@@ -13,6 +13,9 @@ struct DiffFileTextView: NSViewRepresentable {
     let text: DiffFileText
     let path: String
     let finder: DiffFindController
+    /// The system's scroller style, passed in so a change sizes the file
+    /// again; the scroll view follows the same preference.
+    let scrollerStyle: NSScroller.Style
 
     func makeNSView(context: Context) -> DiffFileScrollView {
         DiffFileScrollView()
@@ -25,7 +28,7 @@ struct DiffFileTextView: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: DiffFileScrollView, context: Context) -> CGSize? {
         CGSize(
             width: proposal.width ?? nsView.bounds.width,
-            height: text.height + nsView.horizontalScrollerReserve
+            height: text.height + DiffFileScrollView.horizontalScrollerReserve(for: scrollerStyle)
         )
     }
 }
@@ -66,8 +69,8 @@ final class DiffFileScrollView: NSScrollView {
     }
 
     /// Legacy scrollers take room below the text; overlay scrollers float.
-    var horizontalScrollerReserve: CGFloat {
-        scrollerStyle == .legacy
+    static func horizontalScrollerReserve(for style: NSScroller.Style) -> CGFloat {
+        style == .legacy
             ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
             : 0
     }
