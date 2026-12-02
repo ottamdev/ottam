@@ -1,5 +1,7 @@
 //! Own Claude's shared-home child outside the SDK's timed child destructor.
-use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client, ConnectTo, Error};
+use agent_client_protocol::{
+    AcpAgent, Agent, ByteStreams, Channel, Client, ConnectTo, ConnectionDriver, Error,
+};
 use futures::AsyncReadExt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -73,6 +75,37 @@ impl Drop for ChildLease {
     }
 }
 
+type Spawned = (
+    async_process::ChildStdin,
+    async_process::ChildStdout,
+    async_process::ChildStderr,
+    async_process::Child,
+);
+
+/// Spawn the agent as its own process group leader, as the SDK's private
+/// spawn does, so `terminate_group` reaches launchers' descendants.
+fn spawn_group(agent: &AcpAgent) -> Result<Spawned, Error> {
+    use std::os::unix::process::CommandExt as _;
+    let config = agent.config();
+    let mut command = std::process::Command::new(config.command());
+    command
+        .args(config.arguments())
+        .envs(config.environment())
+        .process_group(0);
+    // Stdio set on the std command does not survive the conversion.
+    let mut child = async_process::Command::from(command)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(Error::into_internal_error)?;
+    let pipe = |name: &str| Error::internal_error().data(format!("agent {name} was not piped"));
+    let stdin = child.stdin.take().ok_or_else(|| pipe("stdin"))?;
+    let stdout = child.stdout.take().ok_or_else(|| pipe("stdout"))?;
+    let stderr = child.stderr.take().ok_or_else(|| pipe("stderr"))?;
+    Ok((stdin, stdout, stderr, child))
+}
+
 fn terminate_group(child: &mut async_process::Child) {
     #[cfg(unix)]
     unsafe {
@@ -105,7 +138,7 @@ impl ConnectTo<Client> for RefreshSafeTransport {
         let Some(path) = self.refresh_lock else {
             return ConnectTo::<Client>::connect_to(self.agent, client).await;
         };
-        let (stdin, stdout, mut stderr, child) = self.agent.spawn_process()?;
+        let (stdin, stdout, mut stderr, child) = spawn_group(&self.agent)?;
         let child = SharedChild {
             child: Some(child),
             refresh_lock: path,
@@ -121,6 +154,19 @@ impl ConnectTo<Client> for RefreshSafeTransport {
             stderr_task,
         };
         ConnectTo::<Client>::connect_to(ByteStreams::new(stdin, stdout), client).await
+    }
+
+    /// Without a shared home, hand the SDK `AcpAgent`'s own driver: a
+    /// finished connection then closes stdin and lets the agent exit before
+    /// escalating, rather than dropping an opaque driver, which kills it.
+    fn into_channel_and_future(self) -> (Channel, Option<ConnectionDriver>) {
+        if self.refresh_lock.is_none() {
+            return ConnectTo::<Client>::into_channel_and_future(self.agent);
+        }
+        // The trait's default, which the override replaces.
+        let (channel, peer) = Channel::duplex();
+        let driver = ConnectionDriver::new(ConnectTo::<Client>::connect_to(self, peer));
+        (channel, Some(driver))
     }
 }
 
@@ -147,7 +193,7 @@ mod tests {
         ]));
         let (transport, returned) = RefreshSafeTransport::new(agent, Some(lock.clone()));
         agent_client_protocol::Client
-            .builder()
+            .v1()
             .connect_with(transport, async move |_| {
                 tokio::time::timeout(Duration::from_secs(2), async {
                     while !pid_file.exists() {
@@ -181,6 +227,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_a_shared_home_a_finished_connection_lets_the_agent_exit_on_eof() {
+        let home = tempfile::tempdir().unwrap();
+        let pid_file = home.path().join("pid");
+        let signalled = home.path().join("signalled");
+        let drained = home.path().join("drained");
+        let agent = AcpAgent::new(agent_client_protocol::AcpAgentConfig::new("/bin/sh").args([
+            "-c".to_string(),
+            "trap 'echo term > \"$2\"; exit 0' TERM; echo $$ > \"$1\"; cat >/dev/null; echo eof > \"$3\"".to_string(),
+            "test".to_string(),
+            pid_file.to_string_lossy().into_owned(),
+            signalled.to_string_lossy().into_owned(),
+            drained.to_string_lossy().into_owned(),
+        ]));
+        let (transport, _returned) = RefreshSafeTransport::new(agent, None);
+        let wait_for_pid = pid_file.clone();
+        agent_client_protocol::Client
+            .v1()
+            .connect_with(transport, async move |_| {
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while !wait_for_pid.exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(drained.exists(), "the agent must see stdin EOF and exit");
+        assert!(!signalled.exists(), "EOF exit must come before SIGTERM");
+        assert!(!alive(pid));
+    }
+
+    #[tokio::test]
     async fn shared_child_destructor_waits_for_refresh_after_supervisor_cancellation() {
         let home = tempfile::tempdir().unwrap();
         let path = home
@@ -189,7 +275,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let agent =
             AcpAgent::new(agent_client_protocol::AcpAgentConfig::new("/bin/sleep").args(["60"]));
-        let (_stdin, _stdout, _stderr, child) = agent.spawn_process().unwrap();
+        let (_stdin, _stdout, _stderr, child) = spawn_group(&agent).unwrap();
         let pid = child.id();
         drop(SharedChild {
             child: Some(child),
@@ -216,7 +302,7 @@ mod tests {
             .join(super::super::super::refresh_lock::CLAUDE_REFRESH_LOCK);
         let agent =
             AcpAgent::new(agent_client_protocol::AcpAgentConfig::new("/bin/sleep").args(["60"]));
-        let (_stdin, _stdout, _stderr, child) = agent.spawn_process().unwrap();
+        let (_stdin, _stdout, _stderr, child) = spawn_group(&agent).unwrap();
         let pid = child.id();
         let lock = path.clone();
         let finish = tokio::spawn(async move {

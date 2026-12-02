@@ -8,7 +8,7 @@ use super::adapter::AcpHarnessAdapter;
 use super::features::AcpFeature;
 use super::session_config::SessionConfigSetter;
 use super::steering::{steering_capability, SteerOutcome, SteerResponse};
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentBlock, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
     SetSessionConfigOptionRequest, StopReason,
 };
@@ -35,7 +35,7 @@ fn acp_normalization_preserves_supplied_and_absent_message_ids() {
                 value["messageId"] = serde_json::json!(id);
             }
             let update =
-                serde_json::from_value::<agent_client_protocol::schema::v1::SessionUpdate>(value)
+                serde_json::from_value::<agent_client_protocol::v1::schema::SessionUpdate>(value)
                     .unwrap();
             let normalized = super::protocol::normalize_update(&update);
             match normalized {
@@ -67,7 +67,7 @@ fn recorded_omp_device_writes_are_tool_calls() {
         .filter(|frame| frame["params"]["update"]["sessionUpdate"] == "tool_call")
         .map(|frame| {
             let update =
-                serde_json::from_value::<agent_client_protocol::schema::v1::SessionUpdate>(
+                serde_json::from_value::<agent_client_protocol::v1::schema::SessionUpdate>(
                     frame["params"]["update"].clone(),
                 )
                 .unwrap();
@@ -108,7 +108,7 @@ fn recorded_omp_device_writes_are_tool_calls() {
 /// full its context is on `usage_update`; core keeps both.
 #[test]
 fn recorded_sessions_carry_turn_usage_and_context_usage() {
-    use agent_client_protocol::schema::v1::{PromptResponse, SessionUpdate};
+    use agent_client_protocol::v1::schema::{PromptResponse, SessionUpdate};
     for (agent, recording) in [
         (
             "claude",
@@ -171,7 +171,7 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
 /// sign-in picks it.
 #[test]
 fn recorded_agy_session_offers_families_efforts_and_a_terminal_login() {
-    use agent_client_protocol::schema::v1::{InitializeResponse, NewSessionResponse};
+    use agent_client_protocol::v1::schema::{InitializeResponse, NewSessionResponse};
     let frames = serde_json::from_str::<Vec<serde_json::Value>>(include_str!(
         "../fixtures/agy-acp-1.5.16.json"
     ))
@@ -225,7 +225,7 @@ fn recorded_agy_session_offers_families_efforts_and_a_terminal_login() {
 /// the SDK and never reaches core, so every message must decode.
 #[test]
 fn recorded_air_sessions_decode_with_the_pinned_schema() {
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         InitializeResponse, NewSessionResponse, PromptResponse, RequestPermissionRequest,
         SessionNotification,
     };
@@ -329,7 +329,7 @@ fn recorded_air_sessions_decode_with_the_pinned_schema() {
 
 #[test]
 fn async_task_frames_decode_for_both_adapters_and_typed_frames_pass_through() {
-    use agent_client_protocol::schema::v1::SessionNotification;
+    use agent_client_protocol::v1::schema::SessionNotification;
     use ottam_protocol::{AsyncTaskState, AsyncTaskUsage};
     let fixtures: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/async-tasks.json")).unwrap();
@@ -491,7 +491,7 @@ fn malformed_async_task_frames_are_claimed_as_unknown_updates() {
 /// parent's session; the typed parse would drop each one.
 #[test]
 fn native_subagent_frames_decode_for_both_adapters() {
-    use agent_client_protocol::schema::v1::SessionNotification;
+    use agent_client_protocol::v1::schema::SessionNotification;
     use ottam_protocol::SubagentThreadState;
     for (recording, root) in [
         (
@@ -604,6 +604,11 @@ fn unhandled_session_updates_are_labeled_and_never_forwarded() {
         "sessionUpdate": "brand_new_kind", "secretPayload": "PRIVATE-TEXT"}});
     assert_eq!(decode(unknown), None);
     assert_eq!(unhandled_count(agent, "update:brand_new_kind"), 1);
+    // The schema parses this kind, but core doesn't model it.
+    let unmodeled = json!({"sessionId": "s", "update": {
+        "sessionUpdate": "plan_removed", "planId": "PRIVATE-PLAN"}});
+    assert_eq!(decode(unmodeled), None);
+    assert_eq!(unhandled_count(agent, "update:plan_removed"), 1);
     // serde quotes this value in its error, which is why the error is never logged.
     let wrong_type = json!({"sessionId": "s", "update": {
         "sessionUpdate": "agent_message_chunk", "content": "PRIVATE-TEXT"}});
@@ -650,7 +655,7 @@ fn unhandled_fields_are_recorded_and_the_update_still_forwarded() {
 fn unhandled_fields_excuse_defaults_only_where_the_sdk_omits_them() {
     use super::protocol::{is_omitted_default, to_json};
     use crate::diagnostics::dropped_paths;
-    use agent_client_protocol::schema::v1::SessionNotification;
+    use agent_client_protocol::v1::schema::SessionNotification;
     use serde_json::json;
     let dropped = |params: serde_json::Value| {
         let tag = params["update"]["sessionUpdate"]
@@ -741,7 +746,7 @@ fn write_fixture_recording_inputs() {
             })
             .collect();
     let inputs = serde_json::json!({
-        "initialize": super::protocol::initialize_wire(),
+        "initialize": super::protocol::initialize_request(),
         "agents": agents,
     });
     std::fs::write(out, serde_json::to_vec_pretty(&inputs).unwrap()).unwrap();
@@ -754,7 +759,7 @@ fn write_fixture_recording_inputs() {
 fn unhandled_nothing_in_the_recorded_sessions() {
     use super::protocol::{is_omitted_default, to_json};
     use crate::diagnostics::dropped_paths;
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         CancelRequestNotification, CreateElicitationRequest, RequestPermissionRequest,
         SessionNotification,
     };
@@ -1052,7 +1057,7 @@ impl AcpCommandConnection for ScriptedCommandConnection {
                 None => Ok(SteerOutcome::Injected),
                 Some(ScriptedSteer::Outcome(outcome)) => Ok(outcome),
                 Some(ScriptedSteer::MethodNotFound) => Err(agent_client_protocol::Error::new(
-                    ErrorCode::MethodNotFound.into(),
+                    ErrorCode::METHOD_NOT_FOUND,
                     "Method not found",
                 )),
             }
@@ -1087,7 +1092,7 @@ impl SessionConfigSetter for ScriptedCommandConnection {
                 + '_,
         >,
     > {
-        let agent_client_protocol::schema::v1::SessionConfigOptionValue::ValueId { value } =
+        let agent_client_protocol::v1::schema::SessionConfigOptionValue::ValueId { value } =
             request.value
         else {
             panic!("expected select");
@@ -1293,7 +1298,7 @@ fn auth_required_maps_to_missing_state() {
         child_sessions: None,
         sign_in_proof: SignInProof::Session,
     };
-    let error = agent_client_protocol::Error::from(ErrorCode::AuthRequired);
+    let error = agent_client_protocol::Error::from(ErrorCode::AUTH_REQUIRED);
     let mapped = map_and_record_auth_error(&shared, &error);
     assert_eq!(mapped.kind, HarnessErrorKind::AuthRequired);
     assert_eq!(shared.status().auth_state, HarnessAuthState::Missing);
@@ -1321,7 +1326,7 @@ fn credentials_seen_latches_once_the_adapter_has_authenticated() {
 
     map_and_record_auth_error(
         &shared,
-        &agent_client_protocol::Error::from(ErrorCode::AuthRequired),
+        &agent_client_protocol::Error::from(ErrorCode::AUTH_REQUIRED),
     );
     let status = shared.status();
     assert_eq!(status.auth_state, HarnessAuthState::Missing);
@@ -1349,7 +1354,7 @@ fn credentials_seen_stays_false_when_auth_was_never_established() {
     shared.begin_start();
     map_and_record_auth_error(
         &shared,
-        &agent_client_protocol::Error::from(ErrorCode::AuthRequired),
+        &agent_client_protocol::Error::from(ErrorCode::AUTH_REQUIRED),
     );
     let status = shared.status();
     assert_eq!(status.auth_state, HarnessAuthState::Missing);
@@ -1395,7 +1400,7 @@ fn non_auth_failures_reset_auth_and_store_a_bounded_single_line_error() {
     };
     shared.set_auth(HarnessAuthState::Ready, None);
     let error = agent_client_protocol::Error::new(
-        i32::from(ErrorCode::InternalError),
+        ErrorCode::INTERNAL_ERROR,
         format!("first line\n{}", "x".repeat(300)),
     );
     map_and_record_auth_error(&shared, &error);
@@ -3867,13 +3872,13 @@ fn steering_capability_comes_from_the_agents_advertisement() {
         steering_capability(None),
         SteeringCapability::InterruptThenPrompt
     );
-    let mut silent = agent_client_protocol::schema::v1::Meta::new();
+    let mut silent = agent_client_protocol::v1::schema::Meta::new();
     silent.insert("goal".to_string(), serde_json::json!({"version": 1}));
     assert_eq!(
         steering_capability(Some(&silent)),
         SteeringCapability::InterruptThenPrompt
     );
-    let mut declined = agent_client_protocol::schema::v1::Meta::new();
+    let mut declined = agent_client_protocol::v1::schema::Meta::new();
     declined.insert(
         "steering".to_string(),
         serde_json::json!({"supported": false}),
@@ -3882,7 +3887,7 @@ fn steering_capability_comes_from_the_agents_advertisement() {
         steering_capability(Some(&declined)),
         SteeringCapability::InterruptThenPrompt
     );
-    let mut advertised = agent_client_protocol::schema::v1::Meta::new();
+    let mut advertised = agent_client_protocol::v1::schema::Meta::new();
     advertised.insert(
         "steering".to_string(),
         serde_json::json!({"supported": true}),

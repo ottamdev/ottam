@@ -13,7 +13,7 @@ use super::child_sessions::{ChildSessions, ChildUpdate};
 use super::elicitation;
 use super::features::{advertised_features, AcpFeature};
 use super::protocol::{
-    build_transport, decode_session_update, harness_to_acp_error, initialize_wire, map_acp_error,
+    build_transport, decode_session_update, harness_to_acp_error, initialize_request, map_acp_error,
     map_prompt_execution_error, normalize_auth_method, prompt_content_blocks,
     sanitize_error_message, to_json, validate_permission_outcome, CLIENT_NAME,
 };
@@ -25,13 +25,14 @@ use super::session_config::{
 use super::steering::{map_steer_error, steering_capability, SteerOutcome, SteerRequest};
 use super::subagent_sessions::SubagentSessions;
 use crate::diagnostics::{record_unhandled, shape};
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AuthenticateRequest, CancelNotification, CloseSessionRequest, ContentBlock,
     DeleteSessionRequest, HttpHeader, LoadSessionRequest, McpServer, McpServerHttp,
     NewSessionRequest, PromptRequest, RequestPermissionRequest, RequestPermissionResponse,
     SessionConfigOption, SetSessionConfigOptionRequest, StopReason,
 };
-use agent_client_protocol::{Agent, ConnectionTo, Dispatch, Handled, UntypedMessage};
+use agent_client_protocol::v1::{ConnectionTo, Dispatch};
+use agent_client_protocol::{Agent, Handled, UntypedMessage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
@@ -706,7 +707,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
         }
     };
     let result = agent_client_protocol::Client
-        .builder()
+        .v1()
         .name(CLIENT_NAME)
         .on_receive_notification(
             async move |notification: AuthStatusUpdate, _connection| {
@@ -767,16 +768,16 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                         option_id: option.option_id.0.to_string(),
                         name: option.name.clone(),
                         kind: match option.kind {
-                            agent_client_protocol::schema::v1::PermissionOptionKind::AllowOnce => {
+                            agent_client_protocol::v1::schema::PermissionOptionKind::AllowOnce => {
                                 HarnessPermissionOptionKind::AllowOnce
                             }
-                            agent_client_protocol::schema::v1::PermissionOptionKind::AllowAlways => {
+                            agent_client_protocol::v1::schema::PermissionOptionKind::AllowAlways => {
                                 HarnessPermissionOptionKind::AllowAlways
                             }
-                            agent_client_protocol::schema::v1::PermissionOptionKind::RejectOnce => {
+                            agent_client_protocol::v1::schema::PermissionOptionKind::RejectOnce => {
                                 HarnessPermissionOptionKind::RejectOnce
                             }
-                            agent_client_protocol::schema::v1::PermissionOptionKind::RejectAlways => {
+                            agent_client_protocol::v1::schema::PermissionOptionKind::RejectAlways => {
                                 HarnessPermissionOptionKind::RejectAlways
                             }
                             _ => HarnessPermissionOptionKind::Other,
@@ -839,15 +840,14 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
             },
             agent_client_protocol::on_receive_request!(),
         )
-        // Last: claim whatever every handler above declined. The SDK's v1
-        // default retries anything carrying a `sessionId` until a dynamic
-        // handler is added, and core adds none, so an unclaimed request would
-        // never be answered and the adapter's turn would hang. Requests get
-        // the `method_not_found` the SDK sends for sessionless ones;
-        // notifications are dropped; both are recorded as unhandled.
-        // Responses pass on to their awaiting request. This runs before
-        // dynamic handlers, so it goes if core adopts the SDK's session
-        // helpers.
+        // Last: claim whatever every handler above declined, so it is
+        // recorded as unhandled. The SDK would answer an unclaimed request
+        // `method_not_found` itself, but would park an unclaimed notification
+        // carrying a `sessionId` until a dynamic handler is added, and core
+        // adds none. Requests get that same `method_not_found`; notifications
+        // are dropped. Responses pass on to their awaiting request. This runs
+        // before dynamic handlers, so it goes if core adopts the SDK's
+        // session helpers.
         .on_receive_dispatch(
             async move |dispatch: Dispatch<UntypedMessage, UntypedMessage>,
                         connection: ConnectionTo<Agent>| match dispatch {
@@ -957,7 +957,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
             agent_client_protocol::on_receive_dispatch!(),
         )
         .connect_with(transport, async move |connection: ConnectionTo<Agent>| {
-            let initializing = connection.send_request(initialize_wire()).block_task();
+            let initializing = connection.send_request(initialize_request()).block_task();
             tokio::pin!(initializing);
             // Startup can hold the registry's admission gate. EOF shutdown
             // must reach this actor even if initialize never answers.
@@ -1339,7 +1339,7 @@ impl AcpCommandConnection for ConnectionTo<Agent> {
                     Ok(())
                 })?;
             observed_rx.await.map_err(|_| {
-                agent_client_protocol::util::internal_error("prompt response was dropped")
+                agent_client_protocol::Error::internal_error().data("prompt response was dropped")
             })?
         })
     }
@@ -1419,7 +1419,7 @@ fn prompt_settled_hook(
     })
 }
 
-pub(super) fn turn_usage(usage: &agent_client_protocol::schema::v1::Usage) -> HarnessTurnUsage {
+pub(super) fn turn_usage(usage: &agent_client_protocol::v1::schema::Usage) -> HarnessTurnUsage {
     HarnessTurnUsage {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
@@ -2570,7 +2570,7 @@ mod prompt_observation_tests {
         tasks.replies.insert(session_id.clone(), reply);
         // The runner stopped waiting: a cancelled run finalizes at once.
         drop(response);
-        let usage = turn_usage(&agent_client_protocol::schema::v1::Usage::new(
+        let usage = turn_usage(&agent_client_protocol::v1::schema::Usage::new(
             1_500, 1_200, 300,
         ));
         prompt_settled_hook(Arc::clone(&shared), session_id.clone())(None, Some(usage.clone()));

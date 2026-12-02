@@ -45,12 +45,13 @@ third-party app unsupported on consumer plans). Print mode also rejects
 
 The SDK's `SessionUpdate` is a closed enum whose typed handler logs a failed
 frame payload included, so core claims every `session/update` raw
-(`decode_session_update`, `agent/acp/protocol.rs`). The SDK's default handler
-parks any unclaimed message carrying a `sessionId` until a dynamic handler
-exists; core adds none, so a catch-all registered last answers unclaimed
-requests `method_not_found` and drops unclaimed notifications. It runs before
-dynamic handlers: adopting the SDK's session helpers means removing it.
-Declines use `retry: false`; a retry parks the frame forever.
+(`decode_session_update`, `agent/acp/protocol.rs`). The SDK answers an
+unclaimed request `method_not_found` itself, but parks an unclaimed
+notification carrying a `sessionId` until a dynamic handler exists; core adds
+none. A catch-all registered last records both as unhandled, answers the
+request, and drops the notification. It runs before dynamic handlers:
+adopting the SDK's session helpers means removing it. Declines use
+`retry: false`; a retry parks the frame, up to the SDK's cap.
 
 Dropped traffic logs as `Unhandled agent traffic` (`crate::diagnostics`) with
 a label and the payload's shape, never values. Labels: `update:<tag>`,
@@ -325,9 +326,8 @@ output arrives only as `_meta.terminal_output[_delta]` with
 old/new strings); Codex phase as `_meta.jetbrains.air.phase`.
 
 Subagents: core declares AIR `nativeSubagentSessions` and
-`clientCapabilities.subagents` by hand (`protocol::initialize_wire`) because
-the schema hides them behind `unstable_subagents`, which core leaves off.
-Without native sessions Claude withholds subagent text and thoughts. A child
+`clientCapabilities.subagents`. Without native sessions Claude withholds
+subagent text and thoughts. A child
 binds to the parent's run and threads its transcript; a nested subagent
 inherits its parent subagent's run; a child's non-content updates never touch
 the parent; a subagent's end arms the parent's follow-up. `SendMessage` serves

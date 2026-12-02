@@ -13,7 +13,7 @@
 //!   `startedNewTurn`. It is also the only one that answers `failed`.
 
 use super::super::types::{HarnessError, HarnessErrorKind, SteeringCapability};
-use agent_client_protocol::schema::v1::{ContentBlock, Meta};
+use agent_client_protocol::v1::schema::{ContentBlock, Meta};
 use agent_client_protocol::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -109,7 +109,7 @@ pub(super) fn steering_capability(meta: Option<&Meta>) -> SteeringCapability {
 /// or one behind a proxy that dropped it. Either way it cannot steer, and the
 /// caller should stop asking it to.
 pub(super) fn map_steer_error(error: &agent_client_protocol::Error) -> HarnessError {
-    if error.code == ErrorCode::MethodNotFound {
+    if error.code == ErrorCode::METHOD_NOT_FOUND {
         return HarnessError::new(
             HarnessErrorKind::SteeringUnsupported,
             super::protocol::sanitize_error_message(&error.message),
