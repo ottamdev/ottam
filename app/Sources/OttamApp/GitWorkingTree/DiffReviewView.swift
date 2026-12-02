@@ -144,7 +144,12 @@ struct DiffReviewView: View {
             proxy.scrollTo(path, anchor: .top)
         }
         Task { @MainActor in
-            withTransaction(transaction) { _ = collapsedFiles.insert(path) }
+            withTransaction(transaction) {
+                _ = collapsedFiles.insert(path)
+                // The jump back may not report header positions again, so a
+                // later expand would otherwise open with square corners at rest.
+                pinnedHeaderPaths.remove(path)
+            }
         }
     }
 }
@@ -162,12 +167,10 @@ private struct StickyFileHeader: View {
     let toggle: () -> Void
 
     var body: some View {
+        // A header with no body below it is never pinned over rows, so it
+        // keeps its corners even when it rests at the top edge.
         if !canExpand || isCollapsed {
-            if isPinned {
-                styled(Rectangle())
-            } else {
-                styled(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
+            styled(RoundedRectangle(cornerRadius: 8, style: .continuous))
         } else if isPinned {
             styled(Rectangle())
         } else {
