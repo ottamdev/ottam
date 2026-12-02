@@ -2955,17 +2955,17 @@ fn opencode_definition() -> AgentDefinition {
 /// assets; the digests are the release's own `SHA256SUMS.txt`. omp changes
 /// ACP behavior in patch releases, so a bump re-records
 /// `fixtures/omp-<version>.json` and goes through the roster spec.
-const OMP_VERSION: &str = "18.22.0";
+const OMP_VERSION: &str = "19.4.0";
 const OMP_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v18.22.0/omp-darwin-arm64",
-        "d185113d63eba23925e5d70ab661a424b827c06c98f8e766c3bf4ad62ddaff9a",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.4.0/omp-darwin-arm64",
+        "67b2cce774bd353c4d402a6ea1710ca3050603feeec60c2ac54ad453514bea62",
     ),
     (
         "x86_64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v18.22.0/omp-darwin-x64",
-        "a1933196fe54bac3d518ccf7e5cc11849dd207b710cda431c465a12d173ff035",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.4.0/omp-darwin-x64",
+        "90ae7c792429986fa153ecaa77549f89585862d27cf33c2feb3f63b0d58a0be6",
     ),
 ];
 
@@ -3039,7 +3039,7 @@ fn omp_definition() -> AgentDefinition {
         // stores the one picked, and exits.
         terminal_login_args: Some(&["login"]),
         mcp_connections: McpConnections::PerSession,
-        // At 18.22.0 every `session/new` writes a `.jsonl` under the agent
+        // At 19.4.0 every `session/new` writes a `.jsonl` under the agent
         // directory's `sessions/`. omp has no `session/delete`, ignores
         // `--no-session` in ACP, and records a handle in
         // `acp-session-handles.json` only for a switched or forked session.
