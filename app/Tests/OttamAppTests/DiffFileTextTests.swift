@@ -254,6 +254,32 @@ struct DiffFileTextTests {
         let typing = (window.firstResponder as? NSView)?.isDescendant(of: bar) ?? false
         #expect(typing)
     }
+
+    @Test("a file leaving the window stops being searched, since the finder does not retain it")
+    func findDetachesLeavingFile() throws {
+        let (window, _, file) = try nestedFile(lines: 20)
+        defer { window.close() }
+        let finder = DiffFindController()
+        file.textView.finder = finder
+        finder.perform(.showFindInterface, in: file.textView)
+        #expect(finder.isSearching(file.textView))
+
+        file.removeFromSuperview()
+        #expect(!finder.isSearching(file.textView))
+        #expect(finder.contentView() == nil)
+        #expect(finder.isFindBarVisible)
+    }
+
+    @Test("a file header's button reads the path, status and line counts it shows")
+    func headerAccessibilityLabel() throws {
+        let json = """
+        {"path": "Sources/New.swift", "oldPath": "Sources/Old.swift", "status": "renamed",
+         "additions": 1, "deletions": 3, "hunks": []}
+        """
+        let file = try JSONDecoder().decode(CoreDiffFile.self, from: Data(json.utf8))
+        #expect(FileSectionHeader.accessibilityLabel(for: file)
+            == "Sources/New.swift, Renamed, from Sources/Old.swift, 1 addition, 3 deletions")
+    }
 }
 
 /// Stands in for the Review list: counts the wheel events a file hands on.

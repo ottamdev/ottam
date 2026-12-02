@@ -184,6 +184,13 @@ final class DiffTextView: NSTextView {
         scrollView.keepingSidewaysOffset { super.viewDidEndLiveResize() }
     }
 
+    /// A file leaving the window, collapsed or dropped by the lazy list, may
+    /// be freed next, and the finder does not retain its client.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { finder?.detach(self) }
+    }
+
     func configure() {
         isEditable = false
         isSelectable = true
@@ -528,6 +535,21 @@ final class DiffFindController: NSObject, @MainActor NSTextFinderBarContainer {
         client = textView
         finder.client = textView
         finder.noteClientStringWillChange()
+    }
+
+    /// `NSTextFinder.client` is unretained, so a file whose text view is
+    /// going away stops being searched. The bar stays; the next Find in a
+    /// file searches that one.
+    func detach(_ textView: DiffTextView) {
+        guard client === textView else { return }
+        client = nil
+        finder.client = nil
+        finder.noteClientStringWillChange()
+    }
+
+    /// Whether the finder is searching `textView`.
+    func isSearching(_ textView: DiffTextView) -> Bool {
+        client === textView && finder.client === textView
     }
 
     /// The finder focuses its field when it shows the bar, which is before

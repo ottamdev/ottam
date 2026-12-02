@@ -262,7 +262,7 @@ struct FileSectionHeader: View {
         if canExpand {
             Button(action: toggle) { row }
                 .buttonStyle(.plain)
-                .accessibilityLabel(file.path)
+                .accessibilityLabel(Self.accessibilityLabel(for: file))
                 .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
                 .accessibilityHint(isCollapsed ? "Expands the file" : "Collapses the file")
         } else {
@@ -318,6 +318,22 @@ struct FileSectionHeader: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ReviewColors.fileHeaderBackground)
         .contentShape(Rectangle())
+    }
+
+    /// What the row's button reads: its label replaces the children's, so it
+    /// carries what the row shows, the path, status and line counts.
+    static func accessibilityLabel(for file: CoreDiffFile) -> String {
+        let state = DiffFileDisplayState(file: file)
+        func count(_ value: Int, _ noun: String) -> String {
+            "\(value) \(noun)\(value == 1 ? "" : "s")"
+        }
+        let parts: [String?] = [
+            file.path,
+            state.label,
+            state.secondaryText,
+            "\(count(file.additions, "addition")), \(count(file.deletions, "deletion"))",
+        ]
+        return parts.compactMap { $0 }.joined(separator: ", ")
     }
 
     private var disclosureSymbol: String {
