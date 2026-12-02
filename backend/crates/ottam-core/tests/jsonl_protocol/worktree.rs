@@ -865,6 +865,12 @@ fn worktree_base_branches_and_explicit_base_ref() {
     );
     assert_eq!(run_git(&worktree_path(remote_conv), ["rev-parse", "HEAD"]).trim(), main_commit);
 
+    // An explicit base is recorded as given, not as the default branch.
+    let remote_source = worktree_source(remote_conv);
+    let branches =
+        git_request(&mut core, 86, "git.branches", json!({"projectSourceID": remote_source}));
+    assert_eq!(branches["baseRef"].as_str(), Some("refs/remotes/origin/release"), "{branches}");
+
     core.shutdown();
 }
 
@@ -984,5 +990,16 @@ fn worktree_review_targets_follow_its_recorded_base() {
         json!(98),
     );
     assert_error_data_kind(&refused, "gitInvalidCommit");
+
+    // Cut from a detached HEAD, a worktree records no base ref, and its base
+    // falls back to the default branch rather than the commit's branch.
+    repo.git(["checkout", "--quiet", "--detach"]);
+    let detached = create_worktree_conversation(&mut core, &project_id, "Detached base");
+    let detached_source = worktree_source(&detached);
+    let fallback =
+        git_request(&mut core, 99, "git.branches", json!({"projectSourceID": detached_source}));
+    assert_eq!(fallback["baseRef"].as_str(), Some("refs/heads/main"), "{fallback}");
+    let primary = git_request(&mut core, 100, "git.branches", json!({"projectSourceID": primary_source}));
+    assert!(primary["detachedHead"].is_string(), "{primary}");
     core.shutdown();
 }

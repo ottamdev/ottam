@@ -16,6 +16,12 @@ const MAX_DIFF_FILES: usize = 500;
 const MAX_DIFF_LINES_PER_FILE: usize = 5_000;
 const MAX_OMITTED_FILE_RECORDS: usize = 500;
 
+/// Pin what the parser reads, whatever the user's `color.ui`,
+/// `diff.noprefix`, or `diff.mnemonicPrefix` say.
+const NO_COLOR: &str = "--no-color";
+const SRC_PREFIX: &str = "--src-prefix=a/";
+const DST_PREFIX: &str = "--dst-prefix=b/";
+
 /// What a snapshot compares, once the handler has read the source's base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffTarget {
@@ -90,11 +96,19 @@ pub fn load_git_diff_snapshot(
     }
 
     let started = Instant::now();
-    let status_output = run_git(repo_path, ["status", "--porcelain=v1", "--branch", "-uall"])?;
+    // A commit target reads only the branch line, so it skips the untracked walk.
+    let untracked_mode = match target {
+        DiffTarget::Commit(_) => "-uno",
+        _ => "-uall",
+    };
+    let status_output = run_git(
+        repo_path,
+        ["status", "--porcelain=v1", "--branch", untracked_mode],
+    )?;
     let (diff_output, include_untracked) = match target {
         DiffTarget::WorkingTree => (run_tracked_diff(repo_path)?, true),
         DiffTarget::BaseRef(reference) => {
-            let commit = git::resolve_commit(repo_path, reference)?.ok_or_else(|| {
+            let commit = resolve_review_ref(repo_path, reference)?.ok_or_else(|| {
                 CoreError::new(
                     "gitBaseRefNotFound",
                     format!("The base branch “{reference}” was not found in this repository."),
@@ -647,11 +661,37 @@ fn split_lines(output: &str) -> Vec<&str> {
 
 fn run_tracked_diff(repo_path: &str) -> Result<String, CoreError> {
     if has_git_head(repo_path) {
-        return run_git(repo_path, ["diff", "--no-ext-diff", "HEAD", "--"]);
+        return run_git(
+            repo_path,
+            ["diff", "--no-ext-diff", NO_COLOR, SRC_PREFIX, DST_PREFIX, "HEAD", "--"],
+        );
     }
-    let staged = run_git(repo_path, ["diff", "--no-ext-diff", "--cached", "--"])?;
-    let unstaged = run_git(repo_path, ["diff", "--no-ext-diff", "--"])?;
+    let staged = run_git(
+        repo_path,
+        ["diff", "--no-ext-diff", NO_COLOR, SRC_PREFIX, DST_PREFIX, "--cached", "--"],
+    )?;
+    let unstaged = run_git(
+        repo_path,
+        ["diff", "--no-ext-diff", NO_COLOR, SRC_PREFIX, DST_PREFIX, "--"],
+    )?;
     Ok(staged + &unstaged)
+}
+
+/// [`git::resolve_commit`] for a ref a Review request names, refusing a
+/// malformed ref in Review's own terms rather than worktree creation's.
+fn resolve_review_ref(repo_path: &str, reference: &str) -> Result<Option<String>, CoreError> {
+    git::resolve_commit(repo_path, reference).map_err(|error| {
+        if error.kind == "worktreeInvalidBaseRef" {
+            CoreError::new(
+                "gitInvalidRef",
+                "The selected branch is not a valid git branch reference.",
+            )
+            .with_path(repo_path)
+            .recoverable(true)
+        } else {
+            error
+        }
+    })
 }
 
 /// The working tree against the merge base of `base_commit` and `HEAD`.
@@ -672,7 +712,18 @@ fn run_diff_from_merge_base(repo_path: &str, base_commit: &str) -> Result<String
         .with_path(repo_path)
         .recoverable(true)
     })?;
-    run_git(repo_path, ["diff", "--no-ext-diff", merge_base.as_str(), "--"])
+    run_git(
+        repo_path,
+        [
+            "diff",
+            "--no-ext-diff",
+            NO_COLOR,
+            SRC_PREFIX,
+            DST_PREFIX,
+            merge_base.as_str(),
+            "--",
+        ],
+    )
 }
 
 /// One commit against its first parent; a root commit against nothing.
@@ -686,6 +737,9 @@ fn run_commit_diff(repo_path: &str, commit: &str) -> Result<String, CoreError> {
             "--root",
             "--no-commit-id",
             "--no-ext-diff",
+            NO_COLOR,
+            SRC_PREFIX,
+            DST_PREFIX,
             "--diff-merges=first-parent",
             "--end-of-options",
             commit,
@@ -697,7 +751,7 @@ fn run_commit_diff(repo_path: &str, commit: &str) -> Result<String, CoreError> {
 /// is no base or the branch has none of its own.
 pub fn load_git_log(repo_path: &str, base_ref: Option<&str>) -> Result<GitLogResult, CoreError> {
     if let Some(reference) = base_ref {
-        let commit = git::resolve_commit(repo_path, reference)?.ok_or_else(|| {
+        let commit = resolve_review_ref(repo_path, reference)?.ok_or_else(|| {
             CoreError::new(
                 "gitBaseRefNotFound",
                 format!("The base branch “{reference}” was not found in this repository."),
@@ -734,12 +788,23 @@ pub fn load_git_branches(
         Some(ResolvedBase::Commit(commit)) => (None, Some(commit)),
         None => (None, None),
     };
+    // Comparing a branch with itself shows nothing, so it is not offered.
+    let current_ref = listed
+        .current_branch
+        .as_deref()
+        .map(|name| format!("refs/heads/{name}"));
+    let branches = listed
+        .branches
+        .into_iter()
+        .filter(|branch| Some(&branch.ref_name) != current_ref.as_ref())
+        .collect();
     Ok(GitBranchesResult {
         current_branch: listed.current_branch,
+        detached_head: listed.detached_head,
         default_branch_ref: listed.default_branch_ref,
         base_ref,
         base_commit,
-        branches: listed.branches,
+        branches,
     })
 }
 
@@ -833,6 +898,9 @@ fn run_git_diff_no_index(repo_path: &str, path: &str) -> Result<String, CoreErro
         &[
             "diff",
             "--no-ext-diff",
+            NO_COLOR,
+            SRC_PREFIX,
+            DST_PREFIX,
             "--no-index",
             "--",
             "/dev/null",
@@ -1058,6 +1126,9 @@ index 83db48f..f735c2d 100644
         let root = git_stdout(repo.path(), &["rev-parse", "HEAD"]);
         commit_file(repo.path(), "later.txt", "later\n", "later");
         fs::write(repo.path().join("scratch.txt"), "scratch\n").unwrap();
+        // The user's prefix and color settings never reach the parser.
+        run_test_git(repo.path(), ["config", "diff.mnemonicPrefix", "true"]);
+        run_test_git(repo.path(), ["config", "color.ui", "always"]);
 
         let snapshot = load_git_diff_snapshot(&path, &DiffTarget::Commit(root.clone())).unwrap();
         assert_eq!(paths(&snapshot), vec!["base.txt"]);
@@ -1095,6 +1166,8 @@ index 83db48f..f735c2d 100644
         run_test_git(repo.path(), ["checkout", "--quiet", "feature"]);
         fs::write(repo.path().join("base.txt"), "base\nedited\n").unwrap();
         fs::write(repo.path().join("untracked.txt"), "new\n").unwrap();
+        run_test_git(repo.path(), ["config", "diff.mnemonicPrefix", "true"]);
+        run_test_git(repo.path(), ["config", "color.ui", "always"]);
 
         let snapshot =
             load_git_diff_snapshot(&path, &DiffTarget::BaseRef("refs/heads/main".to_string()))
@@ -1124,14 +1197,14 @@ index 83db48f..f735c2d 100644
         commit_file(repo.path(), "second.txt", "second\n", "second");
         let kind = |target: DiffTarget| load_git_diff_snapshot(&path, &target).unwrap_err().kind;
 
-        for input in ["HEAD", "HEAD~1", "main", "--output=/tmp/x", "-p", "abc", "deadbeef^"] {
+        for input in ["HEAD", "HEAD~1", "main", "--output=/tmp/x", "-p", "abcdef", "deadbeef^"] {
             assert_eq!(kind(DiffTarget::Commit(input.to_string())), "gitInvalidCommit", "{input}");
         }
         assert_eq!(kind(DiffTarget::Commit("deadbeef".to_string())), "gitCommitNotFound");
         for input in ["main", "HEAD", "refs/heads/main~1", "--all", "refs/tags/v1"] {
             let error = kind(DiffTarget::BaseRef(input.to_string()));
             assert!(
-                error == "worktreeInvalidBaseRef" || error == "gitBaseRefNotFound",
+                error == "gitInvalidRef" || error == "gitBaseRefNotFound",
                 "{input}: {error}"
             );
         }
@@ -1141,7 +1214,7 @@ index 83db48f..f735c2d 100644
         );
         assert_eq!(
             load_git_log(&path, Some("main~1")).unwrap_err().kind,
-            "worktreeInvalidBaseRef"
+            "gitInvalidRef"
         );
     }
 
@@ -1232,6 +1305,19 @@ index 83db48f..f735c2d 100644
             .branches
             .iter()
             .any(|branch| branch.ref_name == "refs/heads/main"));
+        assert!(
+            listed
+                .branches
+                .iter()
+                .all(|branch| branch.ref_name != "refs/heads/ottam/feature"),
+            "the checked-out branch is not offered"
+        );
+        assert_eq!(listed.detached_head, None);
+
+        run_test_git(repo.path(), ["checkout", "--quiet", "--detach"]);
+        let detached = load_git_branches(&path, &SourceBase::default()).unwrap();
+        assert_eq!(detached.current_branch, None);
+        assert_eq!(detached.detached_head.as_deref().map(str::len), Some(7));
     }
 
     fn init_repo(path: &std::path::Path) {

@@ -56,7 +56,7 @@ or one `commit` against its first parent. Which target Review shows is the
 app's, per conversation; Core keeps none. A ref from a client is accepted
 only as an exact `refs/heads/…` or `refs/remotes/…` ref and a commit only as
 hex digits, so neither reaches git as revision syntax or an option
-(`git::resolve_commit`, `git::resolve_commit_sha`).
+(`backend/crates/ottam-core/src/git.rs`).
 
 ## Request Handling
 

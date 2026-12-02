@@ -384,6 +384,7 @@ pub fn git_branches_response_fixture() -> GitBranchesResponse {
         RequestID::Number(471),
         GitBranchesResult {
             current_branch: Some("ottam/add-login-page-3f2a".to_string()),
+            detached_head: None,
             default_branch_ref: Some("refs/heads/main".to_string()),
             base_ref: Some("refs/heads/main".to_string()),
             base_commit: None,

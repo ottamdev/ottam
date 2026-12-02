@@ -58,28 +58,38 @@ pub(super) fn create_checkout(
 ) -> Result<CreatedCheckout, CoreError> {
     // Before anything touches the disk, so a missing ref or repository with no
     // commits leaves nothing behind. Without an explicit base, the branch the
-    // primary checkout is on is what Review later compares against.
-    let recorded_base_ref = match base_ref {
+    // primary checkout is on is what Review later compares against; its
+    // commit is read from that ref, so the two always agree.
+    let reference = match base_ref {
         Some(reference) => Some(reference.to_string()),
         None => git::current_branch_ref(primary_path)?,
     };
-    let base_commit = match base_ref {
-        Some(reference) => git::resolve_commit(primary_path, reference)?.ok_or_else(|| {
-            CoreError::new(
+    let resolved = match reference.as_deref() {
+        Some(reference) => git::resolve_commit(primary_path, reference)?,
+        None => None,
+    };
+    let (recorded_base_ref, base_commit) = match (base_ref, reference, resolved) {
+        (_, Some(reference), Some(commit)) => (Some(reference), commit),
+        (Some(reference), _, _) => {
+            return Err(CoreError::new(
                 "worktreeBaseRefNotFound",
                 format!("The base branch “{reference}” was not found in this repository."),
             )
             .with_path(primary_path)
-            .recoverable(true)
-        })?,
-        None => git::head_commit(primary_path)?.ok_or_else(|| {
-            CoreError::new(
-                "worktreeNoCommits",
-                "This repository has no commits yet. Make a first commit, then start a worktree chat.",
-            )
-            .with_path(primary_path)
-            .recoverable(true)
-        })?,
+            .recoverable(true))
+        }
+        // A detached HEAD, or a branch that moved away between the reads.
+        (None, _, _) => (
+            None,
+            git::head_commit(primary_path)?.ok_or_else(|| {
+                CoreError::new(
+                    "worktreeNoCommits",
+                    "This repository has no commits yet. Make a first commit, then start a worktree chat.",
+                )
+                .with_path(primary_path)
+                .recoverable(true)
+            })?,
+        ),
     };
     let words = slug(message.unwrap_or_default(), "chat");
     let project_dir = worktrees_root(home).join(slug(project_name, "project"));

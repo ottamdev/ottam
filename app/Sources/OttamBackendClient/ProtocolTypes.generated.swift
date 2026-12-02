@@ -2488,23 +2488,27 @@ public struct GitSourceParams: Codable, Equatable, Sendable {
 public struct GitBranchesResult: Codable, Equatable, Sendable {
     /// Branch checked out in the source, or `None` when HEAD is detached or the repository has no commits yet.
     public var currentBranch: String?
+    /// Short commit hash of HEAD when the source has a detached HEAD.
+    public var detachedHead: String?
     /// Detected default branch's `refName`, when present in `branches`.
     public var defaultBranchRef: String?
     /// The source's own base, which a `base` diff target without a `ref` uses: a worktree's recorded base ref, else the default branch.
     public var baseRef: String?
     /// Set instead of `baseRef` when neither resolves and a worktree's base can only be named by the commit it was cut from.
     public var baseCommit: String?
-    /// Local branches first, then remote-tracking branches.
+    /// Branches to compare against, local first, then remote-tracking. The branch the source has checked out is left out.
     public var branches: [WorktreeBaseBranch]
 
     public init(
         currentBranch: String? = nil,
+        detachedHead: String? = nil,
         defaultBranchRef: String? = nil,
         baseRef: String? = nil,
         baseCommit: String? = nil,
         branches: [WorktreeBaseBranch]
     ) {
         self.currentBranch = currentBranch
+        self.detachedHead = detachedHead
         self.defaultBranchRef = defaultBranchRef
         self.baseRef = baseRef
         self.baseCommit = baseCommit

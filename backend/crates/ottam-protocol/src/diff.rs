@@ -87,6 +87,9 @@ pub struct GitBranchesResult {
     /// the repository has no commits yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_branch: Option<String>,
+    /// Short commit hash of HEAD when the source has a detached HEAD.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detached_head: Option<String>,
     /// Detected default branch's `refName`, when present in `branches`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_branch_ref: Option<String>,
@@ -98,7 +101,8 @@ pub struct GitBranchesResult {
     /// can only be named by the commit it was cut from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
-    /// Local branches first, then remote-tracking branches.
+    /// Branches to compare against, local first, then remote-tracking. The
+    /// branch the source has checked out is left out.
     pub branches: Vec<WorktreeBaseBranch>,
 }
 

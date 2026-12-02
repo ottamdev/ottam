@@ -458,11 +458,12 @@ pub fn current_branch_ref(repo_path: &str) -> Result<Option<String>, CoreError> 
         .then(|| reference.to_string()))
 }
 
-/// The commit a hex object name (4 to 64 digits, abbreviated or full) names,
+/// The commit a hex object name (7 to 64 digits, abbreviated or full) names,
 /// or `None` when it names no commit. Anything else is refused before git
-/// sees it, so the input is never revision syntax or an option.
+/// sees it, so the input is never revision syntax or an option; a prefix
+/// that several objects share is refused as ambiguous.
 pub fn resolve_commit_sha(repo_path: &str, sha: &str) -> Result<Option<String>, CoreError> {
-    if !(4..=64).contains(&sha.len()) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(CoreError::new(
             "gitInvalidCommit",
             "The selected commit is not a valid commit hash.",
@@ -476,7 +477,23 @@ pub fn resolve_commit_sha(repo_path: &str, sha: &str) -> Result<Option<String>, 
         &[0, 1],
     )?;
     let commit = verified.stdout.trim();
-    Ok((verified.status_code == Some(0) && !commit.is_empty()).then(|| commit.to_string()))
+    if verified.status_code == Some(0) && !commit.is_empty() {
+        return Ok(Some(commit.to_string()));
+    }
+    let candidates = run_git_with_allowed_exit_codes(
+        repo_path,
+        &["rev-parse", &format!("--disambiguate={sha}")],
+        &[0, 1, 128],
+    )?;
+    if candidates.stdout.lines().filter(|line| !line.is_empty()).count() > 1 {
+        return Err(CoreError::new(
+            "gitAmbiguousCommit",
+            "The selected commit hash matches more than one object; use a longer one.",
+        )
+        .with_path(repo_path)
+        .recoverable(true));
+    }
+    Ok(None)
 }
 
 /// The best common ancestor of `commit` and `HEAD`, or `None` when their
