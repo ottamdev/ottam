@@ -17,7 +17,7 @@ behind a Swift `AgentConnection` boundary.
 | Rust workspace / core | `backend/Cargo.toml` / `backend/crates/ottam-core/` |
 | Launchable bundle | `scripts/build-app.sh` |
 
-ACP adapters need Node (`node`, `npm`, `npx`): Claude 22+, Codex 18+.
+ACP adapters need Node (`node`, `npm`, `npx`): Claude 22+, Codex 20+.
 OpenCode, Oh-My-Pi, and Antigravity install as pinned prebuilt binaries.
 Core discovers system installs and offers a managed runtime in agent setup;
 `OTTAM_NODE` overrides discovery.

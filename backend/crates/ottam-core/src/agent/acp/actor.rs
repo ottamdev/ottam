@@ -698,7 +698,8 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
     let question_shared = Arc::clone(&shared);
     let form_skip = definition.form_skip;
     let omp = definition.harness_id() == crate::agent::registry::OMP_AGENT_ID;
-    // Oh-My-Pi runs MCP tools as `xd://` device writes (`xd_devices`).
+    // Oh-My-Pi before 19 ran MCP tools as `xd://` device writes
+    // (`xd_devices`); 19 runs them as shell commands, which pass unchanged.
     let devices = move |update| {
         if omp {
             super::xd_devices::rewrite_update(update)
