@@ -21,6 +21,7 @@ SKIP_BUILD=0
 CONFIGURATION=debug
 RELEASE_VERSION=""
 NO_SIGN=0
+LAUNCH_ENVIRONMENT=()
 
 usage() {
   cat <<'USAGE'
@@ -40,7 +41,9 @@ Options:
   --version <YY.M.N>         With --release: stamp a release version, require
                              Cargo.lock to be current, and strip local paths
   --no-sign                  With --version: leave signing to the release script
-  -h, --help                 Show this help
+  --env <KEY=VALUE>          Bake into Info.plist LSEnvironment so a relaunch
+                             by macOS keeps it (repeatable; not with --version)
+  -h, --help                Show this help
 USAGE
 }
 
@@ -86,6 +89,10 @@ while [ "$#" -gt 0 ]; do
       NO_SIGN=1
       shift
       ;;
+    --env)
+      LAUNCH_ENVIRONMENT+=("${2:?--env requires KEY=VALUE}")
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -117,10 +124,20 @@ if [ -n "$RELEASE_VERSION" ]; then
     echo "--version requires --release." >&2
     exit 64
   fi
+  if [ "${#LAUNCH_ENVIRONMENT[@]}" -gt 0 ]; then
+    echo "--env is for development bundles; a release never carries LSEnvironment." >&2
+    exit 64
+  fi
 elif [ "$NO_SIGN" = 1 ]; then
   echo "--no-sign requires --version." >&2
   exit 64
 fi
+for entry in "${LAUNCH_ENVIRONMENT[@]+"${LAUNCH_ENVIRONMENT[@]}"}"; do
+  if ! [[ "$entry" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+    echo "Invalid --env entry (expected KEY=VALUE): $entry" >&2
+    exit 64
+  fi
+done
 
 case "$OUTPUT_ROOT" in
   /*) ;;
@@ -263,6 +280,15 @@ plutil -replace CFBundleExecutable -string "$EXECUTABLE_NAME" "$CONTENTS_DIR/Inf
 if [ -n "$RELEASE_VERSION" ]; then
   plutil -replace CFBundleShortVersionString -string "$RELEASE_VERSION" "$CONTENTS_DIR/Info.plist"
   plutil -replace CFBundleVersion -string "$RELEASE_VERSION" "$CONTENTS_DIR/Info.plist"
+fi
+# LaunchServices applies LSEnvironment on every launch, including relaunches
+# macOS starts itself (Screen Recording's Quit & Reopen), which `open --env`
+# can't reach. Before signing: the signature seals Info.plist.
+if [ "${#LAUNCH_ENVIRONMENT[@]}" -gt 0 ]; then
+  plutil -replace LSEnvironment -dictionary "$CONTENTS_DIR/Info.plist"
+  for entry in "${LAUNCH_ENVIRONMENT[@]}"; do
+    plutil -replace "LSEnvironment.${entry%%=*}" -string "${entry#*=}" "$CONTENTS_DIR/Info.plist"
+  done
 fi
 
 if [ ! -d "$APP_PACKAGE_DIR/Resources/AppResources" ]; then

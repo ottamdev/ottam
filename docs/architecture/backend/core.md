@@ -29,6 +29,14 @@ Exactly one Core holds `${OTTAM_HOME}/core.lock` before using that home.
 User Git checkouts contain no Ottam database. Terminals have no database rows
 or transcript files.
 
+A `run-app.sh` isolated bundle (`dev.ottam.Ottam.dev.<id>`) carries its
+home, log directory and `TMPDIR` in `Info.plist` `LSEnvironment` (decided
+2026-12-02), because macOS relaunches it without the script's environment,
+as Screen Recording's Quit & Reopen does. Started without `OTTAM_HOME`, it
+quits rather than fall back to `~/.ottam`
+(`OttamPaths.isolatedHomeIsMissing`). Release and canonical bundles carry no
+`LSEnvironment`.
+
 While Core runs, `core.sock` beside the home accepts attached JSONL clients
 (`ottam-inspect`) with the primary's dispatcher; it is 0600 and
 unauthenticated, the sqlite file's trust domain. `OTTAM_ATTACH=off` disables

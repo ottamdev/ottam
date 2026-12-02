@@ -16,6 +16,9 @@ struct OttamMain: App {
     @State private var runtime: OttamAppRuntime
 
     init() {
+        // Before anything reads or writes the home, starting with the session
+        // marker below.
+        IsolatedHomeGuard.refuseLaunchWithoutHome()
         // Before anything else can crash or exit, and before this launch's
         // marker replaces the previous session's.
         ExitDiagnostics.install()

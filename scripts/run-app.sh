@@ -275,13 +275,32 @@ resolve_ownerless_instances \
   "the exact app URL and bundle identifier are live without valid ownership"
 
 mkdir -p "$STATE_DIR" "$LOG_DIR" "$TEMP_DIR"
+# An isolated bundle carries its identity in LSEnvironment, so a relaunch macOS
+# starts itself (Screen Recording's Quit & Reopen) stays off ~/.ottam. The
+# canonical bundle shares production's identifier, so it bakes nothing.
+BUNDLE_ENVIRONMENT=()
+if [ "$MODE" = "isolated" ]; then
+  BUNDLE_ENVIRONMENT=(
+    --env "OTTAM_HOME=$STATE_DIR"
+    --env "OTTAM_LOG_DIR=$LOG_DIR"
+    --env "OTTAM_INSTANCE_ID=$WORKTREE_ID"
+    --env "TMPDIR=$TEMP_DIR/"
+  )
+fi
 "$ROOT_DIR/scripts/build-app.sh" \
   --output-root "$APP_ROOT" \
   --app-name "$APP_NAME" \
   --display-name "$DISPLAY_NAME" \
   --bundle-id "$BUNDLE_IDENTIFIER" \
   --executable-name "$EXECUTABLE_NAME" \
+  "${BUNDLE_ENVIRONMENT[@]+"${BUNDLE_ENVIRONMENT[@]}"}" \
   "${BUILD_CONFIGURATION_ARGUMENTS[@]+"${BUILD_CONFIGURATION_ARGUMENTS[@]}"}"
+if [ "$MODE" = "isolated" ]; then
+  # LaunchServices caches Info.plist; refresh it so `open -b` and a system
+  # relaunch see this build's LSEnvironment.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+    -f "$APP_DIR"
+fi
 
 print_identity
 echo "OTTAM_WORKSPACE=$WORKSPACE_PATH"
@@ -320,6 +339,8 @@ cleanup_foreground() {
   fi
 }
 
+# The identity values repeat the bundle's LSEnvironment with the same values,
+# and the canonical bundle has only these.
 OPEN_ENVIRONMENT=(
   --env "OTTAM_HOME=$STATE_DIR"
   --env "OTTAM_LOG_DIR=$LOG_DIR"

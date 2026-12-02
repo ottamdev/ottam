@@ -99,6 +99,11 @@ expect_status 64 "Invalid release version" build_app --release --version 26.01.0
 expect_status 64 "--version requires --release" build_app --version 26.1.0
 expect_status 64 "--version requires --release" build_app --profile --version 26.1.0
 expect_status 64 "--no-sign requires --version" build_app --no-sign
+expect_status 66 "Missing build products" build_app --env OTTAM_HOME=/tmp/x --env "TMPDIR=/tmp/a b/"
+expect_status 64 "Invalid --env entry" build_app --env NOEQUALS
+expect_status 64 "Invalid --env entry" build_app --env 1BAD=x
+expect_status 64 "a release never carries LSEnvironment" \
+  build_app --release --version 26.1.0 --env OTTAM_HOME=/tmp/x
 
 # --- release-app.sh, in a throwaway repository whose build must not be reached
 
