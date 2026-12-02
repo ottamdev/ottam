@@ -98,8 +98,7 @@ struct DiffReviewView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 14)
+                .padding(14)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(AccessibilityID.conversationToolsReview)
                 .accessibilityLabel("Review")
