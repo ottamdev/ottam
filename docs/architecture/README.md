@@ -119,8 +119,7 @@ Only the app can check its own grants, while the switch must survive a
 relaunch and reach any client. The app prompts only when the switch turns on
 while it runs, and passes `--no-permissions-gate` so the driver never prompts.
 macOS posts no grant change, and it caches TCC answers per process. So the app
-re-checks when it becomes active and when a call fails for a missing grant,
-and a changed grant restarts the daemon. The app's own Screen Recording check
+re-checks when it becomes active, and a changed grant restarts the daemon. The app's own Screen Recording check
 stays at its first answer, so while a daemon runs, its `check_permissions`
 reading is the one used. Agents may be offered the `computer`
 route only while the switch is on and the app has reported a live daemon. A
