@@ -11,7 +11,8 @@ each session reaches all of them through one loopback proxy in core
 (Streamable HTTP, per-session bearer token), so sign-in, secrets, process
 ownership and failure state live in one place for every harness, profile and
 agent. Ottam's own tools ([Delegation](#delegation)) are served from the same
-proxy on its reserved `ottam` route.
+proxy on its reserved `ottam` route, and the computer-use driver's on the
+reserved `computer` route ([Computer Use](#computer-use)).
 
 Code: `ottam-core/src/mcp/` (`McpService` keeps config, runtime and proxy
 paths in step); types in `ottam-protocol/src/mcp.rs`. Swift presents state and
@@ -113,7 +114,8 @@ epoch, and a 401 from a connection begun in an earlier epoch does not count.
 
 ## Config and Secrets
 
-Server names are the proxy path (1–64 of `[A-Za-z0-9_-]`, unique). Every
+Server names are the proxy path (1–64 of `[A-Za-z0-9_-]`, unique; `ottam`
+and `computer` are reserved in any case). Every
 server is on for every workspace unless that workspace turned it off
 (`workspace_mcp_disabled`). Config refuses headers the MCP client sets itself.
 Secret env values and headers, and OAuth credentials, live in the login
@@ -128,6 +130,28 @@ and harness-specific fields are imported as written, never expanded or run.
 Every header value, and env values named like credentials, are marked secret.
 Core never reads a CLI's credentials, so imported OAuth servers arrive signed
 out.
+
+## Computer Use
+
+Agents drive other Mac apps through cua-driver's MCP tools on the `computer`
+route (`mcp/computer.rs`). The app owns the driver's daemon
+([Architecture](../README.md)) and reports its socket; core never starts,
+stops or probes the daemon, per upstream's embedding contract. Core runs
+`cua-driver mcp --embedded --socket <socket>`, the bundled binary beside
+`ottam-core`, as one process shared by every session and workspace, with no
+roots and the driver's update check and telemetry off. It stops that process
+when the socket changes or clears, and at shutdown.
+
+The route is offered to sessions only while the computer-use switch is on and
+a socket is reported, so a core with no app-hosted daemon (`ottam`,
+`inspect-core.sh --spawn`) never has it.
+Once served, the path stays for the life of core: a session given it while
+the daemon is gone gets an MCP error saying computer use is off, not a 404,
+and reaches the driver again when a daemon is back. Unlike `ottam`, the path
+takes only tokens whose session was given it. An existing setup that defines
+its own `computer` server keeps it and is not given Ottam's. A server stored
+under a reserved name before it was reserved is never served and reports
+`failed` until renamed.
 
 ## Delegation
 

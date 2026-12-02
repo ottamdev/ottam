@@ -372,6 +372,9 @@ impl AgentServer {
                         .map(|registry| registry.mcp_server_path())
                 }));
                 service.serve_ottam(bridge.ottam_tools());
+                if let Some(driver) = crate::mcp::bundled_driver() {
+                    service.serve_computer(self.computer_use.subscribe(), driver);
+                }
                 bridge.install_mcp(service.clone());
                 Some(proxy)
             }
@@ -746,6 +749,12 @@ impl AgentServer {
         }
         if request.method == METHOD_GIT_DIFF_SNAPSHOT {
             return self.handle_git_diff_snapshot(origin, request).await;
+        }
+        if request.method == ottam_protocol::METHOD_GIT_LOG {
+            return self.handle_git_log(origin, request).await;
+        }
+        if request.method == ottam_protocol::METHOD_GIT_BRANCHES {
+            return self.handle_git_branches(origin, request).await;
         }
         if request.method == METHOD_CONVERSATION_CREATE {
             return self.handle_conversation_create(origin, request).await;

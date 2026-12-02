@@ -1,0 +1,20 @@
+{
+  "id": 471,
+  "result": {
+    "currentBranch": "ottam/add-login-page-3f2a",
+    "defaultBranchRef": "refs/heads/main",
+    "baseRef": "refs/heads/main",
+    "branches": [
+      {
+        "name": "main",
+        "refName": "refs/heads/main",
+        "kind": "local"
+      },
+      {
+        "name": "origin/main",
+        "refName": "refs/remotes/origin/main",
+        "kind": "remote"
+      }
+    ]
+  }
+}

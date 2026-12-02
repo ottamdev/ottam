@@ -112,12 +112,12 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
     for (agent, recording) in [
         (
             "claude",
-            include_str!("../fixtures/claude-agent-acp-0.108.0.json"),
+            include_str!("../fixtures/claude-agent-acp-0.113.0.json"),
         ),
-        ("codex", include_str!("../fixtures/codex-acp-2.7.0.json")),
+        ("codex", include_str!("../fixtures/codex-acp-2.12.1.json")),
         ("opencode", include_str!("../fixtures/opencode-2.3.0.json")),
-        ("omp", include_str!("../fixtures/omp-18.22.0.json")),
-        ("agy", include_str!("../fixtures/agy-acp-1.5.16.json")),
+        ("omp", include_str!("../fixtures/omp-19.4.0.json")),
+        ("agy", include_str!("../fixtures/agy-acp-1.5.20.json")),
     ] {
         let messages = serde_json::from_str::<Vec<serde_json::Value>>(recording).unwrap();
         // A cancelled answer may carry no usage (Oh-My-Pi, OpenCode).
@@ -173,7 +173,7 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
 fn recorded_agy_session_offers_families_efforts_and_a_terminal_login() {
     use agent_client_protocol::v1::schema::{InitializeResponse, NewSessionResponse};
     let frames = serde_json::from_str::<Vec<serde_json::Value>>(include_str!(
-        "../fixtures/agy-acp-1.5.16.json"
+        "../fixtures/agy-acp-1.5.20.json"
     ))
     .unwrap();
     let initialize =
@@ -233,8 +233,8 @@ fn recorded_air_sessions_decode_with_the_pinned_schema() {
     let mut air_capabilities = Vec::new();
     let mut auth_methods = Vec::new();
     let recordings = [
-        include_str!("../fixtures/codex-acp-2.7.0.json"),
-        include_str!("../fixtures/claude-agent-acp-0.108.0.json"),
+        include_str!("../fixtures/codex-acp-2.12.1.json"),
+        include_str!("../fixtures/claude-agent-acp-0.113.0.json"),
     ];
     for message in recordings
         .into_iter()
@@ -764,11 +764,11 @@ fn unhandled_nothing_in_the_recorded_sessions() {
         SessionNotification,
     };
     let recorded = [
-        include_str!("../fixtures/codex-acp-2.7.0.json"),
-        include_str!("../fixtures/claude-agent-acp-0.108.0.json"),
+        include_str!("../fixtures/codex-acp-2.12.1.json"),
+        include_str!("../fixtures/claude-agent-acp-0.113.0.json"),
         include_str!("../fixtures/opencode-2.3.0.json"),
-        include_str!("../fixtures/omp-18.22.0.json"),
-        include_str!("../fixtures/agy-acp-1.5.16.json"),
+        include_str!("../fixtures/omp-19.4.0.json"),
+        include_str!("../fixtures/agy-acp-1.5.20.json"),
     ]
     .into_iter()
     .flat_map(|text| serde_json::from_str::<Vec<serde_json::Value>>(text).unwrap());

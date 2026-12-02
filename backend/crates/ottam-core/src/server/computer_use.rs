@@ -3,7 +3,8 @@
 //! Core owns the persisted switch; the app follows it. The app spawns
 //! `cua-driver serve --embedded` itself, so TCC charges its grants to Ottam,
 //! and reports the daemon's private socket, driver version and Ottam's grants
-//! here. Core never starts, stops, or probes the daemon.
+//! here. Core serves the MCP proxy's `computer` route through that socket
+//! while the switch is on; it never starts, stops, or probes the daemon.
 
 use super::outbound::ConnectionId;
 use super::request_params::{decode_params, InvalidParamsLog};
@@ -20,6 +21,7 @@ use ottam_protocol::{
 };
 use serde_json::Value;
 use std::path::PathBuf;
+use tokio::sync::watch;
 
 const ENABLED: &str = "computerUse.enabled";
 const SHOW_AGENT_CURSOR: &str = "computerUse.showAgentCursor";
@@ -28,6 +30,9 @@ const SHOW_AGENT_CURSOR: &str = "computerUse.showAgentCursor";
 /// the last `computerUse.stateChanged`.
 pub(super) struct ComputerUseDaemon {
     socket: Option<PathBuf>,
+    /// The socket the MCP proxy's `computer` route serves through: the
+    /// reported one while the switch is on, otherwise none.
+    route: watch::Sender<Option<PathBuf>>,
     enabled: bool,
     show_agent_cursor: bool,
     /// None until an app reports: the CLI and a spawned core never do.
@@ -46,6 +51,7 @@ impl Default for ComputerUseDaemon {
     fn default() -> Self {
         Self {
             socket: None,
+            route: watch::Sender::new(None),
             enabled: false,
             show_agent_cursor: true,
             host: None,
@@ -69,6 +75,7 @@ impl ComputerUseDaemon {
             Ok((enabled, show_agent_cursor)) => {
                 self.enabled = enabled.unwrap_or(false);
                 self.show_agent_cursor = show_agent_cursor.unwrap_or(true);
+                self.sync_route();
             }
             Err(error) => {
                 tracing::warn!(%error, "computer-use switch could not be read; it stays off")
@@ -76,10 +83,31 @@ impl ComputerUseDaemon {
         }
     }
 
+    #[cfg(test)]
+    fn socket(&self) -> Option<PathBuf> {
+        self.socket.clone()
+    }
+
+    /// Sees every change to the route's socket, latest value first.
+    pub(super) fn subscribe(&self) -> watch::Receiver<Option<PathBuf>> {
+        self.route.subscribe()
+    }
+
     /// Agents get the `computer` route only while it is on and the app has
     /// reported a live daemon.
     pub(super) fn route_available(&self) -> bool {
         self.enabled && self.socket.is_some()
+    }
+
+    fn sync_route(&self) {
+        let route = self.socket.clone().filter(|_| self.route_available());
+        self.route.send_if_modified(|current| {
+            if *current == route {
+                return false;
+            }
+            *current = route;
+            true
+        });
     }
 
     fn state(&self) -> ComputerUseState {
@@ -153,12 +181,8 @@ impl ComputerUseDaemon {
 
     fn changed(&mut self) -> ComputerUseState {
         self.revision += 1;
+        self.sync_route();
         self.state()
-    }
-
-    #[cfg(test)]
-    fn socket(&self) -> Option<&std::path::Path> {
-        self.socket.as_deref()
     }
 }
 
@@ -250,15 +274,52 @@ mod tests {
         }
     }
 
+    fn path(path: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(path))
+    }
+
     #[test]
     fn the_app_sets_and_clears_the_socket() {
         let mut daemon = ComputerUseDaemon::default();
         daemon
             .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
             .unwrap();
-        assert_eq!(daemon.socket(), Some(std::path::Path::new("/tmp/cu.sock")));
+        assert_eq!(daemon.socket(), path("/tmp/cu.sock"));
         daemon.report(ConnectionId::Primary, params(None)).unwrap();
         assert_eq!(daemon.socket(), None);
+    }
+
+    #[test]
+    fn a_subscriber_sees_changes_but_not_repeats() {
+        let mut daemon = ComputerUseDaemon::default();
+        daemon.apply(true, true);
+        let mut sockets = daemon.subscribe();
+        assert!(!sockets.has_changed().unwrap());
+        daemon
+            .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
+            .unwrap();
+        assert!(sockets.has_changed().unwrap());
+        assert_eq!(*sockets.borrow_and_update(), path("/tmp/cu.sock"));
+        daemon
+            .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
+            .unwrap();
+        assert!(!sockets.has_changed().unwrap());
+        daemon.report(ConnectionId::Primary, params(None)).unwrap();
+        assert_eq!(*sockets.borrow_and_update(), None);
+    }
+
+    #[test]
+    fn the_route_follows_the_switch() {
+        let mut daemon = ComputerUseDaemon::default();
+        let mut sockets = daemon.subscribe();
+        daemon
+            .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
+            .unwrap();
+        assert_eq!(*sockets.borrow_and_update(), None);
+        daemon.apply(true, true);
+        assert_eq!(*sockets.borrow_and_update(), path("/tmp/cu.sock"));
+        daemon.apply(false, true);
+        assert_eq!(*sockets.borrow_and_update(), None);
     }
 
     #[test]
@@ -270,7 +331,7 @@ mod tests {
         assert!(daemon
             .report(ConnectionId::Attached(3), params(None))
             .is_err());
-        assert_eq!(daemon.socket(), Some(std::path::Path::new("/tmp/cu.sock")));
+        assert_eq!(daemon.socket(), path("/tmp/cu.sock"));
     }
 
     #[test]

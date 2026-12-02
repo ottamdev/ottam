@@ -4,7 +4,9 @@ use super::responses::{core_error_response, error_response, success_response};
 use super::*;
 use crate::agent::AdapterLifecycleState;
 use crate::core_error::CoreError;
-use crate::diff::load_git_diff_snapshot;
+use crate::diff::{
+    load_git_branches, load_git_diff_snapshot, load_git_log, DiffTarget, SourceBase,
+};
 use crate::git::{canonical_git_root, run_git};
 use crate::storage::repositories::{
     CoreSettingsRepository, ProjectRepository, WorkspaceRepository,
@@ -181,6 +183,171 @@ impl AgentServer {
         }
     }
 
+    /// The checkout a git request names, from the memo or storage. A removed
+    /// worktree's folder may still be going away, so an archived source is
+    /// refused and never cached as a root again.
+    async fn resolve_git_source_root(
+        &mut self,
+        request_id: &RequestID,
+        project_source_id: &ProjectSourceID,
+        method: &'static str,
+    ) -> Result<String, Value> {
+        if let Some(repo_path) = self.source_roots.get(project_source_id) {
+            return Ok(repo_path.clone());
+        }
+        let source_id = project_source_id.clone();
+        let source_id_for_query = source_id.0.clone();
+        let database = self.database.clone();
+        match database
+            .run("projectSource.resolve", move |connection| {
+                let source_id =
+                    crate::storage::models::ProjectSourceId::try_from(source_id_for_query)?;
+                ProjectRepository::get_opened_by_source_id(connection, &source_id)
+            })
+            .await
+        {
+            Ok(opened) if opened.source.archived_at.is_some() => Err(core_error_response(
+                request_id.clone(),
+                -32000,
+                CoreError::new("worktreeUnavailable", "the worktree has been removed")
+                    .recoverable(true),
+            )),
+            Ok(opened) => {
+                // A worktree is not its project's root.
+                if opened.source.is_primary {
+                    self.project_roots.insert(
+                        ProjectID(opened.project.id.to_string()),
+                        opened.source.canonical_path.clone(),
+                    );
+                }
+                self.source_roots
+                    .insert(source_id, opened.source.canonical_path.clone());
+                Ok(opened.source.canonical_path)
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, method, "git request failed to resolve source");
+                Err(core_error_response(request_id.clone(), -32000, error.into()))
+            }
+        }
+    }
+
+    /// The base storage recorded for a source: a worktree's base ref and
+    /// commit, or nothing for a primary checkout.
+    async fn load_git_source_base(
+        &self,
+        request_id: &RequestID,
+        project_source_id: &ProjectSourceID,
+    ) -> Result<SourceBase, Value> {
+        let source_id = project_source_id.0.clone();
+        self.database
+            .run("projectSource.base", move |connection| {
+                let source_id = crate::storage::models::ProjectSourceId::try_from(source_id)?;
+                let source = ProjectRepository::get_source(connection, &source_id)?;
+                Ok(source
+                    .worktree
+                    .map(|worktree| SourceBase {
+                        recorded_ref: worktree.base_ref,
+                        base_commit: Some(worktree.base_commit),
+                    })
+                    .unwrap_or_default())
+            })
+            .await
+            .map_err(|error| core_error_response(request_id.clone(), -32000, error.into()))
+    }
+
+    /// Answers a git read off the dispatcher: each shells out to `git`, so it
+    /// goes to [`DeferredResponses`] rather than parking the dispatch loop.
+    fn spawn_git_read<T, F>(
+        &mut self,
+        origin: super::ConnectionId,
+        request_id: RequestID,
+        method: &'static str,
+        read: F,
+    ) -> Option<Value>
+    where
+        T: serde::Serialize + Send + 'static,
+        F: FnOnce() -> Result<T, CoreError> + Send + 'static,
+    {
+        let Some(deferred) = self.deferred.as_mut() else {
+            return Some(error_response(
+                request_id,
+                -32000,
+                "deferred request runtime is unavailable",
+            ));
+        };
+        let saturation_id = request_id.clone();
+        let spawned = deferred.spawn(origin, async move {
+            match crate::git::run_blocking(method, read).await {
+                Ok(result) => success_response(request_id, result),
+                Err(error) => {
+                    tracing::warn!(error = %error, method, "git request failed");
+                    core_error_response(request_id, -32000, error)
+                }
+            }
+        });
+        if spawned.is_err() {
+            return Some(error_response(
+                saturation_id,
+                -32002,
+                format!("{method} concurrency limit reached"),
+            ));
+        }
+        None
+    }
+
+    /// `git.log`: the commits a source's branch made since its base.
+    pub(super) async fn handle_git_log(
+        &mut self,
+        origin: super::ConnectionId,
+        request: ProtocolRequest<Value>,
+    ) -> Option<Value> {
+        let params = match decode_params::<GitLogParams>(&request, InvalidParamsLog::Warn) {
+            Ok(params) => params,
+            Err(response) => return Some(response),
+        };
+        let repo_path = match self
+            .resolve_git_source_root(&request.id, &params.project_source_id, METHOD_GIT_LOG)
+            .await
+        {
+            Ok(path) => path,
+            Err(response) => return Some(response),
+        };
+        let base_ref = params.base_ref;
+        self.spawn_git_read(origin, request.id, METHOD_GIT_LOG, move || {
+            load_git_log(&repo_path, base_ref.as_deref())
+        })
+    }
+
+    /// `git.branches`: the branches a source can compare against, and the
+    /// base it compares against by default.
+    pub(super) async fn handle_git_branches(
+        &mut self,
+        origin: super::ConnectionId,
+        request: ProtocolRequest<Value>,
+    ) -> Option<Value> {
+        let params = match decode_params::<GitBranchesParams>(&request, InvalidParamsLog::Warn) {
+            Ok(params) => params,
+            Err(response) => return Some(response),
+        };
+        let repo_path = match self
+            .resolve_git_source_root(&request.id, &params.project_source_id, METHOD_GIT_BRANCHES)
+            .await
+        {
+            Ok(path) => path,
+            Err(response) => return Some(response),
+        };
+        let base = match self
+            .load_git_source_base(&request.id, &params.project_source_id)
+            .await
+        {
+            Ok(base) => base,
+            Err(response) => return Some(response),
+        };
+        self.spawn_git_read(origin, request.id, METHOD_GIT_BRANCHES, move || {
+            load_git_branches(&repo_path, &base)
+        })
+    }
+
     /// Resolves the repository inline, then answers off the dispatcher.
     ///
     /// Resolution needs `&mut self` (it memoizes the source root) and is a
@@ -198,48 +365,26 @@ impl AgentServer {
             Err(response) => return Some(response),
         };
 
-        let repo_path = match self.source_roots.get(&params.project_source_id) {
-            Some(repo_path) => repo_path.clone(),
-            None => {
-                let source_id = params.project_source_id.clone();
-                let source_id_for_query = source_id.0.clone();
-                let database = self.database.clone();
-                match database
-                    .run("projectSource.resolve", move |connection| {
-                        let source_id =
-                            crate::storage::models::ProjectSourceId::try_from(source_id_for_query)?;
-                        ProjectRepository::get_opened_by_source_id(connection, &source_id)
-                    })
-                    .await
-                {
-                    // A removed worktree's folder may still be going away;
-                    // it is never cached as a root again.
-                    Ok(opened) if opened.source.archived_at.is_some() => {
-                        return Some(core_error_response(
-                            request.id,
-                            -32000,
-                            CoreError::new("worktreeUnavailable", "the worktree has been removed")
-                                .recoverable(true),
-                        ));
-                    }
-                    Ok(opened) => {
-                        // A worktree is not its project's root.
-                        if opened.source.is_primary {
-                            self.project_roots.insert(
-                                ProjectID(opened.project.id.to_string()),
-                                opened.source.canonical_path.clone(),
-                            );
-                        }
-                        self.source_roots
-                            .insert(source_id, opened.source.canonical_path.clone());
-                        opened.source.canonical_path
-                    }
-                    Err(error) => {
-                        tracing::warn!(error = %error, "git.diffSnapshot failed to resolve source");
-                        return Some(core_error_response(request.id, -32000, error.into()));
-                    }
-                }
-            }
+        let repo_path = match self
+            .resolve_git_source_root(&request.id, &params.project_source_id, METHOD_GIT_DIFF_SNAPSHOT)
+            .await
+        {
+            Ok(path) => path,
+            Err(response) => return Some(response),
+        };
+        let target = match params.target {
+            GitDiffTarget::WorkingTree => DiffTarget::WorkingTree,
+            GitDiffTarget::Base {
+                base_ref: Some(reference),
+            } => DiffTarget::BaseRef(reference),
+            GitDiffTarget::Base { base_ref: None } => match self
+                .load_git_source_base(&request.id, &params.project_source_id)
+                .await
+            {
+                Ok(base) => DiffTarget::SourceBase(base),
+                Err(response) => return Some(response),
+            },
+            GitDiffTarget::Commit { sha } => DiffTarget::Commit(sha),
         };
 
         let Some(deferred) = self.deferred.as_mut() else {
@@ -254,7 +399,7 @@ impl AgentServer {
         if deferred
             .spawn(origin, async move {
                 match crate::git::run_blocking("diffSnapshot", move || {
-                    load_git_diff_snapshot(&repo_path)
+                    load_git_diff_snapshot(&repo_path, &target)
                 })
                 .await
                 {

@@ -554,6 +554,13 @@ fn stored_transport_json(transport: &McpServerTransport) -> Result<String, CoreE
         .map_err(|_| CoreError::new("invalidMcpServer", "the server could not be stored"))
 }
 
+/// Whether `name` is one of Ottam's own paths, in any case.
+pub(super) fn is_reserved_name(name: &str) -> bool {
+    [super::ottam::OTTAM_ROUTE, super::computer::COMPUTER_ROUTE]
+        .iter()
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
+
 pub(super) fn validate(config: &McpServerConfig) -> Result<(), CoreError> {
     let name = &config.name;
     if name.is_empty()
@@ -566,10 +573,13 @@ pub(super) fn validate(config: &McpServerConfig) -> Result<(), CoreError> {
             "A server name is 1 to 64 letters, digits, hyphens, or underscores",
         ));
     }
-    if name.eq_ignore_ascii_case(super::ottam::OTTAM_ROUTE) {
+    if is_reserved_name(name) {
         return Err(CoreError::new(
             "mcpServerNameReserved",
-            "The name ottam is Ottam's own; choose another",
+            format!(
+                "The name {} is Ottam's own; choose another",
+                name.to_ascii_lowercase()
+            ),
         )
         .recoverable(true));
     }

@@ -39,9 +39,10 @@ Core does not own the computer-use daemon. The app spawns it and reports its
 socket, driver version and Ottam's grants with `computerUse.daemonChanged`.
 Core keeps only the last report its primary connection, normally the app,
 sent, and refuses reports from attached clients. Core owns the persisted
-switch (`computerUse.set`, any client). The route is available only while the
-switch is on and a socket is reported, so an app-less Core never offers it
-(`server/computer_use.rs`).
+switch (`computerUse.set`, any client). It serves the MCP proxy's `computer`
+route through the reported socket only while the switch is on
+([MCP › Computer Use](mcp.md#computer-use)), so an app-less Core never offers
+it (`server/computer_use.rs`).
 
 ## Release Contents
 
@@ -54,6 +55,17 @@ the `test-seams` feature that `build-app.sh --profile` passes
 override in the app are `#if DEBUG`, and a release app launches only the core
 in its own bundle. `scripts/check-release-seams.sh` proves the absence on a
 built bundle. `OTTAM_NODE` and `OTTAM_ATTACH` are user settings and stay.
+
+## Review Diffs
+
+`git.diffSnapshot` compares one target (2026-12-01): `workingTree` against
+`HEAD`; `base`, three-dot from the merge base of a ref and `HEAD` to the
+working tree plus untracked files, so a base that moves ahead adds no noise;
+or one `commit` against its first parent. Which target Review shows is the
+app's, per conversation; Core keeps none. A ref from a client is accepted
+only as an exact `refs/heads/…` or `refs/remotes/…` ref and a commit only as
+hex digits, so neither reaches git as revision syntax or an option
+(`backend/crates/ottam-core/src/git.rs`).
 
 ## Request Handling
 

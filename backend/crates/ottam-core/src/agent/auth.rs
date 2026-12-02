@@ -1244,13 +1244,13 @@ mod tests {
     #[test]
     fn an_advertised_login_keeps_the_home_argument_and_the_unsets() {
         let mut definition = definition();
-        definition.launch.command = "/agents/agy/adapter/1.5.16/bin/agy".to_string();
+        definition.launch.command = "/agents/agy/adapter/1.5.20/bin/agy".to_string();
         definition.launch.arguments = ["acp", "--disable-telemetry", "--gemini-dir", "/ottam/home"]
             .map(String::from)
             .to_vec();
         definition.adapter = Some(crate::agent::AdapterPackage {
             name: "antigravity-cli".to_string(),
-            version: "1.5.16".to_string(),
+            version: "1.5.20".to_string(),
             source: crate::agent::AdapterSource::Binary(crate::agent::BinaryAdapter {
                 command: "agy".to_string(),
                 artifacts: Vec::new(),
@@ -1273,7 +1273,7 @@ mod tests {
                 "GEMINI_API_KEY",
                 "-u",
                 "GOOGLE_API_KEY",
-                "/agents/agy/adapter/1.5.16/bin/agy",
+                "/agents/agy/adapter/1.5.20/bin/agy",
                 "acp",
                 "--disable-telemetry",
                 "--gemini-dir",

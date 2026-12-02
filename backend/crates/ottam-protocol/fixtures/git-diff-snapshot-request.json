@@ -2,6 +2,10 @@
   "id": 3,
   "method": "git.diffSnapshot",
   "params": {
-    "projectSourceID": "019b0000-0000-7000-8000-000000000002"
+    "projectSourceID": "019b0000-0000-7000-8000-000000000002",
+    "target": {
+      "kind": "base",
+      "ref": "refs/heads/main"
+    }
   }
 }

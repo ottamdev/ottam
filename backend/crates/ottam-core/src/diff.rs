@@ -1,6 +1,8 @@
 use crate::core_error::CoreError;
-use crate::git::{run_git, run_git_with_allowed_exit_codes};
-use ottam_protocol::{DiffFile, DiffHunk, DiffLine, DiffSnapshot, OmittedFile};
+use crate::git::{self, run_git, run_git_with_allowed_exit_codes};
+use ottam_protocol::{
+    DiffFile, DiffHunk, DiffLine, DiffSnapshot, GitBranchesResult, GitLogResult, OmittedFile,
+};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
@@ -14,7 +16,79 @@ const MAX_DIFF_FILES: usize = 500;
 const MAX_DIFF_LINES_PER_FILE: usize = 5_000;
 const MAX_OMITTED_FILE_RECORDS: usize = 500;
 
-pub fn load_git_diff_snapshot(repo_path: &str) -> Result<DiffSnapshot, CoreError> {
+/// Pin what the parser reads, whatever the user's `color.ui`,
+/// `diff.noprefix`, or `diff.mnemonicPrefix` say.
+const NO_COLOR: &str = "--no-color";
+const SRC_PREFIX: &str = "--src-prefix=a/";
+const DST_PREFIX: &str = "--dst-prefix=b/";
+
+/// What a snapshot compares, once the handler has read the source's base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffTarget {
+    WorkingTree,
+    /// Three-dot against an exact `refs/heads/…` or `refs/remotes/…` ref.
+    BaseRef(String),
+    /// Three-dot against the source's own base.
+    SourceBase(SourceBase),
+    /// One commit, named by a hex object name.
+    Commit(String),
+}
+
+/// A source's base as storage recorded it: a worktree's base ref and the
+/// commit it was cut from. Both are `None` for a primary checkout.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceBase {
+    pub recorded_ref: Option<String>,
+    pub base_commit: Option<String>,
+}
+
+/// The base a source compares against, resolved to a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedBase {
+    Ref { reference: String, commit: String },
+    Commit(String),
+}
+
+impl ResolvedBase {
+    fn commit(&self) -> &str {
+        match self {
+            Self::Ref { commit, .. } | Self::Commit(commit) => commit,
+        }
+    }
+}
+
+/// A source's own base: its recorded ref, else the default branch, else the
+/// commit a worktree was cut from. A recorded ref that no longer resolves
+/// falls through, so a deleted base branch never breaks Review.
+pub fn resolve_source_base(
+    repo_path: &str,
+    base: &SourceBase,
+) -> Result<Option<ResolvedBase>, CoreError> {
+    if let Some(reference) = base.recorded_ref.as_deref() {
+        if let Ok(Some(commit)) = git::resolve_commit(repo_path, reference) {
+            return Ok(Some(ResolvedBase::Ref {
+                reference: reference.to_string(),
+                commit,
+            }));
+        }
+    }
+    if let Some(reference) = git::default_branch_ref(repo_path)? {
+        if let Some(commit) = git::resolve_commit(repo_path, &reference)? {
+            return Ok(Some(ResolvedBase::Ref { reference, commit }));
+        }
+    }
+    if let Some(commit) = base.base_commit.as_deref() {
+        if let Ok(Some(commit)) = git::resolve_commit_sha(repo_path, commit) {
+            return Ok(Some(ResolvedBase::Commit(commit)));
+        }
+    }
+    Ok(None)
+}
+
+pub fn load_git_diff_snapshot(
+    repo_path: &str,
+    target: &DiffTarget,
+) -> Result<DiffSnapshot, CoreError> {
     if repo_path.trim().is_empty() {
         return Err(
             CoreError::new("projectRootRequired", "project root is required").recoverable(true),
@@ -22,15 +96,59 @@ pub fn load_git_diff_snapshot(repo_path: &str) -> Result<DiffSnapshot, CoreError
     }
 
     let started = Instant::now();
-    let status_output = run_git(repo_path, ["status", "--porcelain=v1", "--branch", "-uall"])?;
-    let diff_output = run_tracked_diff(repo_path)?;
-    let untracked_output = run_git(
+    // A commit target reads only the branch line, so it skips the untracked walk.
+    let untracked_mode = match target {
+        DiffTarget::Commit(_) => "-uno",
+        _ => "-uall",
+    };
+    let status_output = run_git(
         repo_path,
-        ["ls-files", "--others", "--exclude-standard", "-z"],
+        ["status", "--porcelain=v1", "--branch", untracked_mode],
     )?;
-    let (untracked_diff_output, omitted_files) = run_untracked_diffs(repo_path, &untracked_output)?;
+    let (diff_output, include_untracked) = match target {
+        DiffTarget::WorkingTree => (run_tracked_diff(repo_path)?, true),
+        DiffTarget::BaseRef(reference) => {
+            let commit = resolve_review_ref(repo_path, reference)?.ok_or_else(|| {
+                CoreError::new(
+                    "gitBaseRefNotFound",
+                    format!("The base branch “{reference}” was not found in this repository."),
+                )
+                .with_path(repo_path)
+                .recoverable(true)
+            })?;
+            (run_diff_from_merge_base(repo_path, &commit)?, true)
+        }
+        DiffTarget::SourceBase(base) => {
+            let resolved = resolve_source_base(repo_path, base)?.ok_or_else(|| {
+                CoreError::new(
+                    "gitBaseUnavailable",
+                    "This checkout has no base branch to compare against.",
+                )
+                .with_path(repo_path)
+                .recoverable(true)
+            })?;
+            (run_diff_from_merge_base(repo_path, resolved.commit())?, true)
+        }
+        DiffTarget::Commit(sha) => {
+            let commit = git::resolve_commit_sha(repo_path, sha)?.ok_or_else(|| {
+                CoreError::new("gitCommitNotFound", "The selected commit was not found.")
+                    .with_path(repo_path)
+                    .recoverable(true)
+            })?;
+            (run_commit_diff(repo_path, &commit)?, false)
+        }
+    };
+    let (untracked_diff_output, omitted_files) = if include_untracked {
+        let untracked_output = run_git(
+            repo_path,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        )?;
+        run_untracked_diffs(repo_path, &untracked_output)?
+    } else {
+        (String::new(), Vec::new())
+    };
 
-    let snapshot = build_diff_snapshot(
+    let mut snapshot = build_diff_snapshot(
         repo_path,
         &status_output,
         &(diff_output + &untracked_diff_output),
@@ -41,6 +159,9 @@ pub fn load_git_diff_snapshot(repo_path: &str) -> Result<DiffSnapshot, CoreError
             .with_path(repo_path)
             .recoverable(true)
     })?;
+    if !include_untracked {
+        snapshot.untracked_files.clear();
+    }
     tracing::info!(
         elapsed_ms = started.elapsed().as_millis(),
         files = snapshot.files.len(),
@@ -540,11 +661,151 @@ fn split_lines(output: &str) -> Vec<&str> {
 
 fn run_tracked_diff(repo_path: &str) -> Result<String, CoreError> {
     if has_git_head(repo_path) {
-        return run_git(repo_path, ["diff", "--no-ext-diff", "HEAD", "--"]);
+        return run_git(
+            repo_path,
+            ["diff", "--no-ext-diff", NO_COLOR, SRC_PREFIX, DST_PREFIX, "HEAD", "--"],
+        );
     }
-    let staged = run_git(repo_path, ["diff", "--no-ext-diff", "--cached", "--"])?;
-    let unstaged = run_git(repo_path, ["diff", "--no-ext-diff", "--"])?;
+    let staged = run_git(
+        repo_path,
+        ["diff", "--no-ext-diff", NO_COLOR, SRC_PREFIX, DST_PREFIX, "--cached", "--"],
+    )?;
+    let unstaged = run_git(
+        repo_path,
+        ["diff", "--no-ext-diff", NO_COLOR, SRC_PREFIX, DST_PREFIX, "--"],
+    )?;
     Ok(staged + &unstaged)
+}
+
+/// [`git::resolve_commit`] for a ref a Review request names, refusing a
+/// malformed ref in Review's own terms rather than worktree creation's.
+fn resolve_review_ref(repo_path: &str, reference: &str) -> Result<Option<String>, CoreError> {
+    git::resolve_commit(repo_path, reference).map_err(|error| {
+        if error.kind == "worktreeInvalidBaseRef" {
+            CoreError::new(
+                "gitInvalidRef",
+                "The selected branch is not a valid git branch reference.",
+            )
+            .with_path(repo_path)
+            .recoverable(true)
+        } else {
+            error
+        }
+    })
+}
+
+/// The working tree against the merge base of `base_commit` and `HEAD`.
+fn run_diff_from_merge_base(repo_path: &str, base_commit: &str) -> Result<String, CoreError> {
+    if !has_git_head(repo_path) {
+        return Err(CoreError::new(
+            "gitBaseUnavailable",
+            "This repository has no commits to compare against a base.",
+        )
+        .with_path(repo_path)
+        .recoverable(true));
+    }
+    let merge_base = git::merge_base_with_head(repo_path, base_commit)?.ok_or_else(|| {
+        CoreError::new(
+            "gitNoMergeBase",
+            "This branch shares no history with the selected base.",
+        )
+        .with_path(repo_path)
+        .recoverable(true)
+    })?;
+    run_git(
+        repo_path,
+        [
+            "diff",
+            "--no-ext-diff",
+            NO_COLOR,
+            SRC_PREFIX,
+            DST_PREFIX,
+            merge_base.as_str(),
+            "--",
+        ],
+    )
+}
+
+/// One commit against its first parent; a root commit against nothing.
+fn run_commit_diff(repo_path: &str, commit: &str) -> Result<String, CoreError> {
+    run_git(
+        repo_path,
+        [
+            "diff-tree",
+            "-p",
+            "-M",
+            "--root",
+            "--no-commit-id",
+            "--no-ext-diff",
+            NO_COLOR,
+            SRC_PREFIX,
+            DST_PREFIX,
+            "--diff-merges=first-parent",
+            "--end-of-options",
+            commit,
+        ],
+    )
+}
+
+/// `git.log`: commits on `HEAD` since `base_ref`, or recent ones when there
+/// is no base or the branch has none of its own.
+pub fn load_git_log(repo_path: &str, base_ref: Option<&str>) -> Result<GitLogResult, CoreError> {
+    if let Some(reference) = base_ref {
+        let commit = resolve_review_ref(repo_path, reference)?.ok_or_else(|| {
+            CoreError::new(
+                "gitBaseRefNotFound",
+                format!("The base branch “{reference}” was not found in this repository."),
+            )
+            .with_path(repo_path)
+            .recoverable(true)
+        })?;
+        let (commits, truncated) =
+            git::commit_log(repo_path, Some(&commit), git::MAX_BRANCH_LOG_COMMITS)?;
+        if !commits.is_empty() {
+            return Ok(GitLogResult {
+                recent: false,
+                truncated,
+                commits,
+            });
+        }
+    }
+    let (commits, truncated) = git::commit_log(repo_path, None, git::RECENT_LOG_COMMITS)?;
+    Ok(GitLogResult {
+        recent: true,
+        truncated,
+        commits,
+    })
+}
+
+/// `git.branches`: the branches a source can compare against, and its base.
+pub fn load_git_branches(
+    repo_path: &str,
+    base: &SourceBase,
+) -> Result<GitBranchesResult, CoreError> {
+    let listed = git::worktree_base_branches(repo_path)?;
+    let (base_ref, base_commit) = match resolve_source_base(repo_path, base)? {
+        Some(ResolvedBase::Ref { reference, .. }) => (Some(reference), None),
+        Some(ResolvedBase::Commit(commit)) => (None, Some(commit)),
+        None => (None, None),
+    };
+    // Comparing a branch with itself shows nothing, so it is not offered.
+    let current_ref = listed
+        .current_branch
+        .as_deref()
+        .map(|name| format!("refs/heads/{name}"));
+    let branches = listed
+        .branches
+        .into_iter()
+        .filter(|branch| Some(&branch.ref_name) != current_ref.as_ref())
+        .collect();
+    Ok(GitBranchesResult {
+        current_branch: listed.current_branch,
+        detached_head: listed.detached_head,
+        default_branch_ref: listed.default_branch_ref,
+        base_ref,
+        base_commit,
+        branches,
+    })
 }
 
 fn has_git_head(repo_path: &str) -> bool {
@@ -637,6 +898,9 @@ fn run_git_diff_no_index(repo_path: &str, path: &str) -> Result<String, CoreErro
         &[
             "diff",
             "--no-ext-diff",
+            NO_COLOR,
+            SRC_PREFIX,
+            DST_PREFIX,
             "--no-index",
             "--",
             "/dev/null",
@@ -782,7 +1046,9 @@ index 83db48f..f735c2d 100644
         run_test_git(repo.path(), ["commit", "--allow-empty", "-m", "initial"]);
         fs::write(repo.path().join("new file.txt"), "hello\nworld\n").unwrap();
 
-        let snapshot = load_git_diff_snapshot(repo.path().to_str().unwrap()).unwrap();
+        let snapshot =
+            load_git_diff_snapshot(repo.path().to_str().unwrap(), &DiffTarget::WorkingTree)
+                .unwrap();
         assert_eq!(snapshot.files.len(), 1);
         assert_eq!(snapshot.files[0].path, "new file.txt");
         assert_eq!(snapshot.files[0].status, "added");
@@ -790,7 +1056,9 @@ index 83db48f..f735c2d 100644
         assert_eq!(snapshot.additions, 2);
 
         fs::remove_file(repo.path().join("new file.txt")).unwrap();
-        let empty_snapshot = load_git_diff_snapshot(repo.path().to_str().unwrap()).unwrap();
+        let empty_snapshot =
+            load_git_diff_snapshot(repo.path().to_str().unwrap(), &DiffTarget::WorkingTree)
+                .unwrap();
         let encoded = serde_json::to_string(&empty_snapshot).unwrap();
         assert!(encoded.contains(r#""files":[]"#));
         assert!(encoded.contains(r#""untrackedFiles":[]"#));
@@ -804,7 +1072,9 @@ index 83db48f..f735c2d 100644
         fs::write(repo.path().join("first.txt"), "first\n").unwrap();
         fs::write(repo.path().join("binary.bin"), b"\0binary").unwrap();
 
-        let snapshot = load_git_diff_snapshot(repo.path().to_str().unwrap()).unwrap();
+        let snapshot =
+            load_git_diff_snapshot(repo.path().to_str().unwrap(), &DiffTarget::WorkingTree)
+                .unwrap();
         assert!(snapshot
             .files
             .iter()
@@ -813,6 +1083,241 @@ index 83db48f..f735c2d 100644
             .omitted_files
             .iter()
             .any(|file| file.path == "binary.bin" && file.reason == "binary file"));
+    }
+
+    /// A `main` repository whose first commit adds `base.txt`.
+    fn main_repo() -> (TempDir, String) {
+        let repo = TempDir::new().unwrap();
+        run_test_git(repo.path(), ["init", "--quiet", "--initial-branch=main"]);
+        run_test_git(repo.path(), ["config", "user.name", "Ottam Test"]);
+        run_test_git(repo.path(), ["config", "user.email", "test@example.com"]);
+        let path = repo.path().to_str().unwrap().to_string();
+        commit_file(repo.path(), "base.txt", "base\n", "base");
+        (repo, path)
+    }
+
+    fn commit_file(repo: &std::path::Path, name: &str, contents: &str, message: &str) -> String {
+        fs::write(repo.join(name), contents).unwrap();
+        run_test_git(repo, ["add", "--", name]);
+        run_test_git(repo, ["commit", "--quiet", "-m", message]);
+        git_stdout(repo, &["rev-parse", "HEAD"])
+    }
+
+    fn git_stdout(repo: &std::path::Path, args: &[&str]) -> String {
+        let output = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn paths(snapshot: &DiffSnapshot) -> Vec<&str> {
+        let mut paths: Vec<_> = snapshot.files.iter().map(|file| file.path.as_str()).collect();
+        paths.sort_unstable();
+        paths
+    }
+
+    #[test]
+    fn commit_target_diffs_a_root_commit_and_leaves_out_untracked_files() {
+        let (repo, path) = main_repo();
+        let root = git_stdout(repo.path(), &["rev-parse", "HEAD"]);
+        commit_file(repo.path(), "later.txt", "later\n", "later");
+        fs::write(repo.path().join("scratch.txt"), "scratch\n").unwrap();
+        // The user's prefix and color settings never reach the parser.
+        run_test_git(repo.path(), ["config", "diff.mnemonicPrefix", "true"]);
+        run_test_git(repo.path(), ["config", "color.ui", "always"]);
+
+        let snapshot = load_git_diff_snapshot(&path, &DiffTarget::Commit(root.clone())).unwrap();
+        assert_eq!(paths(&snapshot), vec!["base.txt"]);
+        assert_eq!(snapshot.files[0].status, "added");
+        assert_eq!((snapshot.additions, snapshot.deletions), (1, 0));
+        assert!(snapshot.untracked_files.is_empty());
+
+        // An abbreviated hash names the same commit.
+        let short = load_git_diff_snapshot(&path, &DiffTarget::Commit(root[..8].to_string()))
+            .unwrap();
+        assert_eq!(paths(&short), vec!["base.txt"]);
+    }
+
+    #[test]
+    fn commit_target_diffs_a_merge_against_its_first_parent() {
+        let (repo, path) = main_repo();
+        run_test_git(repo.path(), ["checkout", "--quiet", "-b", "side"]);
+        commit_file(repo.path(), "side.txt", "side\n", "side");
+        run_test_git(repo.path(), ["checkout", "--quiet", "main"]);
+        commit_file(repo.path(), "main.txt", "main\n", "main");
+        run_test_git(repo.path(), ["merge", "--quiet", "--no-ff", "-m", "merge side", "side"]);
+        let merge = git_stdout(repo.path(), &["rev-parse", "HEAD"]);
+
+        let snapshot = load_git_diff_snapshot(&path, &DiffTarget::Commit(merge)).unwrap();
+        assert_eq!(paths(&snapshot), vec!["side.txt"]);
+    }
+
+    #[test]
+    fn base_target_compares_from_the_merge_base_after_the_base_moves_ahead() {
+        let (repo, path) = main_repo();
+        run_test_git(repo.path(), ["checkout", "--quiet", "-b", "feature"]);
+        commit_file(repo.path(), "feature.txt", "feature\n", "feature");
+        run_test_git(repo.path(), ["checkout", "--quiet", "main"]);
+        commit_file(repo.path(), "ahead.txt", "ahead\n", "main moves ahead");
+        run_test_git(repo.path(), ["checkout", "--quiet", "feature"]);
+        fs::write(repo.path().join("base.txt"), "base\nedited\n").unwrap();
+        fs::write(repo.path().join("untracked.txt"), "new\n").unwrap();
+        run_test_git(repo.path(), ["config", "diff.mnemonicPrefix", "true"]);
+        run_test_git(repo.path(), ["config", "color.ui", "always"]);
+
+        let snapshot =
+            load_git_diff_snapshot(&path, &DiffTarget::BaseRef("refs/heads/main".to_string()))
+                .unwrap();
+        // The branch's commit, the uncommitted edit, and the untracked file;
+        // nothing main gained after the branch was cut.
+        assert_eq!(
+            paths(&snapshot),
+            vec!["base.txt", "feature.txt", "untracked.txt"]
+        );
+        assert_eq!(snapshot.untracked_files, vec!["untracked.txt"]);
+        assert_eq!(snapshot.deletions, 0);
+
+        // The working-tree target still shows only uncommitted work.
+        let working = load_git_diff_snapshot(&path, &DiffTarget::WorkingTree).unwrap();
+        assert_eq!(paths(&working), vec!["base.txt", "untracked.txt"]);
+
+        // A source's own base falls back to the default branch.
+        let own = load_git_diff_snapshot(&path, &DiffTarget::SourceBase(SourceBase::default()))
+            .unwrap();
+        assert_eq!(paths(&own), paths(&snapshot));
+    }
+
+    #[test]
+    fn user_input_is_never_passed_to_git_as_revision_syntax_or_an_option() {
+        let (repo, path) = main_repo();
+        commit_file(repo.path(), "second.txt", "second\n", "second");
+        let kind = |target: DiffTarget| load_git_diff_snapshot(&path, &target).unwrap_err().kind;
+
+        for input in ["HEAD", "HEAD~1", "main", "--output=/tmp/x", "-p", "abcdef", "deadbeef^"] {
+            assert_eq!(kind(DiffTarget::Commit(input.to_string())), "gitInvalidCommit", "{input}");
+        }
+        assert_eq!(kind(DiffTarget::Commit("deadbeef".to_string())), "gitCommitNotFound");
+        for input in ["main", "HEAD", "refs/heads/main~1", "--all", "refs/tags/v1"] {
+            let error = kind(DiffTarget::BaseRef(input.to_string()));
+            assert!(
+                error == "gitInvalidRef" || error == "gitBaseRefNotFound",
+                "{input}: {error}"
+            );
+        }
+        assert_eq!(
+            kind(DiffTarget::BaseRef("refs/heads/missing".to_string())),
+            "gitBaseRefNotFound"
+        );
+        assert_eq!(
+            load_git_log(&path, Some("main~1")).unwrap_err().kind,
+            "gitInvalidRef"
+        );
+    }
+
+    #[test]
+    fn source_base_falls_back_from_its_ref_to_the_default_branch_to_its_commit() {
+        let (repo, path) = main_repo();
+        let base_commit = git_stdout(repo.path(), &["rev-parse", "HEAD"]);
+        run_test_git(repo.path(), ["branch", "trunk"]);
+        let recorded = SourceBase {
+            recorded_ref: Some("refs/heads/trunk".to_string()),
+            base_commit: Some(base_commit.clone()),
+        };
+        assert_eq!(
+            resolve_source_base(&path, &recorded).unwrap(),
+            Some(ResolvedBase::Ref {
+                reference: "refs/heads/trunk".to_string(),
+                commit: base_commit.clone(),
+            })
+        );
+
+        run_test_git(repo.path(), ["branch", "-D", "trunk"]);
+        assert!(matches!(
+            resolve_source_base(&path, &recorded).unwrap(),
+            Some(ResolvedBase::Ref { reference, .. }) if reference == "refs/heads/main"
+        ));
+
+        run_test_git(repo.path(), ["branch", "-m", "main", "work"]);
+        assert_eq!(
+            resolve_source_base(&path, &recorded).unwrap(),
+            Some(ResolvedBase::Commit(base_commit))
+        );
+        assert_eq!(resolve_source_base(&path, &SourceBase::default()).unwrap(), None);
+        assert_eq!(
+            load_git_diff_snapshot(&path, &DiffTarget::SourceBase(SourceBase::default()))
+                .unwrap_err()
+                .kind,
+            "gitBaseUnavailable"
+        );
+    }
+
+    #[test]
+    fn log_lists_branch_commits_or_recent_ones() {
+        let (repo, path) = main_repo();
+        for index in 0..24 {
+            commit_file(repo.path(), "count.txt", &format!("{index}\n"), &format!("main {index}"));
+        }
+        run_test_git(repo.path(), ["checkout", "--quiet", "-b", "feature"]);
+        let first = commit_file(repo.path(), "a.txt", "a\n", "feature one");
+        let second = commit_file(repo.path(), "b.txt", "b\n", "feature two");
+
+        let branch = load_git_log(&path, Some("refs/heads/main")).unwrap();
+        assert!(!branch.recent);
+        assert!(!branch.truncated);
+        let shas: Vec<_> = branch.commits.iter().map(|commit| commit.sha.as_str()).collect();
+        assert_eq!(shas, vec![second.as_str(), first.as_str()]);
+        assert_eq!(branch.commits[0].subject, "feature two");
+        assert_eq!(branch.commits[0].author_name, "Ottam Test");
+        assert!(branch.commits[0].authored_at > 1_000_000_000_000);
+
+        // On the base itself, and with no base, the latest commits on HEAD.
+        run_test_git(repo.path(), ["checkout", "--quiet", "main"]);
+        let on_base = load_git_log(&path, Some("refs/heads/main")).unwrap();
+        assert!(on_base.recent);
+        assert!(on_base.truncated);
+        assert_eq!(on_base.commits.len(), git::RECENT_LOG_COMMITS);
+        assert_eq!(on_base.commits[0].subject, "main 23");
+        assert_eq!(load_git_log(&path, None).unwrap(), on_base);
+    }
+
+    #[test]
+    fn branches_report_the_source_base() {
+        let (repo, path) = main_repo();
+        let base_commit = git_stdout(repo.path(), &["rev-parse", "HEAD"]);
+        run_test_git(repo.path(), ["checkout", "--quiet", "-b", "ottam/feature"]);
+        let listed = load_git_branches(
+            &path,
+            &SourceBase {
+                recorded_ref: None,
+                base_commit: Some(base_commit),
+            },
+        )
+        .unwrap();
+        assert_eq!(listed.current_branch.as_deref(), Some("ottam/feature"));
+        assert_eq!(listed.default_branch_ref.as_deref(), Some("refs/heads/main"));
+        assert_eq!(listed.base_ref.as_deref(), Some("refs/heads/main"));
+        assert_eq!(listed.base_commit, None);
+        assert!(listed
+            .branches
+            .iter()
+            .any(|branch| branch.ref_name == "refs/heads/main"));
+        assert!(
+            listed
+                .branches
+                .iter()
+                .all(|branch| branch.ref_name != "refs/heads/ottam/feature"),
+            "the checked-out branch is not offered"
+        );
+        assert_eq!(listed.detached_head, None);
+
+        run_test_git(repo.path(), ["checkout", "--quiet", "--detach"]);
+        let detached = load_git_branches(&path, &SourceBase::default()).unwrap();
+        assert_eq!(detached.current_branch, None);
+        assert_eq!(detached.detached_head.as_deref().map(str::len), Some(7));
     }
 
     fn init_repo(path: &std::path::Path) {

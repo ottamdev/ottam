@@ -98,6 +98,7 @@ impl ProjectRepository {
                 worktree_branch: None,
                 worktree_base_commit: None,
                 worktree_cleaned_at: None,
+                worktree_base_ref: None,
             })
             .execute(connection)?;
         Ok((Self::get_opened_by_source_id(connection, &source_id)?, true))
@@ -130,6 +131,7 @@ impl ProjectRepository {
                 worktree_branch: Some(&worktree.branch),
                 worktree_base_commit: Some(&worktree.base_commit),
                 worktree_cleaned_at: None,
+                worktree_base_ref: worktree.base_ref.as_deref(),
             })
             .execute(connection)?;
         Self::get_source(connection, &source_id)
