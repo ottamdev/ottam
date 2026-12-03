@@ -70,8 +70,12 @@ final class WorkspaceWindowSession {
         self.runtime = runtime
         workspace = WorkspaceStore(workspaceID: workspaceID)
         diffModel = DiffReviewModel(workspaceID: workspaceID, client: runtime.client)
-        tools = ConversationToolsStore { project in
-            DiffReviewModel(projectSummary: project, workspaceID: workspaceID, client: runtime.client)
+        tools = ConversationToolsStore(
+            targetStorage: ReviewTargetStorage(workspaceID: workspaceID)
+        ) { project, target in
+            DiffReviewModel(
+                projectSummary: project, workspaceID: workspaceID, target: target, client: runtime.client
+            )
         }
         configureWindowActions()
         chatWorkspace.mcpSignIn = runtime.mcpSignIn
@@ -80,6 +84,7 @@ final class WorkspaceWindowSession {
             guard let self else { return }
             terminalWorkspace.adoptWorktreeRoots(conversations.map(\.workingRoot), backend: diffModel)
         }
+        chatWorkspace.didEndRun = { [weak self] in self?.refreshReview(afterRunIn: $0) }
         chatWorkspace.openSubagentThread = { [weak self] conversationID, thread in
             self?.tools.showSubagent(thread, in: conversationID)
         }
@@ -221,6 +226,15 @@ final class WorkspaceWindowSession {
         for case .terminal(let terminalID) in tools.remove(conversationID) {
             terminalWorkspace.closeTerminal(terminalID, backend: diffModel)
         }
+    }
+
+    /// Reloads the Review on screen when a run in its checkout ends, whichever
+    /// conversation ran.
+    private func refreshReview(afterRunIn id: ConversationID) {
+        guard let shown = selectedConversation, let sourceID = shown.workingRoot.sourceID,
+              chatWorkspace.conversations.first(where: { $0.conversationID == id })?.workingRoot.sourceID == sourceID
+        else { return }
+        tools.refreshReview(in: shown.conversationID)
     }
 
     /// The sources a Review can show: each member's, and each listed
@@ -503,7 +517,7 @@ final class WorkspaceWindowSession {
             await chatWorkspace.recoverAfterCoreReplacement(backend: diffModel)
             guard !Task.isCancelled, !isClosed else { return }
             resetTerminals()
-            tools.refreshReviewModels()
+            if let id = chatWorkspace.selectedConversationID { tools.refreshReview(in: id) }
         } catch {
             guard !Task.isCancelled, !isClosed else { return }
             let message = error.localizedDescription

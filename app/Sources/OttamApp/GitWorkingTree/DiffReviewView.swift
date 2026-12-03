@@ -6,6 +6,7 @@ import OttamCore
 /// provides the opaque editor surface over the AppKit background extension.
 struct DiffReviewView: View {
     @Bindable var model: DiffReviewModel
+    let selectTarget: (ReviewTarget) -> Void
     @State private var collapsedFiles: Set<String> = []
     @State private var pinnedHeaderPaths: Set<String> = []
     @State private var finder = DiffFindController()
@@ -13,17 +14,26 @@ struct DiffReviewView: View {
     private let scrollCoordinateSpace = "diff-review-scroll"
 
     var body: some View {
+        VStack(spacing: 0) {
+            DiffReviewHeader(model: model, selectTarget: selectTarget)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color.clear)
+    }
+
+    private var content: some View {
         Group {
             if let errorText = model.errorText {
                 DiffMessageView(
                     icon: "exclamationmark.triangle",
-                    title: "Backend error",
+                    title: "Diff unavailable",
                     detail: errorText
                 )
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier(AccessibilityID.conversationToolsReview)
                 .accessibilityLabel("Review")
-            } else if model.isLoading && !model.hasSnapshot {
+            } else if !model.hasSnapshot {
                 ProgressView("Loading diff…")
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -32,7 +42,7 @@ struct DiffReviewView: View {
             } else if model.visibleFiles.isEmpty {
                 DiffMessageView(
                     icon: "checkmark.circle",
-                    title: "No tracked changes",
+                    title: "No changes",
                     detail: model.repoDisplayPath
                 )
                 .accessibilityElement(children: .combine)
@@ -43,12 +53,11 @@ struct DiffReviewView: View {
                     if finder.isFindBarVisible, let bar = finder.findBarView {
                         DiffFindBar(controller: finder, bar: bar)
                     }
-                    diffScroll
+                    // A new target starts at the top.
+                    diffScroll.id(model.snapshotTarget)
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.clear)
     }
 
     private var diffScroll: some View {

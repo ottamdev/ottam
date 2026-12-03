@@ -1,3 +1,4 @@
+import AppKit
 import OttamBackendClient
 import OttamCore
 import Foundation
@@ -10,10 +11,15 @@ struct ConversationToolsStoreTests {
     private let second = ConversationID("second")
     private let term = ConversationTool.terminal(TerminalID("term"))
 
-    private func store() -> ConversationToolsStore {
-        ConversationToolsStore { project in
+    private func store(
+        defaults: UserDefaults = UserDefaults(suiteName: "review-targets-\(UUID())")!
+    ) -> ConversationToolsStore {
+        ConversationToolsStore(
+            targetStorage: ReviewTargetStorage(workspaceID: WorkspaceID("workspace"), defaults: defaults)
+        ) { project, target in
             DiffReviewModel(
                 projectSummary: project,
+                target: target,
                 client: OttamCoreProcessClient(executableURL: URL(fileURLWithPath: "/nonexistent/ottam-core"))
             )
         }
@@ -299,21 +305,62 @@ struct ConversationToolsStoreTests {
         #expect(state.ordinal(of: other) == 2)
     }
 
-    @Test("review models are shared per project and evicted with it")
+    @Test("each conversation keeps its review model until its project leaves")
     func reviewCache() {
         let store = store()
         let alpha = resolved("alpha")
-        let model = store.reviewModel(for: alpha)
+        let model = store.reviewModel(for: alpha, in: first, isWorktree: false)
         #expect(model.projectSummary == alpha)
-        #expect(store.reviewModel(for: alpha) === model)
+        #expect(store.reviewModel(for: alpha, in: first, isWorktree: false) === model)
+        #expect(store.reviewModel(for: alpha, in: second, isWorktree: false) !== model)
+        #expect(store.reviewModel(for: resolved("beta"), in: first, isWorktree: false) !== model)
+
+        let current = store.reviewModel(for: alpha, in: first, isWorktree: false)
         store.retainReviewModels(for: [ProjectSourceID("source-beta")])
-        #expect(store.reviewModel(for: alpha) !== model)
+        #expect(store.reviewModel(for: alpha, in: first, isWorktree: false) !== current)
+    }
+
+    @Test("a worktree opens on its base and a primary checkout on its uncommitted changes")
+    func reviewDefaultTarget() {
+        let store = store()
+        let alpha = resolved("alpha")
+        #expect(store.reviewModel(for: alpha, in: first, isWorktree: true).target.diffTarget == .base(ref: nil))
+        #expect(store.reviewModel(for: alpha, in: second, isWorktree: false).target.diffTarget == .workingTree)
+    }
+
+    @Test("a conversation's review target is its own, survives a relaunch, and goes with the conversation")
+    func reviewTargetPersists() {
+        let defaults = UserDefaults(suiteName: "review-targets-\(UUID())")!
+        let alpha = resolved("alpha")
+        let commit = ReviewTarget(shown: .commit(sha: "abc", subject: "Fix"), baseRef: "refs/heads/dev")
+
+        let store = store(defaults: defaults)
+        let shown = store.reviewModel(for: alpha, in: first, isWorktree: false)
+        let other = store.reviewModel(for: alpha, in: second, isWorktree: false)
+        store.setReviewTarget(commit, in: first)
+        #expect(shown.target == commit)
+        #expect(other.target == .uncommitted)
+
+        let relaunched = self.store(defaults: defaults)
+        #expect(relaunched.reviewModel(for: alpha, in: first, isWorktree: false).target == commit)
+        #expect(relaunched.reviewModel(for: alpha, in: second, isWorktree: false).target == .uncommitted)
+
+        _ = relaunched.remove(first)
+        #expect(self.store(defaults: defaults).reviewModel(for: alpha, in: first, isWorktree: false).target == .uncommitted)
+    }
+
+    @Test("a commit keeps the chosen base, which All changes goes back to")
+    func reviewCommitKeepsBase() {
+        let base = ReviewTarget(shown: .allChanges, baseRef: "refs/heads/dev")
+        let commit = base.showing(.commit(sha: "abc", subject: "Fix"))
+        #expect(commit.diffTarget == .commit(sha: "abc"))
+        #expect(commit.showing(.allChanges).diffTarget == .base(ref: "refs/heads/dev"))
     }
 
     // The core here never launches, so every load fails.
     @Test("a failed first load shows the error; a failed refresh keeps the snapshot")
     func reviewLoadFailure() async {
-        let model = store().reviewModel(for: resolved("alpha"))
+        let model = store().reviewModel(for: resolved("alpha"), in: first, isWorktree: false)
         await model.load()
         #expect(model.snapshot == nil)
         #expect(model.errorText != nil)
@@ -327,6 +374,48 @@ struct ConversationToolsStoreTests {
         #expect(model.snapshot == shown)
         #expect(model.errorText == nil)
         #expect(!model.isLoading)
+
+        // Another target's diff never stands in for the one that failed.
+        await model.show(ReviewTarget(shown: .allChanges)).value
+        #expect(model.snapshot == nil)
+        #expect(model.errorText != nil)
+    }
+
+    @Test("the target menu checks what shows and names the base, branches and commits")
+    func reviewTargetMenu() throws {
+        let model = store().reviewModel(for: resolved("alpha"), in: first, isWorktree: true)
+        var chosen: ReviewTarget?
+        let menu = ReviewTargetMenu(model: model) { chosen = $0 }
+        let branches = GitBranchesResult(
+            currentBranch: "ottam/chat", baseRef: "refs/heads/main",
+            branches: [
+                WorktreeBaseBranch(name: "main", refName: "refs/heads/main", kind: .local),
+                WorktreeBaseBranch(name: "origin/main", refName: "refs/remotes/origin/main", kind: .remote),
+            ]
+        )
+        let log = GitLogResult(recent: false, truncated: false, commits: [
+            GitCommitSummary(sha: "0123456789", subject: "Fix it", authorName: "A", authoredAt: 0)
+        ])
+
+        let items = menu.items(target: model.target, branches: branches, log: log)
+        #expect(items.map(\.title) == ["All changes", "Uncommitted", "", "Compare against", "Commits"])
+        #expect(items[0].subtitle == "vs main")
+        #expect(items.map { $0.state == .on } == [true, false, false, false, false])
+        let compare = try #require(items[3].submenu).items
+        #expect(compare.map(\.title) == ["main", "", "origin/main"])
+        #expect(compare.map { $0.state == .on } == [true, false, false])
+        let commit = try #require(items[4].submenu?.items.first)
+        #expect(commit.subtitle == "0123456")
+
+        _ = NSApplication.shared.sendAction(try #require(commit.action), to: commit.target, from: commit)
+        let target = try #require(chosen)
+        #expect(target.diffTarget == .commit(sha: "0123456789"))
+        #expect(target.title(in: branches) == "0123456 Fix it")
+        let recent = GitLogResult(recent: true, truncated: true, commits: log.commits)
+        let after = menu.items(target: target, branches: branches, log: recent)
+        #expect(after[4].title == "Recent commits")
+        #expect(after[4].submenu?.items.map(\.state) == [.on])
+        #expect(after[0].state == .off)
     }
 
     private func resolved(_ name: String) -> ResolvedProject {
