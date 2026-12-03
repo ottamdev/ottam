@@ -772,12 +772,12 @@ mod tests {
             serde_json::from_str(include_str!("../fixtures/opencode-2.4.4.json")).unwrap();
         let children = ChildSessions::new(TAGS);
         let out = replay(&children, &frames);
-        let root = "ses_dc5e1667fffejWboAvEu4u3mPO";
-        let a = "ses_dc5e14e4affeboQOtqYke52wJ7";
-        let b = "ses_dc5e14e49ffe76iBxVq4J37PnB";
+        let root = "ses_dc594d67affeTwyjvh1edPIrYn";
+        let a = "ses_dc594bdbdffe8Tg2PaX9w26elJ";
+        let b = "ses_dc594b0ddffenMK1IsGVuRJSe8";
         let b2 = format!("{b}:generation:2");
-        let story_root = "ses_dc5dedca4ffeEiKH0201r97zer";
-        let story = "ses_dc5deaa83ffee1PDO9hmiX5nAc";
+        let story_root = "ses_dc5923039ffeB9tZCHbu8hm05o";
+        let story = "ses_dc591f828ffeOUQdxL8pOw37AW";
         let announced: Vec<_> = out
             .iter()
             .filter_map(|(session, update)| match update {
@@ -813,22 +813,26 @@ mod tests {
         assert_eq!(
             ended(&out),
             [
-                (b.to_owned(), SubagentThreadState::Completed),
                 (a.to_owned(), SubagentThreadState::Completed),
+                (b.to_owned(), SubagentThreadState::Completed),
                 (b2.clone(), SubagentThreadState::Completed),
                 (story.to_owned(), SubagentThreadState::Completed),
             ]
         );
-        // No control call reaches the transcript.
+        // No control call reaches the transcript but a follow-up OpenCode
+        // refused (no `agent`), which shows with its error.
         let controls: Vec<_> = frames
             .iter()
             .filter(|frame| frame.pointer("/params/update/name") == Some(&json!("subagent")))
             .filter_map(|frame| frame.pointer("/params/update/toolCallId")?.as_str())
             .collect();
-        assert_eq!(controls.len(), 4);
-        assert!(shown_calls(&out)
+        assert_eq!(controls.len(), 5);
+        let refused = "chatcmpl-tool-ba9144edf25b6417";
+        let shown = shown_calls(&out);
+        assert!(shown.iter().any(|call| call == refused));
+        assert!(shown
             .iter()
-            .all(|call| !controls.contains(&call.as_str())));
+            .all(|call| call == refused || !controls.contains(&call.as_str())));
         // Each run's frames moved to it, titles unprefixed.
         let calls = |session: &str| -> Vec<String> {
             out.iter()
@@ -841,7 +845,7 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(calls(b), ["read"]);
+        assert_eq!(calls(b), ["glob", "read"]);
         assert_eq!(calls(&b2), ["shell"]);
         // The parent's own text stays on the root.
         assert!(out.iter().any(|(session, update)| session.0 == root
