@@ -318,6 +318,7 @@ final class ScenarioContractsTests: XCTestCase {
                 "settings-agents",
                 "settings-agent-claude",
                 "settings-mcp-servers",
+                "settings-computer-use",
                 "settings-terminal",
                 "settings-storage",
             ]
@@ -329,6 +330,7 @@ final class ScenarioContractsTests: XCTestCase {
                 "press-control:Claude Code->Instances",
                 "press-control:Ottam profile->Adapter",
                 "select-list-row:MCP Servers->Add Server…",
+                "select-list-row:Computer Use->Let agents control apps",
                 "select-list-row:Terminal->Ghostty Overlay",
                 "select-list-row:Storage->Tool Result Cache",
             ]
@@ -355,6 +357,7 @@ final class ScenarioContractsTests: XCTestCase {
             [AccessibilityID.settingsWindow]
         )
         XCTAssertEqual(requiredByCapture["settings-mcp-servers"], [AccessibilityID.settingsWindow])
+        XCTAssertEqual(requiredByCapture["settings-computer-use"], [AccessibilityID.settingsWindow])
         XCTAssertEqual(requiredByCapture["settings-storage"], [AccessibilityID.settingsWindow])
         let requiredTextByCapture = Dictionary(
             uniqueKeysWithValues: context.captureRequests.map {
@@ -377,6 +380,10 @@ final class ScenarioContractsTests: XCTestCase {
         XCTAssertEqual(
             requiredTextByCapture["settings-mcp-servers"],
             ["Servers", "Add Server…", "No MCP servers yet."]
+        )
+        XCTAssertEqual(
+            requiredTextByCapture["settings-computer-use"],
+            ["Let agents control apps", "Status", "Off", "Show agent cursor"]
         )
         XCTAssertEqual(requiredTextByCapture["settings-storage"], ["Tool Result Cache", "Cache limit", "Clear Cache…"])
     }

@@ -70,7 +70,7 @@ struct ComputerUseLaunchTests {
         let child = ComputerUseDaemonLaunch.childEnvironment(
             from: [
                 "PATH": "/usr/bin", "HOME": "/Users/a", "LC_ALL": "en_US.UTF-8",
-                "OTTAM_HOME": "/x", "OTTAM_DEV_COMPUTER_USE": "1", "SECRET_TOKEN": "t",
+                "OTTAM_HOME": "/x", "OTTAM_LOG": "debug", "SECRET_TOKEN": "t",
             ],
             hostBundleID: "dev.ottam.Ottam"
         )
@@ -81,15 +81,6 @@ struct ComputerUseLaunchTests {
             "CUA_DRIVER_RS_UPDATE_CHECK": "false",
             "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false",
         ])
-    }
-
-    @Test("the dev flag needs its exact value and no UI-test mode")
-    func devFlag() {
-        #expect(DevComputerUse.isRequested(environment: ["OTTAM_DEV_COMPUTER_USE": "1"]))
-        #expect(!DevComputerUse.isRequested(environment: ["OTTAM_DEV_COMPUTER_USE": "true"]))
-        #expect(!DevComputerUse.isRequested(environment: [
-            "OTTAM_DEV_COMPUTER_USE": "1", "OTTAM_UI_TEST_MODE": "1",
-        ]))
     }
 }
 

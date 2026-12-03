@@ -1419,6 +1419,18 @@ mod proxied {
         binary
     }
 
+    /// A grant-failure hook that counts its calls.
+    fn grant_failures() -> (crate::mcp::GrantFailureHook, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let hook = {
+            let count = count.clone();
+            Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        (hook, count)
+    }
+
     fn local(name: &str, args: &[&str]) -> McpServerConfig {
         McpServerConfig {
             name: name.into(),
@@ -1854,7 +1866,8 @@ mod proxied {
     async fn the_computer_path_follows_the_reported_daemon() {
         let harness = Harness::new().await;
         let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
-        harness.service.serve_computer(reported, fixture_binary());
+        let (hook, failures) = grant_failures();
+        harness.service.serve_computer(reported, fixture_binary(), hook);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(harness.entries(&harness.adapter, "alpha", "c0").await.is_none());
         assert!(!harness.computer_served());
@@ -1872,6 +1885,18 @@ mod proxied {
             "false"
         );
         let first = chat.call("pid", json!({})).await.expect("completes");
+        let reason = "ax_window_unresolved: AXError -25211 (kAXErrorAPIDisabled)";
+        // On-screen or typed text that quotes the error is not the driver's.
+        chat.call("echo", json!({"text": reason}))
+            .await
+            .expect("completes");
+        assert_eq!(failures.load(Ordering::SeqCst), 0);
+        // A revoked Accessibility grant leaves the call succeeding, with the
+        // AX error in its snapshot.
+        chat.call("degraded", json!({"text": reason}))
+            .await
+            .expect("completes");
+        assert_eq!(failures.load(Ordering::SeqCst), 1);
 
         sockets.send_replace(None);
         harness.until_computer_offered(false).await;
@@ -1905,7 +1930,7 @@ mod proxied {
         let harness = Harness::new().await;
         harness.add(local("docs", &[])).await;
         let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
-        harness.service.serve_computer(reported, fixture_binary());
+        harness.service.serve_computer(reported, fixture_binary(), grant_failures().0);
         sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
         harness.until_computer_offered(true).await;
         sockets.send_replace(None);
@@ -1969,7 +1994,7 @@ mod proxied {
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))
             .expect("executable");
         let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
-        harness.service.serve_computer(reported, driver);
+        harness.service.serve_computer(reported, driver, grant_failures().0);
         sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/hang.sock")));
         harness.until_computer_offered(true).await;
         let chat = harness.chat("computer", "alpha", "session-1").await;
@@ -2030,7 +2055,7 @@ mod proxied {
         let harness = Harness::new().await;
         let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
         let missing = harness.roots.path().join("cua-driver");
-        harness.service.serve_computer(reported, missing);
+        harness.service.serve_computer(reported, missing, grant_failures().0);
         sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!harness.computer_offered().await);

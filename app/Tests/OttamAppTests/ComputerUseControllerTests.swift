@@ -101,17 +101,57 @@ struct ComputerUseControllerTests {
         #expect(rig.daemonRig.host.launches[1].arguments.contains("--no-overlay"))
     }
 
-    @Test("the development flag turns core's switch on once core is up")
-    func enableOnReady() async throws {
-        let rig = ControllerRig(enableOnReady: true)
+    @Test("Settings turning the switch on applies core's answer and prompts")
+    func settingsTurnsOn() async throws {
+        let rig = ControllerRig()
         rig.controller.coreBecameReady()
-        try await eventually { await rig.core.sets == [ComputerUseSetParams(enabled: true)] }
+        try await eventually { rig.controller.state?.enabled == false }
+        try await rig.controller.set(ComputerUseSetParams(enabled: true))
         await rig.controller.settle()
-        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+        #expect(await rig.core.sets == [ComputerUseSetParams(enabled: true)])
+        #expect(rig.controller.state?.enabled == true)
         #expect(rig.grants.requests == [ControllerRig.missingScreen])
+        try await eventually { rig.daemonRig.daemon.state.isRunningState }
+    }
+
+    @Test("a failed first read is offered again instead of loading forever")
+    func rereadAfterFailure() async throws {
+        let rig = ControllerRig()
+        await rig.core.failNextGet()
         rig.controller.coreBecameReady()
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(await rig.core.sets.count == 1)
+        try await eventually { rig.controller.readFailed }
+        #expect(rig.controller.state == nil)
+        rig.controller.reread()
+        try await eventually { rig.controller.state?.enabled == false }
+        #expect(!rig.controller.readFailed)
+    }
+
+    @Test("Settings sees core's answer before queued daemon work finishes")
+    func stateLeadsTheQueue() async throws {
+        let rig = ControllerRig()
+        rig.controller.receive(.stateChanged(.state(revision: 3, enabled: false)))
+        #expect(rig.controller.state?.revision == 3)
+        rig.controller.receive(.stateChanged(.state(revision: 2, enabled: true)))
+        #expect(rig.controller.state?.revision == 3)
+    }
+
+    @Test("Try Again starts a failed daemon without a change in core")
+    func retryAfterFailure() async throws {
+        let rig = ControllerRig()
+        rig.daemonRig.host.readyError = ComputerUseDaemonError.notReady("no socket")
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await rig.controller.settle()
+        try await eventually {
+            if case .failed = rig.daemonRig.daemon.state { return true }
+            return false
+        }
+        let launches = rig.daemonRig.host.processes.count
+        rig.daemonRig.host.readyError = nil
+        rig.controller.retry()
+        await rig.controller.settle()
+        try await eventually {
+            rig.daemonRig.host.processes.count > launches && rig.daemonRig.daemon.state.isRunningState
+        }
     }
 
     @Test("core echoing a failed daemon back does not start it again")
@@ -198,6 +238,7 @@ struct ComputerUseControllerTests {
         await rig.controller.settle()
         try await Task.sleep(for: .milliseconds(50))
         #expect(rig.daemonRig.host.processes.isEmpty)
+        #expect(rig.controller.state?.enabled == true)
     }
 }
 
@@ -233,7 +274,7 @@ final class ControllerRig {
     let core: FakeCore
     let controller: ComputerUseController
 
-    init(grants current: ComputerUseGrants = missingScreen, enableOnReady: Bool = false, suppressed: Bool = false) {
+    init(grants current: ComputerUseGrants = missingScreen, suppressed: Bool = false) {
         let daemonRig = ComputerUseDaemonTests.Rig()
         let grants = FakeGrants(current: current)
         let core = FakeCore()
@@ -244,12 +285,11 @@ final class ControllerRig {
         controller = ComputerUseController(
             daemon: daemonRig.daemon,
             core: ComputerUseCore(
-                get: { await core.get() },
+                get: { try await core.get() },
                 set: { await core.set($0) },
                 subscribe: { _ in }
             ),
             grants: grants,
-            enableOnReady: enableOnReady,
             suppressed: suppressed,
             now: { clock.now }
         )
@@ -283,7 +323,15 @@ actor FakeCore {
         pending = nil
     }
 
-    func get() async -> ComputerUseState {
+    /// The next `get` throws.
+    private var failNext = false
+    func failNextGet() { failNext = true }
+
+    func get() async throws -> ComputerUseState {
+        if failNext {
+            failNext = false
+            throw CancellationError()
+        }
         guard held else { return state }
         held = false
         return await withCheckedContinuation { pending = $0 }

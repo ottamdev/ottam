@@ -77,17 +77,10 @@ final class OttamAppRuntime {
             }
         )
         self.focusReporter = FocusReporter(client: client, windows: windows)
-        let environment = ProcessInfo.processInfo.environment
-#if DEBUG
-        let enableComputerUse = DevComputerUse.isRequested(environment: environment)
-#else
-        let enableComputerUse = false
-#endif
         self.computerUse = ComputerUseController(
             daemon: ComputerUseDaemon(client: client),
             core: .live(client),
-            enableOnReady: enableComputerUse,
-            suppressed: environment["OTTAM_UI_TEST_MODE"] == "1"
+            suppressed: ProcessInfo.processInfo.environment["OTTAM_UI_TEST_MODE"] == "1"
         )
         self.onboardingPending = onboardingStore.launchNeedsOnboarding()
         self.runtimeInstall = RuntimeInstallController(client: client)

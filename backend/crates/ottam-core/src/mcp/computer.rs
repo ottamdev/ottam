@@ -15,8 +15,8 @@ use super::upstream::{self, ConnectionHooks, Upstream};
 use futures::future::BoxFuture;
 use ottam_protocol::McpServerID;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
@@ -52,6 +52,45 @@ fn unavailable() -> ErrorData {
     ErrorData::internal_error(unavailable_message(), None)
 }
 
+/// Called when a call's result shows the daemon lacks a macOS grant, so the
+/// app re-checks its grants (`computerUse.grantFailure`).
+pub(crate) type GrantFailureHook = Arc<dyn Fn() + Send + Sync>;
+
+/// What the driver says when a grant is missing: its permission check's
+/// refusals, and the AX error a revoked Accessibility grant leaves in a
+/// snapshot's `degraded_reason` while the call itself succeeds. A capture
+/// that fails (`px_capture_unavailable`) is not counted: a window's state
+/// causes it too, and each match can restart the daemon.
+const MISSING_GRANT_MARKERS: [&str; 3] = [
+    "Accessibility is NOT granted for this process",
+    "Screen Recording is NOT granted for this process",
+    "kAXErrorAPIDisabled",
+];
+
+/// Reads only the driver's own words: a refusal's text, or a snapshot's
+/// `degraded_reason`. A successful result's text and tree carry what is on
+/// screen and what the agent typed, which may quote these markers.
+fn reports_missing_grant(result: &CallToolResult) -> bool {
+    let mentions = |text: &str| {
+        MISSING_GRANT_MARKERS
+            .iter()
+            .any(|marker| text.contains(marker))
+    };
+    let refused = result.is_error == Some(true)
+        && result
+            .content
+            .iter()
+            .filter_map(|block| block.as_text())
+            .any(|text| mentions(&text.text));
+    refused
+        || result
+            .structured_content
+            .as_ref()
+            .and_then(|value| value.get("degraded_reason"))
+            .and_then(|reason| reason.as_str())
+            .is_some_and(mentions)
+}
+
 /// What the `mcp` process runs with besides core's own environment. The
 /// driver's update banner would land on stdout, the MCP stream, and Ottam
 /// pins the driver; usage telemetry stays off as the daemon's does.
@@ -74,6 +113,7 @@ pub(crate) struct ComputerEndpoint {
 struct Inner {
     server_id: McpServerID,
     driver: PathBuf,
+    on_grant_failure: GrantFailureHook,
     state: Mutex<State>,
     /// One start at a time; later callers wait for its outcome.
     starting: tokio::sync::Mutex<()>,
@@ -98,11 +138,12 @@ struct Live {
 }
 
 impl ComputerEndpoint {
-    pub(crate) fn new(driver: PathBuf) -> Self {
+    pub(crate) fn new(driver: PathBuf, on_grant_failure: GrantFailureHook) -> Self {
         Self {
             inner: Arc::new(Inner {
                 server_id: computer_server_id(),
                 driver,
+                on_grant_failure,
                 state: Mutex::default(),
                 starting: tokio::sync::Mutex::new(()),
                 closed: CancellationToken::new(),
@@ -315,12 +356,63 @@ impl McpEndpoint for ComputerEndpoint {
                 () = context.ct.cancelled() => return Err(cancelled()),
             };
             match response.map_err(upstream_error)? {
-                complete @ CallToolResponse::Complete(_) => Ok(complete),
+                CallToolResponse::Complete(result) => {
+                    if reports_missing_grant(&result) {
+                        tracing::info!("a computer-use call reported a missing macOS grant");
+                        (self.inner.on_grant_failure)();
+                    }
+                    Ok(CallToolResponse::Complete(result))
+                }
                 _ => Err(ErrorData::internal_error(
                     "The driver answered in a way Ottam does not support yet",
                     None,
                 )),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reports_missing_grant;
+    use rmcp::model::{CallToolResult, ContentBlock};
+    use serde_json::json;
+
+    #[test]
+    fn a_missing_grant_is_read_from_the_driver_s_words() {
+        let refused = CallToolResult::error(vec![ContentBlock::text(
+            "Accessibility is NOT granted for this process.",
+        )]);
+        assert!(reports_missing_grant(&refused));
+        let degraded = CallToolResult::structured(json!({
+            "tree": [],
+            "degraded_reason": "ax_window_unresolved: AXError -25211 (kAXErrorAPIDisabled)",
+        }));
+        assert!(reports_missing_grant(&degraded));
+        let screen = CallToolResult::error(vec![ContentBlock::text(
+            "Screen Recording is NOT granted for this process.",
+        )]);
+        assert!(reports_missing_grant(&screen));
+    }
+
+    #[test]
+    fn other_failures_are_not_grant_failures() {
+        let capture =
+            CallToolResult::structured(json!({"screenshot_error": "px_capture_unavailable"}));
+        assert!(!reports_missing_grant(&capture));
+        let ok = CallToolResult::success(vec![ContentBlock::text("Screen Recording is granted.")]);
+        assert!(!reports_missing_grant(&ok));
+    }
+
+    #[test]
+    fn what_is_on_screen_is_not_a_grant_failure() {
+        let typed = CallToolResult::success(vec![ContentBlock::text(
+            "Typed \"Accessibility is NOT granted for this process\"",
+        )]);
+        assert!(!reports_missing_grant(&typed));
+        let tree = CallToolResult::structured(json!({
+            "tree_markdown": "[3] AXStaticText \"AXError -25211 (kAXErrorAPIDisabled)\"",
+        }));
+        assert!(!reports_missing_grant(&tree));
     }
 }

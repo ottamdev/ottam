@@ -115,6 +115,20 @@ public extension UIScenarioDefinition {
                 )
             )
         )
+        try await context.selectListRow(named: "Computer Use", waitForText: "Let agents control apps")
+        try await context.capture(
+            ScenarioCaptureRequest(
+                controlName: "settings-window",
+                captureID: "settings-computer-use",
+                scopeIdentifier: AccessibilityID.settingsWindow,
+                snapshotPolicy: .route,
+                auditPolicy: .route(
+                    requiredIdentifiers: [AccessibilityID.settingsWindow],
+                    requiredTexts: ["Let agents control apps", "Status", "Off", "Show agent cursor"],
+                    uniqueIdentifiers: AccessibilityID.all
+                )
+            )
+        )
         try await context.selectListRow(named: "Terminal", waitForText: "Ghostty Overlay")
         try await context.capture(
             ScenarioCaptureRequest(

@@ -115,7 +115,7 @@ private func harness(of agent: AgentSummary) -> AgentHarnessSummary {
 struct NavigationPresentationTests {
     @Test("the Settings page inventory stays explicit")
     func inventories() {
-        #expect(SettingsPane.allCases.map(\.rawValue) == ["app", "agents", "mcpServers", "terminal", "storage"])
+        #expect(SettingsPane.allCases.map(\.rawValue) == ["app", "agents", "mcpServers", "computerUse", "terminal", "storage"])
     }
 }
 

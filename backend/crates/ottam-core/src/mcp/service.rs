@@ -4,7 +4,7 @@
 //! too, and a server's tokens go with it.
 
 use super::calls::{self, CallOrigin, UpstreamEvents};
-use super::computer::{computer_server_id, ComputerEndpoint, COMPUTER_ROUTE};
+use super::computer::{computer_server_id, ComputerEndpoint, GrantFailureHook, COMPUTER_ROUTE};
 use super::config::McpServers;
 use super::ottam::{OttamEndpoint, OttamTools, OTTAM_ROUTE};
 use super::entries;
@@ -141,18 +141,20 @@ impl McpService {
     /// Serve cua-driver's tools on the reserved `computer` path through
     /// whichever daemon socket `sockets` holds, running `driver`. The path
     /// is served from the first socket on, and given to sessions opened
-    /// while there is one. Needs [`Self::attach_proxy`].
+    /// while there is one. `on_grant_failure` runs when a call's result
+    /// shows a missing macOS grant. Needs [`Self::attach_proxy`].
     pub(crate) fn serve_computer(
         &self,
         mut sockets: tokio::sync::watch::Receiver<Option<PathBuf>>,
         driver: PathBuf,
+        on_grant_failure: GrantFailureHook,
     ) {
         let Some(proxy) = self.proxy.get() else {
             return;
         };
         let computer = proxy
             .computer
-            .get_or_init(|| ComputerEndpoint::new(driver))
+            .get_or_init(|| ComputerEndpoint::new(driver, on_grant_failure))
             .clone();
         let service = self.clone();
         tokio::spawn(async move {

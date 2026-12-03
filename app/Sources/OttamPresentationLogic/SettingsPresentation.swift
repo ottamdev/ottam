@@ -7,6 +7,7 @@ public enum SettingsPane: String, CaseIterable, Hashable, Identifiable, Sendable
     case app
     case agents
     case mcpServers
+    case computerUse
     case terminal
     case storage
 
@@ -17,6 +18,7 @@ public enum SettingsPane: String, CaseIterable, Hashable, Identifiable, Sendable
         case .app: "App"
         case .agents: "Agents"
         case .mcpServers: "MCP Servers"
+        case .computerUse: "Computer Use"
         case .terminal: "Terminal"
         case .storage: "Storage"
         }
@@ -27,6 +29,7 @@ public enum SettingsPane: String, CaseIterable, Hashable, Identifiable, Sendable
         case .app: "gearshape"
         case .agents: "cpu"
         case .mcpServers: "server.rack"
+        case .computerUse: "cursorarrow.rays"
         case .terminal: "terminal"
         case .storage: "internaldrive"
         }
@@ -43,6 +46,7 @@ public enum SettingsPane: String, CaseIterable, Hashable, Identifiable, Sendable
                 + agents.flatMap { [$0.displayName, $0.vendorName] })
                 .joined(separator: " ")
         case .mcpServers: "\(title) model context protocol tools local remote command url environment header secret workspace"
+        case .computerUse: "\(title) control apps mac accessibility screen recording permission privacy grant agent cursor driver background"
         case .terminal: "\(title) ghostty overlay reload"
         case .storage: "\(title) cache disk space limit clear tool results"
         }
