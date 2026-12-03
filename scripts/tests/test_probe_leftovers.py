@@ -37,6 +37,7 @@ class ProbeLeftovers(unittest.TestCase):
         with sqlite3.connect(self.database) as connection:
             connection.execute("create table session_v2 (id text)")
             connection.execute("insert into session_v2 values ('one')")
+        touch(agents / "agy.work/home/antigravity-cli/conversations/a.db")
         (agents / "unrelated/home").mkdir(parents=True)
 
     def snapshot(self, name: str) -> Path:
@@ -48,8 +49,9 @@ class ProbeLeftovers(unittest.TestCase):
 
     def test_snapshot_counts_each_profile_by_harness(self):
         counts = json.loads(self.snapshot("before.json").read_text())
-        self.assertEqual(set(counts), {"claude", "codex", "omp.work", "opencode"})
+        self.assertEqual(set(counts), {"claude", "codex", "omp.work", "opencode", "agy.work"})
         self.assertEqual(counts["claude"]["transcripts"], 1)
+        self.assertEqual(counts["agy.work"]["conversations"], 1)
         self.assertEqual(counts["codex"]["rollouts"], 1)
         self.assertEqual((counts["omp.work"]["sessions"], counts["omp.work"]["handles"]), (1, 1))
         self.assertEqual(counts["opencode"]["sessions"], 1)
@@ -71,6 +73,25 @@ class ProbeLeftovers(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("opencode sessions: 1 -> 2", result.stdout)
         self.assertIn("omp.work sessions: 1 -> 2", result.stdout)
+
+    def test_an_agy_conversation_is_a_leftover(self):
+        before = self.snapshot("before.json")
+        touch(self.root / "ottam/agents/agy.work/home/antigravity-cli/conversations/probe.db")
+        result = run("diff", str(before), str(self.snapshot("after.json")))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("agy.work conversations: 1 -> 2", result.stdout)
+
+    def test_new_paths_are_listed_without_failing(self):
+        before = self.snapshot("before.json")
+        home = self.root / "ottam/agents"
+        (home / "claude/home/projects/-tmp-probe/memory").mkdir(parents=True)
+        (home / "omp.work/home/sessions/.project-move.lock").write_text("")
+        result = run("diff", str(before), str(self.snapshot("after.json")))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no new sessions", result.stdout)
+        self.assertIn("claude new path: projects/-tmp-probe/", result.stdout)
+        self.assertIn("claude new path: projects/-tmp-probe/memory/", result.stdout)
+        self.assertIn("omp.work new path: sessions/.project-move.lock", result.stdout)
 
     def test_a_moved_opencode_table_fails_instead_of_counting_zero(self):
         with sqlite3.connect(self.database) as connection:

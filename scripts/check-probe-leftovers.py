@@ -11,10 +11,12 @@ adapter stores for a bare `session/new`. Recheck it at every pin bump:
     scripts/check-probe-leftovers.py snapshot --ottam-home <dir> > after.json
     scripts/check-probe-leftovers.py diff before.json after.json
 
-`diff` exits 1 when any count grew. Add `--cli` to include the CLIs' own
-homes (~/.claude, ~/.codex, ~/.omp/agent, OpenCode's data directory), which
-the probe reaches through "Use my CLI setup". Reads only; never writes to a
-home.
+`diff` exits 1 when any count grew. It also lists new paths under each
+agent's session directories, such as an empty project directory or a lock
+file; those are notes, not failures, since a running CLI writes there too.
+Add `--cli` to include the CLIs' own homes (~/.claude, ~/.codex,
+~/.omp/agent, OpenCode's data directory, ~/.gemini), which the probe reaches
+through "Use my CLI setup". Reads only; never writes to a home.
 """
 
 from __future__ import annotations
@@ -25,7 +27,17 @@ import sqlite3
 import sys
 from pathlib import Path
 
-HARNESSES = ("claude", "codex", "opencode", "omp")
+HARNESSES = ("claude", "codex", "opencode", "omp", "agy")
+
+# Where each harness keeps sessions, relative to its home, and how deep to
+# list it for new paths.
+WATCHED: dict[str, tuple[tuple[str, int], ...]] = {
+    "claude": (("projects", 2),),
+    "codex": (("sessions", 4), ("archived_sessions", 1)),
+    "opencode": (),
+    "omp": (("sessions", 2),),
+    "agy": (("antigravity-cli", 2),),
+}
 
 
 def count_files(root: Path, pattern: str) -> int:
@@ -72,7 +84,36 @@ def counts(harness: str, home: Path, opencode_database: Path | None = None) -> d
             "sessions": count_files(home / "sessions", "**/*.jsonl"),
             "handles": omp_handles(home),
         }
+    if harness == "agy":
+        return {"conversations": count_files(home / "antigravity-cli/conversations", "*.db")}
     raise ValueError(f"unknown harness {harness}")
+
+
+def listing(harness: str, home: Path) -> list[str]:
+    """Paths under the harness's session directories, relative to `home`;
+    directories end in `/`."""
+    paths = []
+    for directory, depth in WATCHED[harness]:
+        root = home / directory
+        if not root.is_dir():
+            continue
+        pending = [(root, 1)]
+        while pending:
+            parent, level = pending.pop()
+            try:
+                children = list(parent.iterdir())
+            except (FileNotFoundError, NotADirectoryError):
+                # A running CLI removed it after it was queued.
+                continue
+            for child in children:
+                relative = child.relative_to(home).as_posix()
+                if child.is_dir() and not child.is_symlink():
+                    paths.append(relative + "/")
+                    if level < depth:
+                        pending.append((child, level + 1))
+                else:
+                    paths.append(relative)
+    return sorted(paths)
 
 
 def ottam_homes(ottam_home: Path) -> list[tuple[str, str, Path]]:
@@ -93,6 +134,7 @@ def cli_homes(user_home: Path) -> list[tuple[str, str, Path, Path | None]]:
         ("cli:codex", "codex", user_home / ".codex", None),
         ("cli:opencode", "opencode", opencode_data, opencode_data / "opencode.db"),
         ("cli:omp", "omp", user_home / ".omp/agent", None),
+        ("cli:agy", "agy", user_home / ".gemini", None),
     ]
 
 
@@ -100,11 +142,15 @@ def snapshot(ottam_home: Path | None, include_cli: bool, user_home: Path) -> dic
     result: dict[str, dict] = {}
     if ottam_home is not None:
         for label, harness, home in ottam_homes(ottam_home):
-            result[label] = {"home": str(home), **counts(harness, home)}
+            result[label] = {"home": str(home), **counts(harness, home), "paths": listing(harness, home)}
     if include_cli:
         for label, harness, home, database in cli_homes(user_home):
             if home.exists():
-                result[label] = {"home": str(home), **counts(harness, home, database)}
+                result[label] = {
+                    "home": str(home),
+                    **counts(harness, home, database),
+                    "paths": listing(harness, home),
+                }
     return result
 
 
@@ -112,11 +158,21 @@ def grown(before: dict, after: dict) -> list[str]:
     lines = []
     for label, entry in sorted(after.items()):
         for kind, value in entry.items():
-            if kind == "home":
+            if not isinstance(value, int):
                 continue
             previous = before.get(label, {}).get(kind, 0)
             if value > previous:
                 lines.append(f"{label} {kind}: {previous} -> {value} ({entry['home']})")
+    return lines
+
+
+def new_paths(before: dict, after: dict) -> list[str]:
+    lines = []
+    for label, entry in sorted(after.items()):
+        known = set(before.get(label, {}).get("paths", []))
+        for path in entry.get("paths", []):
+            if path not in known:
+                lines.append(f"{label} new path: {path} ({entry['home']})")
     return lines
 
 
@@ -137,11 +193,15 @@ def main(argv: list[str]) -> int:
         json.dump(snapshot(arguments.ottam_home, arguments.cli, Path.home()), sys.stdout, indent=2, sort_keys=True)
         print()
         return 0
-    lines = grown(json.loads(arguments.before.read_text()), json.loads(arguments.after.read_text()))
+    before = json.loads(arguments.before.read_text())
+    after = json.loads(arguments.after.read_text())
+    lines = grown(before, after)
     for line in lines:
         print(line)
     if not lines:
         print("no new sessions")
+    for line in new_paths(before, after):
+        print(line)
     return 1 if lines else 0
 
 

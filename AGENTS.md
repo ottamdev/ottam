@@ -127,6 +127,7 @@ issue is; labels only mark the area (`app`, `core`).
 | Status update | `now` skill (from commits and issues; no status file) |
 | New or updated tracked work | `track` skill |
 | Release, or an update walkthrough on the test feed | `release` skill |
+| ACP SDK or adapter pin bump | `acp-bump` skill |
 
 Skills live under `.claude/skills/`.
 
