@@ -489,6 +489,7 @@ impl LearnedIds {
 /// The app a path belongs to: a helper app nested in another app's bundle
 /// belongs to that app, as anything inside Ottam's does, but an app an
 /// `Applications` folder ships (Xcode's Simulator) is an app of its own.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn owning_app(path: &Path) -> Option<&Path> {
     let mut apps = path.ancestors().filter(|ancestor| {
         ancestor

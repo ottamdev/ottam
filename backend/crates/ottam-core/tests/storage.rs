@@ -191,6 +191,7 @@ async fn baseline_has_exact_target_tables_integrity_and_connection_pragmas() {
         "__diesel_schema_migrations",
         "agent_instances",
         "agent_sessions",
+        "computer_use_app_rules",
         "conversation_attachments",
         "conversation_messages",
         "conversation_projects",
@@ -237,7 +238,8 @@ async fn baseline_has_exact_target_tables_integrity_and_connection_pragmas() {
             "00000000000002",
             "00000000000003",
             "00000000000004",
-            "00000000000005"
+            "00000000000005",
+            "00000000000006"
         ]
     );
 }
@@ -279,7 +281,7 @@ async fn a_home_before_worktrees_upgrades_with_plain_sources() {
 
     assert!(home
         .path()
-        .join("ottam-before-00000000000005.sqlite")
+        .join("ottam-before-00000000000006.sqlite")
         .is_file());
     let source = database
         .run("test.afterWorktrees", move |connection| {
@@ -300,7 +302,8 @@ async fn a_home_before_worktrees_upgrades_with_plain_sources() {
             "00000000000002",
             "00000000000003",
             "00000000000004",
-            "00000000000005"
+            "00000000000005",
+            "00000000000006"
         ]
     );
 }
@@ -348,7 +351,7 @@ async fn a_worktree_before_base_refs_upgrades_without_one() {
     let database = Database::open(home.path().to_path_buf()).expect("upgrades the home");
     assert!(home
         .path()
-        .join("ottam-before-00000000000005.sqlite")
+        .join("ottam-before-00000000000006.sqlite")
         .is_file());
     let source_id = ProjectSourceId::try_from(worktree_id.as_str()).unwrap();
     let source = database
@@ -411,7 +414,7 @@ async fn baseline_home_upgrades_to_the_unseen_run_marker() {
     let database = Database::open(home.path().to_path_buf()).expect("upgrades the home");
     assert!(home
         .path()
-        .join("ottam-before-00000000000005.sqlite")
+        .join("ottam-before-00000000000006.sqlite")
         .is_file());
 
     let workspace_id = WorkspaceId::try_from(workspace.as_str()).unwrap();
@@ -490,7 +493,8 @@ async fn baseline_home_upgrades_to_the_unseen_run_marker() {
             "00000000000002",
             "00000000000003",
             "00000000000004",
-            "00000000000005"
+            "00000000000005",
+            "00000000000006"
         ]
     );
     assert!(untouched.is_empty(), "the upgrade leaves no marker");
@@ -567,7 +571,7 @@ async fn baseline_home_upgrades_to_session_model_columns() {
 
     assert!(home
         .path()
-        .join("ottam-before-00000000000005.sqlite")
+        .join("ottam-before-00000000000006.sqlite")
         .is_file());
     let mut connection =
         SqliteConnection::establish(path.to_string_lossy().as_ref()).expect("opens SQLite");
@@ -579,7 +583,8 @@ async fn baseline_home_upgrades_to_session_model_columns() {
             "00000000000002",
             "00000000000003",
             "00000000000004",
-            "00000000000005"
+            "00000000000005",
+            "00000000000006"
         ]
     );
     let kept = diesel::sql_query(
@@ -703,7 +708,7 @@ fn pending_migration_is_backed_up_before_it_runs() {
     assert!(Database::open(home.path().to_path_buf()).is_err());
 
     // Named for the newest migration the binary embeds.
-    let backup = home.path().join("ottam-before-00000000000005.sqlite");
+    let backup = home.path().join("ottam-before-00000000000006.sqlite");
     assert!(backup.is_file());
     let coordinated = std::fs::read_dir(home.path().join("backups"))
         .expect("lists coordinated backups")

@@ -20,7 +20,8 @@ fn a_core_without_an_app_reports_the_route_unavailable() {
             "showAgentCursor": true,
             "daemon": "off",
             "grants": {"accessibility": "unknown", "screenRecording": "unknown"},
-            "routeAvailable": false
+            "routeAvailable": false,
+            "appRules": []
         })
     );
     let on = core.send(json!({"id": 3, "method": "computerUse.set", "params": {"enabled": true}}));
