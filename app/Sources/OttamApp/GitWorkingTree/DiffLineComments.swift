@@ -44,30 +44,46 @@ extension DiffFileText {
         let side: QuoteReply.DiffLocation.Side = newLines.isEmpty ? .old : .new
         let numbers = newLines.isEmpty ? numbered.compactMap { lines[$0].oldLine } : newLines
         guard let lowest = numbers.min(), let highest = numbers.max() else { return nil }
-        let snippet = (first...last).compactMap { index -> String? in
-            switch lines[index].kind {
-            case .separator: "…"
-            case .diff(.addition): "+" + content(of: index)
-            case .diff(.deletion): "-" + content(of: index)
-            case .diff(.context): " " + content(of: index)
-            case .diff: nil
-            }
-        }
+        let snippet = (first...last).compactMap(quotedLine)
         return (.init(path: path, lines: lowest...highest, side: side), snippet.joined(separator: "\n"))
     }
 
-    /// The text line a comment's dot sits beside: the first one it cites, or
-    /// nil once the file no longer reads as it did there.
-    func lineIndex(of comment: QuoteReply.Comment) -> Int? {
-        guard let location = comment.location,
-              let index = lines.firstIndex(where: {
-                  (location.side == .old ? $0.oldLine : $0.newLine) == location.lines.lowerBound
-              })
-        else { return nil }
-        // The first quoted line that counts in the cited version of the file.
+    /// The text lines a comment's bar runs beside, or nil once the first line
+    /// it cites no longer reads as it did.
+    func lineIndices(of comment: QuoteReply.Comment) -> ClosedRange<Int>? {
+        guard let location = comment.location else { return nil }
+        let number = location.side == .old ? \Line.oldLine : \Line.newLine
+        // The quoted lines that count in the cited version of the file.
         let markers = location.side == .old ? "-" : "+ "
-        let cited = comment.quote.components(separatedBy: "\n").first { $0.first.map(markers.contains) == true }
-        return cited?.dropFirst() == content(of: index)[...] ? index : nil
+        let quoted = comment.quote.components(separatedBy: "\n")
+        func counts(_ line: String) -> Bool { line.first.map(markers.contains) == true }
+        guard var first = lines.firstIndex(where: { $0[keyPath: number] == location.lines.lowerBound }),
+              let firstQuoted = quoted.firstIndex(where: counts),
+              let lastQuoted = quoted.lastIndex(where: counts),
+              quoted[firstQuoted].dropFirst() == content(of: first)[...]
+        else { return nil }
+        var last = lines.lastIndex { $0[keyPath: number] == location.lines.upperBound } ?? first
+        // Removed lines quoted at either end have no number there.
+        for line in quoted[..<firstQuoted].reversed() {
+            guard first > 0, quotedLine(first - 1) == line else { break }
+            first -= 1
+        }
+        for line in quoted[(lastQuoted + 1)...] {
+            guard last + 1 < lines.count, quotedLine(last + 1) == line else { break }
+            last += 1
+        }
+        return first...max(first, last)
+    }
+
+    /// A text line as a comment quotes it, with its change marker.
+    private func quotedLine(_ index: Int) -> String? {
+        switch lines[index].kind {
+        case .separator: "…"
+        case .diff(.addition): "+" + content(of: index)
+        case .diff(.deletion): "-" + content(of: index)
+        case .diff(.context): " " + content(of: index)
+        case .diff: nil
+        }
     }
 
     private func content(of index: Int) -> String {

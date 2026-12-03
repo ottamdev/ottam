@@ -104,9 +104,9 @@ final class DiffFileScrollView: NSScrollView {
 
     // MARK: Line comments
 
-    /// Draws a dot beside each comment's first line.
+    /// Draws a bar beside each comment's lines.
     func showComments(_ comments: [QuoteReply.Comment]) {
-        let indices = textView.diffText.map { text in Set(comments.compactMap(text.lineIndex(of:))) } ?? []
+        let indices = textView.diffText.map { text in Set(comments.compactMap(text.lineIndices(of:))) } ?? []
         guard gutter.commentedLines != indices else { return }
         gutter.commentedLines = indices
     }
@@ -490,8 +490,8 @@ extension DiffTextView: @MainActor NSTextFinderClient {
 /// or drag on it comments on those lines.
 final class DiffGutterView: NSRulerView {
     weak var textView: DiffTextView?
-    /// The text lines with a comment's dot.
-    var commentedLines: Set<Int> = [] {
+    /// The text lines of each comment, which a bar runs beside.
+    var commentedLines: Set<ClosedRange<Int>> = [] {
         didSet { needsDisplay = true }
     }
     /// Where a drag over the line numbers began.
@@ -501,11 +501,15 @@ final class DiffGutterView: NSRulerView {
 
     override var requiredThickness: CGFloat { ruleThickness }
 
-    /// The dots, for a reader who cannot see them.
+    /// The bars, for a reader who cannot see them.
     override func accessibilityValue() -> Any? {
         guard let lines = textView?.diffText?.lines else { return nil }
-        let numbers = commentedLines.sorted().filter(lines.indices.contains).compactMap { lines[$0].displayNumber }
-        return numbers.isEmpty ? nil : "Comments on " + numbers.map { "line \($0)" }.joined(separator: ", ")
+        let places = commentedLines.sorted { $0.lowerBound < $1.lowerBound }.compactMap { range -> String? in
+            let numbers = range.clamped(to: 0...max(0, lines.count - 1)).compactMap { lines[$0].displayNumber }
+            guard let first = numbers.first, let last = numbers.last else { return nil }
+            return first == last ? "line \(first)" : "lines \(first) to \(last)"
+        }
+        return places.isEmpty ? nil : "Comments on " + places.joined(separator: ", ")
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -534,13 +538,6 @@ final class DiffGutterView: NSRulerView {
                 marker.setFill()
                 NSRect(x: 0, y: band.minY, width: DiffTextMetrics.markerWidth, height: lineHeight).fill()
             }
-            if commentedLines.contains(index) {
-                let side = DiffTextMetrics.commentDotSide
-                NSColor.controlAccentColor.setFill()
-                NSBezierPath(ovalIn: NSRect(
-                    x: DiffTextMetrics.markerWidth + 3, y: band.midY - side / 2, width: side, height: side
-                )).fill()
-            }
             let trailing = bounds.width - DiffTextMetrics.gutterPadding
             if case .separator = line.kind {
                 drawSeparatorGlyph(in: band, trailing: trailing, metrics: metrics)
@@ -554,6 +551,18 @@ final class DiffGutterView: NSRulerView {
                 let y = band.minY + metrics.codeBaseline - metrics.gutterFont.ascender
                 label.draw(at: NSPoint(x: trailing - label.size().width, y: y))
             }
+        }
+        // Over the line backgrounds, so each comment's bar is one piece.
+        NSColor.controlAccentColor.setFill()
+        let barWidth = DiffTextMetrics.commentBarWidth
+        for range in commentedLines where range.overlaps(indices) {
+            let bar = NSRect(
+                x: DiffTextMetrics.markerWidth + 3,
+                y: offset + CGFloat(range.lowerBound) * lineHeight,
+                width: barWidth,
+                height: CGFloat(range.count) * lineHeight
+            ).insetBy(dx: 0, dy: 2)
+            NSBezierPath(roundedRect: bar, xRadius: barWidth / 2, yRadius: barWidth / 2).fill()
         }
     }
 

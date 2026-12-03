@@ -254,8 +254,8 @@ struct DiffTextMetrics {
     static let markerWidth: CGFloat = 3
     /// Space between the change marker and the numbers, and after them.
     static let gutterPadding: CGFloat = 6
-    /// A comment's dot, between the change marker and the numbers.
-    static let commentDotSide: CGFloat = 6
+    /// A comment's bar, between the change marker and the numbers.
+    static let commentBarWidth: CGFloat = 3
 
     init(typography: AppTypography.Resolution, maximumLineNumber: Int) {
         codeFont = typography.nsFont(.codeDiff)

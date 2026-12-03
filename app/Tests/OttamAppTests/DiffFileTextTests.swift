@@ -326,7 +326,7 @@ struct DiffFileTextTests {
         #expect(text.estimatedWidth > 80 * text.metrics.characterWidth)
     }
 
-    @Test("a comment cites its lines' place and text, and its dot finds them again")
+    @Test("a comment cites its lines' place and text, and its bar finds them again")
     func citation() throws {
         let text = DiffFileText(file: try file(), typography: .builtIn)
         // A removed and an added line, across the gap to the next hunk.
@@ -343,13 +343,13 @@ struct DiffFileTextTests {
         func comment(_ citation: (location: QuoteReply.DiffLocation, snippet: String)) -> QuoteReply.Comment {
             .init(quote: citation.snippet, comment: "why?", location: citation.location)
         }
-        #expect(text.lineIndex(of: comment(mixed)) == 3)
-        #expect(text.lineIndex(of: comment(removed)) == 2)
+        #expect(text.lineIndices(of: comment(mixed)) == 2...6)
+        #expect(text.lineIndices(of: comment(removed)) == 2...2)
         let moved = QuoteReply.Comment(quote: "+gone", comment: "why?", location: mixed.location)
-        #expect(text.lineIndex(of: moved) == nil)
+        #expect(text.lineIndices(of: moved) == nil)
         // The line it began on now reads like a later one it quoted.
         let shifted = QuoteReply.Comment(quote: "+gone\n+let b = 3", comment: "why?", location: mixed.location)
-        #expect(text.lineIndex(of: shifted) == nil)
+        #expect(text.lineIndices(of: shifted) == nil)
     }
 
     private func mouse(_ type: NSEvent.EventType, line: Int, in file: DiffFileScrollView) throws -> NSEvent {
@@ -406,8 +406,8 @@ struct DiffFileTextTests {
         file.closeCommentPopover()
     }
 
-    @Test("a conversation's staged comments put dots on their lines until they are removed")
-    func stagedDots() throws {
+    @Test("a conversation's staged comments put bars beside their lines until they are removed")
+    func stagedBars() throws {
         let (window, _, file) = try nestedFile(lines: 10)
         defer { window.close() }
         let chat = ChatWorkspaceModel(transcriptCache: ConversationTranscriptCache(policy: .init()))
@@ -420,8 +420,8 @@ struct DiffFileTextTests {
         #expect(stage.comments(on: "B.swift").isEmpty)
 
         file.showComments(stage.comments(on: "A.swift"))
-        #expect(gutter.commentedLines == [2])
-        #expect(gutter.accessibilityValue() as? String == "Comments on line 3")
+        #expect(gutter.commentedLines == [2...4])
+        #expect(gutter.accessibilityValue() as? String == "Comments on lines 3 to 5")
         chat.unstageComments([comment.id], in: ConversationID("a"))
         file.showComments(stage.comments(on: "A.swift"))
         #expect(gutter.commentedLines.isEmpty)
