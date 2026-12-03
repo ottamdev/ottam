@@ -769,15 +769,15 @@ mod tests {
     #[test]
     fn the_recorded_session_threads_each_child_and_its_resumed_run() {
         let frames: Vec<Value> =
-            serde_json::from_str(include_str!("../fixtures/opencode-2.3.0.json")).unwrap();
+            serde_json::from_str(include_str!("../fixtures/opencode-2.4.4.json")).unwrap();
         let children = ChildSessions::new(TAGS);
         let out = replay(&children, &frames);
-        let root = "ses_e1374839fffeQbIInweYahf3uM";
-        let a = "ses_e13746e4affeQADhhGGwBstHg0";
-        let b = "ses_e13746e49ffe118DJnrdJze2ks";
+        let root = "ses_dc5e1667fffejWboAvEu4u3mPO";
+        let a = "ses_dc5e14e4affeboQOtqYke52wJ7";
+        let b = "ses_dc5e14e49ffe76iBxVq4J37PnB";
         let b2 = format!("{b}:generation:2");
-        let story_root = "ses_e1371fc39ffefPd7z1lsUFMsW4";
-        let story = "ses_e1371e824ffecCo0klT0ZA6G8v";
+        let story_root = "ses_dc5dedca4ffeEiKH0201r97zer";
+        let story = "ses_dc5deaa83ffee1PDO9hmiX5nAc";
         let announced: Vec<_> = out
             .iter()
             .filter_map(|(session, update)| match update {
@@ -790,20 +790,26 @@ mod tests {
                     session.0.as_str(),
                     child.as_str(),
                     name.as_deref(),
-                    prompt.as_deref().is_some_and(|prompt| prompt.starts_with("Follow-up:")),
+                    prompt.as_deref(),
                 )),
                 _ => None,
             })
             .collect();
         assert_eq!(
-            announced,
+            announced
+                .iter()
+                .map(|(session, child, name, _)| (*session, *child, *name))
+                .collect::<Vec<_>>(),
             [
-                (root, a, Some("Read a.txt"), false),
-                (root, b, Some("Read b.txt"), false),
-                (root, b2.as_str(), Some("Read b.txt"), true),
-                (story_root, story, Some("Story"), false),
+                (root, a, Some("Read a.txt")),
+                (root, b, Some("Read b.txt")),
+                (root, b2.as_str(), Some("Read b.txt")),
+                (story_root, story, Some("Story")),
             ]
         );
+        // The resumed run carries the follow-up's prompt, not the child's first.
+        let (first, resumed) = (announced[1].3, announced[2].3);
+        assert!(resumed.is_some() && resumed != first, "{first:?} {resumed:?}");
         assert_eq!(
             ended(&out),
             [
