@@ -373,7 +373,11 @@ impl AgentServer {
                 }));
                 service.serve_ottam(bridge.ottam_tools());
                 if let Some(driver) = crate::mcp::bundled_driver() {
-                    service.serve_computer(self.computer_use.subscribe(), driver);
+                    service.serve_computer(
+                        self.computer_use.subscribe(),
+                        driver,
+                        Self::computer_use_grant_failure_hook(outbound.clone()),
+                    );
                 }
                 bridge.install_mcp(service.clone());
                 Some(proxy)

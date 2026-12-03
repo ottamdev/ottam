@@ -138,8 +138,19 @@ private struct McpServerRow: View {
     }
 }
 
+/// A status dot and its text; Computer Use's status shares it.
 struct McpServerStatusLabel: View {
-    let state: McpServerStatePresentation
+    let text: String
+    let tone: McpServerStatePresentation.Tone
+
+    init(text: String, tone: McpServerStatePresentation.Tone) {
+        self.text = text
+        self.tone = tone
+    }
+
+    init(state: McpServerStatePresentation) {
+        self.init(text: state.text, tone: state.tone)
+    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -147,14 +158,14 @@ struct McpServerStatusLabel: View {
                 .fill(color)
                 .frame(width: 8, height: 8)
                 .accessibilityHidden(true)
-            Text(state.text)
+            Text(text)
                 .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
     }
 
     private var color: Color {
-        switch state.tone {
+        switch tone {
         case .idle: .secondary
         case .busy: .yellow
         case .good: .green

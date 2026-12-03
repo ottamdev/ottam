@@ -6,21 +6,24 @@
 //! here. Core serves the MCP proxy's `computer` route through that socket
 //! while the switch is on; it never starts, stops, or probes the daemon.
 
-use super::outbound::ConnectionId;
+use super::outbound::{ConnectionId, OutboundSink};
 use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::AgentServer;
 use crate::core_error::CoreError;
+use crate::mcp::GrantFailureHook;
 use crate::storage::database::recorded_transaction;
 use crate::storage::repositories::CoreSettingsRepository;
 use crate::storage::Database;
 use ottam_protocol::{
     ComputerUseDaemonChangedParams, ComputerUseDaemonChangedResult, ComputerUseDaemonStatus,
-    ComputerUseGetParams, ComputerUseGrants, ComputerUseSetParams, ComputerUseState,
-    ProtocolNotification, ProtocolRequest, METHOD_COMPUTER_USE_STATE_CHANGED,
+    ComputerUseGetParams, ComputerUseGrantFailureParams, ComputerUseGrants, ComputerUseSetParams,
+    ComputerUseState, ProtocolNotification, ProtocolRequest, METHOD_COMPUTER_USE_GRANT_FAILURE,
+    METHOD_COMPUTER_USE_STATE_CHANGED,
 };
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::sync::watch;
 
 const ENABLED: &str = "computerUse.enabled";
@@ -216,6 +219,20 @@ impl AgentServer {
         if let Ok(value) = serde_json::to_value(notification) {
             let _ = outbound.notify(value);
         }
+    }
+
+    /// Tells the app a call failed for a missing grant, so it re-checks its
+    /// grants and restarts the daemon if they changed.
+    pub(super) fn computer_use_grant_failure_hook(outbound: OutboundSink) -> GrantFailureHook {
+        Arc::new(move || {
+            let notification = ProtocolNotification::new(
+                METHOD_COMPUTER_USE_GRANT_FAILURE,
+                ComputerUseGrantFailureParams {},
+            );
+            if let Ok(value) = serde_json::to_value(notification) {
+                let _ = outbound.notify(value);
+            }
+        })
     }
 
     pub(super) fn handle_computer_use_get(&mut self, request: ProtocolRequest<Value>) -> Value {

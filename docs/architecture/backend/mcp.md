@@ -153,6 +153,15 @@ its own `computer` server keeps it and is not given Ottam's. A server stored
 under a reserved name before it was reserved is never served and reports
 `failed` until renamed.
 
+A call whose result shows the daemon lacks a macOS grant sends the app
+`computerUse.grantFailure`; the app re-checks its grants and restarts the
+daemon, since macOS caches TCC answers per process. The driver 0.70.7 often
+succeeds without a grant, leaving the AX error in a snapshot's
+`degraded_reason`, so core reads that field as well as a refusal's text. It
+never reads a successful result's text or tree, which carry what is on screen.
+A failed capture alone doesn't count: a window's state causes it too, and each
+match can restart the daemon.
+
 ## Delegation
 
 An agent delegates work to another agent through Ottam's own MCP tools on the

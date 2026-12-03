@@ -133,6 +133,8 @@ struct SettingsView: View {
                 AgentsSettingsSection(runtime: runtime, model: agentsModel)
             case .mcpServers:
                 McpServersSettingsSection(runtime: runtime)
+            case .computerUse:
+                ComputerUseSettingsSection(controller: runtime.computerUse)
             case .storage:
                 StorageSettingsView(client: runtime.client)
             case .terminal:

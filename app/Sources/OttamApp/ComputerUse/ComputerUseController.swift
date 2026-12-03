@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OttamBackendClient
+import OttamPresentationLogic
 
 /// What the controller needs from core, apart so tests can stand in for it.
 struct ComputerUseCore: Sendable {
@@ -48,46 +49,54 @@ struct ComputerUseCore: Sendable {
 ///
 /// The app's own Screen Recording answer goes stale once read, so while a
 /// daemon runs its reading is the one used.
+///
+/// Settings › Computer Use reads `state` and changes the switch through
+/// `set`, so revisions are ordered in one place.
 @MainActor
+@Observable
 final class ComputerUseController {
     static let staleGrantRestartInterval: Duration = .seconds(10)
 
-    let daemon: ComputerUseDaemon
-    private let grants: any ComputerUseGrantChecking
-    private let core: ComputerUseCore
-    private let enableOnReady: Bool
-    private let suppressed: Bool
-    private let now: () -> ContinuousClock.Instant
+    /// Core's latest state; nil until core has answered. Set as each change
+    /// arrives, ahead of the daemon work it queues, so Settings never lags.
+    private(set) var state: ComputerUseState?
+    /// Core's switch could not be read; Settings offers to read it again.
+    private(set) var readFailed = false
+
+    @ObservationIgnored let daemon: ComputerUseDaemon
+    @ObservationIgnored private let grants: any ComputerUseGrantChecking
+    @ObservationIgnored private let core: ComputerUseCore
+    @ObservationIgnored private let suppressed: Bool
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
     /// The revision of the last state applied; a new core numbers afresh.
-    private var revision: UInt64?
+    @ObservationIgnored private var revision: UInt64?
+    /// `state`'s revision, gated apart from the queue's.
+    @ObservationIgnored private var shownRevision: UInt64?
     /// The switch as last applied in this app run; nil before the first.
-    private var lastEnabled: Bool?
+    @ObservationIgnored private var lastEnabled: Bool?
     /// The grants the running daemon was started under.
-    private var daemonGrants: ComputerUseGrants?
+    @ObservationIgnored private var daemonGrants: ComputerUseGrants?
     /// The daemon's last Screen Recording reading while the switch is on, so
     /// a probe that fails is not taken for a change.
-    private var daemonScreenRecording: Bool?
-    private var staleRestartAt: ContinuousClock.Instant?
-    private var askedToEnable = false
-    private var subscribing: Task<Void, Never>?
-    private var seeding: Task<Void, Never>?
+    @ObservationIgnored private var daemonScreenRecording: Bool?
+    @ObservationIgnored private var staleRestartAt: ContinuousClock.Instant?
+    @ObservationIgnored private var subscribing: Task<Void, Never>?
+    @ObservationIgnored private var seeding: Task<Void, Never>?
     /// Changes apply one at a time, in arrival order.
-    private var applying: Task<Void, Never>?
+    @ObservationIgnored private var applying: Task<Void, Never>?
 
-    /// `enableOnReady` turns the switch on once core is up (the development
-    /// flag); `suppressed` never runs a daemon (UI-test runs).
+    /// `suppressed` never runs a daemon (UI-test runs); the state still
+    /// follows core, so Settings shows it.
     init(
         daemon: ComputerUseDaemon,
         core: ComputerUseCore,
         grants: any ComputerUseGrantChecking = SystemComputerUseGrants(),
-        enableOnReady: Bool = false,
         suppressed: Bool = false,
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.daemon = daemon
         self.core = core
         self.grants = grants
-        self.enableOnReady = enableOnReady
         self.suppressed = suppressed
         self.now = now
         daemon.onReady = { [weak self] in
@@ -118,30 +127,58 @@ final class ComputerUseController {
     /// Core is up: tell it about the daemon afresh and read its switch.
     func coreBecameReady() {
         daemon.coreBecameReady()
+        // A new core counts revisions from zero. Forgetting the old count
+        // before any change from it can queue lets a change that arrives
+        // first win over the read.
+        shownRevision = nil
+        enqueue { $0.revision = nil }
         seeding?.cancel()
-        seeding = Task { [weak self, core, subscribing] in
+        seeding = Task { [weak self, subscribing] in
             await subscribing?.value
-            // A new core counts revisions from zero. Forgetting the old count
-            // before the read lets a change that arrives first win over it.
-            self?.enqueue { $0.revision = nil }
-            do {
-                let state = try await core.get()
-                guard !Task.isCancelled, let self else { return }
-                self.receive(.stateChanged(state))
-                if self.enableOnReady, !self.askedToEnable, !state.enabled {
-                    self.askedToEnable = true
-                    let enabled = try await core.set(ComputerUseSetParams(enabled: true))
-                    self.receive(.stateChanged(enabled))
-                }
-            } catch {
-                computerUseLogger.error("failed to read the computer-use switch")
-            }
+            await self?.read()
+        }
+    }
+
+    /// Reads core's switch again after a failed read.
+    func reread() {
+        Task { await read() }
+    }
+
+    private func read() async {
+        do {
+            let state = try await core.get()
+            guard !Task.isCancelled else { return }
+            readFailed = false
+            receive(.stateChanged(state))
+        } catch {
+            computerUseLogger.error("failed to read the computer-use switch")
+            readFailed = true
+        }
+    }
+
+    /// Changes core's persisted switch; the answer applies like any change,
+    /// so turning it on asks for the missing grants.
+    func set(_ params: ComputerUseSetParams) async throws {
+        receive(.stateChanged(try await core.set(params)))
+    }
+
+    /// A daemon out of restarts, with the switch still on: core's state
+    /// doesn't change, so the daemon is asked directly.
+    func retry() {
+        enqueue { controller in
+            guard !controller.suppressed, controller.state?.enabled == true else { return }
+            await controller.daemon.setEnabled(true)
         }
     }
 
     func receive(_ event: ComputerUseCore.Event) {
         switch event {
-        case .stateChanged(let state): enqueue { await $0.apply(state) }
+        case .stateChanged(let state):
+            if shownRevision.map({ state.revision > $0 }) ?? true {
+                shownRevision = state.revision
+                self.state = state
+            }
+            enqueue { await $0.apply(state) }
         case .grantFailure: enqueue { await $0.recheckGrants(afterFailure: true) }
         }
     }
@@ -221,6 +258,9 @@ final class ComputerUseController {
         if current != daemonGrants {
             computerUseLogger.info("computer-use grants changed; restarting the daemon")
             daemonGrants = current
+            // A failure from a call already in flight to the old daemon must
+            // not restart its replacement too.
+            staleRestartAt = now()
             await daemon.restart()
         } else if afterFailure, current.allGranted, staleRestartAllowed() {
             computerUseLogger.info("a call failed for a grant Ottam holds; restarting the daemon")

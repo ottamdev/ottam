@@ -37,6 +37,11 @@ struct Fixture;
 /// Each tool and the one argument it reads, if any.
 const TOOLS: &[(&str, &str, Option<&str>)] = &[
     ("echo", "returns its text", Some("text")),
+    (
+        "degraded",
+        "succeeds with its text as structured degraded_reason",
+        Some("text"),
+    ),
     ("pid", "returns the server's process id", None),
     (
         "garble",
@@ -146,6 +151,10 @@ impl ServerHandler for Fixture {
         };
         match request.name.as_ref() {
             "echo" => text(string("text")),
+            "degraded" => Ok(CallToolResult::structured(
+                json!({"tree": [], "degraded_reason": string("text")}),
+            )
+            .into()),
             "pid" => text(std::process::id().to_string()),
             // `eprintln!` panics once stderr's reader is gone, so a second
             // call shows whether core still drains it.
