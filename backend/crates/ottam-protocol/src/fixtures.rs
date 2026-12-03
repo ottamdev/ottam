@@ -3163,6 +3163,17 @@ pub fn computer_use_grant_failure_notification_fixture() -> ComputerUseGrantFail
     )
 }
 
+pub fn computer_use_control_changed_notification_fixture() -> ComputerUseControlChangedNotification
+{
+    ProtocolNotification::new(
+        METHOD_COMPUTER_USE_CONTROL_CHANGED,
+        ComputerUseControlChangedParams {
+            conversation_id: ConversationID("conversation-1".to_string()),
+            apps: vec!["Calculator".to_string()],
+        },
+    )
+}
+
 /// Always allow Calculator.
 pub fn computer_use_set_app_rule_request_fixture() -> ComputerUseSetAppRuleRequest {
     ProtocolRequest::new(

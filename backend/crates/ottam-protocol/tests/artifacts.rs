@@ -284,6 +284,10 @@ fn generated_computer_use_fixtures_match_types() {
             serde_json::to_value(computer_use_grant_failure_notification_fixture()).unwrap(),
         ),
         (
+            "fixtures/computer-use-control-changed-notification.json",
+            serde_json::to_value(computer_use_control_changed_notification_fixture()).unwrap(),
+        ),
+        (
             "fixtures/computer-use-set-app-rule-request.json",
             serde_json::to_value(computer_use_set_app_rule_request_fixture()).unwrap(),
         ),

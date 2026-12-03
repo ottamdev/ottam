@@ -204,6 +204,20 @@ app, whatever the harness's own permission mode
   the new driver reuses snapshot ids. For the same reason, a result from a
   replaced driver teaches core no ids.
 
+### Showing And Stopping Control
+
+- The chat header names the apps a conversation's calls act on
+  (`computerUse.controlChanged`, `server/computer_use/control.rs`). A call
+  counts from its admission until it ends, so one waiting on a card, or with
+  no target, never counts.
+- The driver 0.70.7 drops MCP cancel notifications, and a `run_steps` batch
+  can run for a minute. So when a running call that acts on an app is
+  cancelled, core ends the driver's MCP process, which closes its session
+  with the daemon.
+- Every chat shares that process and the driver runs one request at a time,
+  so core sends it one at a time. Calls waiting their turn are decided again
+  and reach the next process.
+
 ## Delegation
 
 An agent delegates work to another agent through Ottam's own MCP tools on the

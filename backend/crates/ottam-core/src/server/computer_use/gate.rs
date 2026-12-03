@@ -10,7 +10,7 @@ use crate::agent::{
     AgentId, HarnessPermissionBroker, HarnessPermissionOption, HarnessPermissionOptionKind,
     HarnessPermissionOutcome, HarnessPermissionRequest, HarnessSessionId,
 };
-use crate::mcp::{CallOrigin, ComputerConsent, ComputerTargets};
+use crate::mcp::{CallOrigin, ComputerConsent, ComputerTargets, ControlHold};
 use crate::server::outbound::OutboundSink;
 use crate::storage::Database;
 use futures::future::BoxFuture;
@@ -116,7 +116,7 @@ impl ComputerUseGate {
         asking.entry(run.run_id.clone()).or_default().clone()
     }
 
-    async fn admit_targets(&self, origin: CallOrigin, targets: ComputerTargets) -> Result<(), String> {
+    async fn admit_targets(&self, origin: CallOrigin, targets: ComputerTargets) -> Result<ControlHold, String> {
         let caller = &origin.caller;
         let Some(session_id) = caller.session_id.as_ref() else {
             return Err("Ottam couldn't tell which chat made this call, so it can't ask to control an app.".into());
@@ -171,7 +171,15 @@ impl ComputerUseGate {
                 self.ask(&origin, session_id, &run, target).await?;
             }
             if !waited {
-                return Ok(());
+                let apps = wanted
+                    .into_iter()
+                    .map(|target| (target.key, target.name))
+                    .collect();
+                return Ok(self.rules.controlled.hold(
+                    self.outbound.clone(),
+                    run.conversation_id,
+                    apps,
+                ));
             }
         }
     }
@@ -289,7 +297,7 @@ impl ComputerUseGate {
 }
 
 impl ComputerConsent for ComputerUseGate {
-    fn admit(&self, origin: CallOrigin, targets: ComputerTargets) -> BoxFuture<'_, Result<(), String>> {
+    fn admit(&self, origin: CallOrigin, targets: ComputerTargets) -> BoxFuture<'_, Result<ControlHold, String>> {
         Box::pin(self.admit_targets(origin, targets))
     }
 }

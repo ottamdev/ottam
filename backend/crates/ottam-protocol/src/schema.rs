@@ -158,6 +158,7 @@ pub fn protocol_schema_bundle() -> Value {
             "computerUseSetResponse": response_schema_value::<crate::ComputerUseState>(),
             "computerUseStateChangedNotification": schema_value::<crate::ComputerUseStateChangedNotification>(),
             "computerUseGrantFailureNotification": schema_value::<crate::ComputerUseGrantFailureNotification>(),
+            "computerUseControlChangedNotification": schema_value::<crate::ComputerUseControlChangedNotification>(),
             "computerUseSetAppRuleRequest": schema_value::<crate::ComputerUseSetAppRuleRequest>(),
             "computerUseSetAppRuleResponse": response_schema_value::<crate::ComputerUseState>(),
             "agentUninstallRequest": schema_value::<AgentUninstallRequest>(),

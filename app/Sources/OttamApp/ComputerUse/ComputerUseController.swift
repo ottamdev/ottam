@@ -8,22 +8,33 @@ struct ComputerUseCore: Sendable {
     enum Event: Sendable {
         case stateChanged(ComputerUseState)
         case grantFailure
+        case controlChanged(ComputerUseControlChangedParams)
     }
 
     var get: @Sendable () async throws -> ComputerUseState
     var set: @Sendable (ComputerUseSetParams) async throws -> ComputerUseState
+    var setAppRule: @Sendable (ComputerUseSetAppRuleParams) async throws -> ComputerUseState
     var subscribe: @Sendable (_ handler: @escaping @Sendable (Event) async -> Void) async -> Void
 
     static func live(_ client: OttamCoreProcessClient) -> ComputerUseCore {
         ComputerUseCore(
             get: { try await client.computerUseState() },
             set: { try await client.setComputerUse($0) },
+            setAppRule: { try await client.setComputerUseAppRule($0) },
             subscribe: { handler in
                 _ = await client.subscribeToEvents(
-                    filter: AgentEventFilter(methods: ["computerUse.stateChanged", "computerUse.grantFailure"])
+                    filter: AgentEventFilter(methods: [
+                        "computerUse.stateChanged", "computerUse.grantFailure", "computerUse.controlChanged",
+                    ])
                 ) { notification in
                     if notification.method == "computerUse.grantFailure" {
                         await handler(.grantFailure)
+                    } else if notification.method == "computerUse.controlChanged" {
+                        if let change = try? JSONDecoder().decode(
+                            ProtocolNotification<ComputerUseControlChangedParams>.self, from: notification.payload
+                        ).params {
+                            await handler(.controlChanged(change))
+                        }
                     } else if let state = try? JSONDecoder().decode(
                         ProtocolNotification<ComputerUseState>.self, from: notification.payload
                     ).params {
@@ -56,12 +67,18 @@ struct ComputerUseCore: Sendable {
 @Observable
 final class ComputerUseController {
     static let staleGrantRestartInterval: Duration = .seconds(10)
+    /// How long an app still reads as controlled after its last call, so the
+    /// header doesn't blink between one click and the next.
+    static let controlLinger: Duration = .seconds(3)
 
     /// Core's latest state; nil until core has answered. Set as each change
     /// arrives, ahead of the daemon work it queues, so Settings never lags.
     private(set) var state: ComputerUseState?
     /// Core's switch could not be read; Settings offers to read it again.
     private(set) var readFailed = false
+    /// The apps each conversation's computer-use calls act on.
+    private(set) var controlledApps: [ConversationID: [String]] = [:]
+    @ObservationIgnored private var controlClearing: [ConversationID: Task<Void, Never>] = [:]
 
     @ObservationIgnored let daemon: ComputerUseDaemon
     @ObservationIgnored private let grants: any ComputerUseGrantChecking
@@ -127,6 +144,10 @@ final class ComputerUseController {
     /// Core is up: tell it about the daemon afresh and read its switch.
     func coreBecameReady() {
         daemon.coreBecameReady()
+        // The old core's calls ended with it.
+        controlClearing.values.forEach { $0.cancel() }
+        controlClearing = [:]
+        controlledApps = [:]
         // A new core counts revisions from zero. Forgetting the old count
         // before any change from it can queue lets a change that arrives
         // first win over the read.
@@ -162,6 +183,11 @@ final class ComputerUseController {
         receive(.stateChanged(try await core.set(params)))
     }
 
+    /// Forgets an Always allow, so the next turn asks again.
+    func revoke(bundleID: String) async throws {
+        receive(.stateChanged(try await core.setAppRule(ComputerUseSetAppRuleParams(bundleId: bundleID))))
+    }
+
     /// A daemon out of restarts, with the switch still on: core's state
     /// doesn't change, so the daemon is asked directly.
     func retry() {
@@ -180,6 +206,22 @@ final class ComputerUseController {
             }
             enqueue { await $0.apply(state) }
         case .grantFailure: enqueue { await $0.recheckGrants(afterFailure: true) }
+        case .controlChanged(let change): controlChanged(change)
+        }
+    }
+
+    private func controlChanged(_ change: ComputerUseControlChangedParams) {
+        let id = change.conversationID
+        controlClearing.removeValue(forKey: id)?.cancel()
+        guard change.apps.isEmpty else {
+            controlledApps[id] = change.apps
+            return
+        }
+        controlClearing[id] = Task { [weak self] in
+            try? await Task.sleep(for: Self.controlLinger)
+            guard !Task.isCancelled else { return }
+            self?.controlledApps[id] = nil
+            self?.controlClearing[id] = nil
         }
     }
 

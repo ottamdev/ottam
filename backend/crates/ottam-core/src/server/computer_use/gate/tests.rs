@@ -114,6 +114,11 @@ impl Fixture {
     }
 
     async fn admit_as(&self, origin: CallOrigin, apps: &[(&str, &str)], desktop: bool) -> Result<(), String> {
+        self.hold(origin, apps, desktop).await.map(drop)
+    }
+
+    /// Admit a call and keep it running.
+    async fn hold(&self, origin: CallOrigin, apps: &[(&str, &str)], desktop: bool) -> Result<ControlHold, String> {
         let targets = ComputerTargets {
             apps: apps
                 .iter()
@@ -439,4 +444,26 @@ async fn an_allow_removed_while_a_card_is_up_asks_for_its_app() {
     let asked = fixture.broker.asked.lock().unwrap();
     assert_eq!(asked[0].tool_call["title"], "Claude Code wants to control Notes");
     assert_eq!(asked[1].tool_call["title"], "Claude Code wants to control Calculator");
+}
+
+#[tokio::test]
+async fn an_app_reads_controlled_while_a_call_on_it_runs() {
+    let fixture = Arc::new(Fixture::new(Some(ALLOW_TURN)));
+    let answer = fixture.broker.hold();
+    let call = tokio::spawn({
+        let fixture = fixture.clone();
+        async move { fixture.hold(origin(), &[(CALCULATOR, "Calculator")], false).await }
+    });
+    fixture.broker.until_asked(1).await;
+    let controlled = || fixture.rules.controlled.names("conversation-1");
+    assert!(controlled().is_empty(), "nothing is controlled before the answer");
+    answer.notify_one();
+    let first = call.await.unwrap().unwrap();
+    assert_eq!(controlled(), ["Calculator"]);
+    let second = fixture.hold(origin(), &[(CALCULATOR, "Calculator")], false).await.unwrap();
+    drop(first);
+    assert_eq!(controlled(), ["Calculator"], "one call still runs");
+    assert!(fixture.rules.controlled.names("conversation-2").is_empty());
+    drop(second);
+    assert!(controlled().is_empty());
 }

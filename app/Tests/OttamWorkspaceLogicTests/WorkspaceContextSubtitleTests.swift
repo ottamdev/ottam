@@ -11,6 +11,12 @@ struct WorkspaceContextSubtitleTests {
         return member
     }
 
+    @Test("controlled apps are named, and none leaves the subtitle alone")
+    func controlling() {
+        #expect(WorkspaceContextSubtitle.controlling([]) == nil)
+        #expect(WorkspaceContextSubtitle.controlling(["Calculator"]) == "Controlling Calculator")
+    }
+
     @Test("a project root among several shows its name and last-seen branch")
     func projectBranch() {
         let alpha = project("alpha", branch: "main")

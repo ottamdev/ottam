@@ -18,6 +18,7 @@ struct ComputerUseSettingsSection: View {
                 if state.enabled {
                     permissionsSection(state.grants)
                 }
+                allowedAppsSection(state)
                 cursorSection(state)
             } else if controller.readFailed {
                 LabeledContent("Couldn't read Computer Use settings from Ottam's core.") {
@@ -93,6 +94,27 @@ struct ComputerUseSettingsSection: View {
         }
     }
 
+    @ViewBuilder
+    private func allowedAppsSection(_ state: ComputerUseState) -> some View {
+        let allowed = state.appRules.filter { $0.rule == .allow }
+        if !allowed.isEmpty {
+            Section {
+                ForEach(allowed, id: \.bundleId) { rule in
+                    AllowedAppRow(bundleID: rule.bundleId) { revoke(rule.bundleId) }
+                        .disabled(saving)
+                }
+            } header: {
+                Text("Allowed Apps")
+            } footer: {
+                Text("Agents control these apps without asking.")
+            }
+        }
+    }
+
+    private func revoke(_ bundleID: String) {
+        save { try await controller.revoke(bundleID: bundleID) }
+    }
+
     private func cursorSection(_ state: ComputerUseState) -> some View {
         Section {
             Toggle(isOn: binding(state.showAgentCursor) { ComputerUseSetParams(showAgentCursor: $0) }) {
@@ -106,20 +128,22 @@ struct ComputerUseSettingsSection: View {
     private func binding(_ value: Bool, params: @escaping (Bool) -> ComputerUseSetParams) -> Binding<Bool> {
         Binding(
             get: { value },
-            set: { newValue in
-                guard !saving else { return }
-                saving = true
-                error = nil
-                Task {
-                    defer { saving = false }
-                    do {
-                        try await controller.set(params(newValue))
-                    } catch {
-                        self.error = error.localizedDescription
-                    }
-                }
-            }
+            set: { newValue in save { try await controller.set(params(newValue)) } }
         )
+    }
+
+    private func save(_ change: @escaping @MainActor () async throws -> Void) {
+        guard !saving else { return }
+        saving = true
+        error = nil
+        Task {
+            defer { saving = false }
+            do {
+                try await change()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     static let accessibilitySettings = URL(
@@ -128,6 +152,42 @@ struct ComputerUseSettingsSection: View {
     static let screenRecordingSettings = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
     )!
+}
+
+private struct AllowedAppRow: View {
+    let bundleID: String
+    let revoke: () -> Void
+
+    var body: some View {
+        let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        let name = name(of: app)
+        LabeledContent {
+            Button("Revoke", action: revoke)
+                .accessibilityLabel("Revoke \(name)")
+        } label: {
+            Label {
+                Text(name)
+            } icon: {
+                if let app {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                        .resizable()
+                        .frame(width: 20, height: 20)
+                } else {
+                    Image(systemName: bundleID == Self.desktop ? "desktopcomputer" : "app.dashed")
+                }
+            }
+        }
+    }
+
+    /// Core's key for the whole screen, which no bundle id can be.
+    private static let desktop = "desktop"
+
+    private func name(of app: URL?) -> String {
+        if bundleID == Self.desktop { return "The desktop" }
+        guard let app else { return bundleID }
+        let name = FileManager.default.displayName(atPath: app.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+    }
 }
 
 private struct GrantRow: View {

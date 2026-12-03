@@ -2031,6 +2031,52 @@ mod proxied {
         harness.finish().await;
     }
 
+    /// The driver ignores a cancelled call, so cancelling one that runs ends
+    /// the driver; another chat's call waits its turn and reaches a new one.
+    #[tokio::test]
+    async fn cancelling_a_running_computer_call_ends_the_driver() {
+        let harness = Harness::new().await;
+        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0);
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
+        harness.until_computer_offered(true).await;
+        let stopped = harness.chat("computer", "alpha", "session-1").await;
+        let other = harness.chat("computer", "alpha", "session-2").await;
+        let first = other.call("pid", json!({})).await.expect("completes");
+
+        let start = |millis: u64| {
+            let serde_json::Value::Object(arguments) = json!({"millis": millis}) else {
+                unreachable!()
+            };
+            stopped.client.peer().send_cancellable_request(
+                ClientRequest::CallToolRequest(CallToolRequest::new(
+                    CallToolRequestParams::new("slow").with_arguments(arguments),
+                )),
+                PeerRequestOptions::no_options(),
+            )
+        };
+        let running = start(30_000).await.expect("sends");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // A call cancelled while it waits its turn leaves the running one be.
+        let waiting = start(0).await.expect("sends");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        waiting.cancel(None).await.expect("cancels");
+        let pid = other.call("pid", json!({}));
+        tokio::pin!(pid);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut pid).await.is_err(),
+            "the running call still holds the driver"
+        );
+        running.cancel(None).await.expect("cancels");
+        let second = tokio::time::timeout(Duration::from_secs(5), pid)
+            .await
+            .expect("well before the cancelled call would end")
+            .expect("completes");
+        assert_ne!(first, second, "the cancelled call's driver ended");
+        harness.service.shutdown().await;
+        harness.finish().await;
+    }
+
     /// A driver restart during an ask (a grant change does that) leaves the
     /// call decided again against the new driver and relayed to it, not to
     /// the stopped one.
@@ -2046,14 +2092,14 @@ mod proxied {
                 &self,
                 _origin: crate::mcp::CallOrigin,
                 _targets: crate::mcp::ComputerTargets,
-            ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+            ) -> futures::future::BoxFuture<'_, Result<crate::mcp::ControlHold, String>> {
                 Box::pin(async move {
                     let admits = self.admits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if admits == 0 {
                         self.asking.notify_one();
                         self.answer.notified().await;
                     }
-                    Ok(())
+                    Ok(Box::new(()) as crate::mcp::ControlHold)
                 })
             }
         }

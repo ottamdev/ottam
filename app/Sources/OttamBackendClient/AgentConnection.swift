@@ -184,6 +184,10 @@ public final class OttamCoreProcessClient: @unchecked Sendable {
         try await connection.request(method: "computerUse.set", params: params)
     }
 
+    public func setComputerUseAppRule(_ params: ComputerUseSetAppRuleParams) async throws -> ComputerUseState {
+        try await connection.request(method: "computerUse.setAppRule", params: params)
+    }
+
     public func prepareShutdownIfRunning(operationKey: String) async throws {
         try await connection.prepareShutdownIfRunning(operationKey: operationKey)
     }
