@@ -2813,17 +2813,17 @@ fn test_binary_definition() -> Option<AgentDefinition> {
 /// OpenCode v2 ships as Bun-compiled executables inside npm platform
 /// tarballs; there are no GitHub release assets for v2. The digests are
 /// sha256 of each tarball, cross-checked against npm's sha512 integrity.
-const OPENCODE_VERSION: &str = "2.3.0";
+const OPENCODE_VERSION: &str = "2.4.4";
 const OPENCODE_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.3.0.tgz",
-        "c25247a72bb9d0cb8feca67eb95f1417b61c9cfb042908756fbaf8d6c170641e",
+        "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.4.4.tgz",
+        "a54e3fd88862c08712e880e474c83f0c0a3ff0c36209c51e8c438cf8a6062f79",
     ),
     (
         "x86_64",
-        "https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.3.0.tgz",
-        "a75749c0d77ef2cf4b234b45ad1b59a570afdaae23e0da416f258733557e795e",
+        "https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.4.4.tgz",
+        "7ae410ecb61743ef15e56ef2f5788d5a681eca784ad60975eabb1fd3461759e8",
     ),
 ];
 
@@ -2938,16 +2938,25 @@ fn opencode_definition() -> AgentDefinition {
         // another profile or the user's own CLI. Disabled, each command
         // starts its own server on this profile's database. OpenCode reads
         // the setting from its config directory (`service-config.ts`).
-        home_settings: &[HomeSetting {
-            file: "config/service.json",
-            key: "disabled",
-            value: true,
-        }],
+        // Automations (2.4) run prompts and commands on timers with no one
+        // watching; Ottam has no UI for them, so a profile turns them off.
+        home_settings: &[
+            HomeSetting {
+                file: "config/service.json",
+                key: "disabled",
+                value: true,
+            },
+            HomeSetting {
+                file: "config/opencode.json",
+                key: "automations",
+                value: false,
+            },
+        ],
         form_skip: FormSkip::EmptyAccept,
         sign_in_proof: SignInProof::Session,
         terminal_login_args: None,
         mcp_connections: McpConnections::PerDirectory,
-        // At 2.3.0 every `session/new` stores a session row, and
+        // At 2.4.4 every `session/new` stores a session row, and
         // `session/delete` removes it.
         catalog_probe: ProbeCleanup::DeleteSession,
     }
@@ -3990,6 +3999,11 @@ mod tests {
         std::fs::write(&service, r#"{"disabled": false, "port": 4096}"#).unwrap();
         registry.prepare_home(&id).expect("managed home again");
         assert_eq!(read(), serde_json::json!({"disabled": true, "port": 4096}));
+        let config: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(home.join("config/opencode.json")).expect("opencode.json"),
+        )
+        .unwrap();
+        assert_eq!(config, serde_json::json!({"automations": false}));
         let script = std::fs::read_to_string(plugin.join("index.js")).expect("plugin");
         assert!(script.contains("ottam.foreground"));
         assert!(std::fs::read_to_string(plugin.join("package.json"))
@@ -4073,6 +4087,7 @@ mod tests {
             .expect("existing setup");
         assert!(!user.path().join("config/service.json").exists());
         assert!(!user.path().join("service.json").exists());
+        assert!(!user.path().join("config/opencode.json").exists());
     }
 
     /// omp's profile is its agent directory; an empty `OMP_PROFILE` keeps a

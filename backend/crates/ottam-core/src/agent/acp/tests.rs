@@ -115,7 +115,7 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
             include_str!("../fixtures/claude-agent-acp-0.113.0.json"),
         ),
         ("codex", include_str!("../fixtures/codex-acp-2.12.1.json")),
-        ("opencode", include_str!("../fixtures/opencode-2.3.0.json")),
+        ("opencode", include_str!("../fixtures/opencode-2.4.4.json")),
         ("omp", include_str!("../fixtures/omp-19.4.0.json")),
         ("agy", include_str!("../fixtures/agy-acp-1.5.20.json")),
     ] {
@@ -766,7 +766,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
     let recorded = [
         include_str!("../fixtures/codex-acp-2.12.1.json"),
         include_str!("../fixtures/claude-agent-acp-0.113.0.json"),
-        include_str!("../fixtures/opencode-2.3.0.json"),
+        include_str!("../fixtures/opencode-2.4.4.json"),
         include_str!("../fixtures/omp-19.4.0.json"),
         include_str!("../fixtures/agy-acp-1.5.20.json"),
     ]

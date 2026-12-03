@@ -1970,15 +1970,15 @@ async fn close_held_session(
 }
 
 /// How long Stop waits between closing children and closing their root. A
-/// closed child's report wakes the root within milliseconds (OpenCode
-/// 2.3.0), and closing the root interrupts only a turn already running: one
+/// closed child's report wakes the root well within a second (OpenCode
+/// 2.4.4), and closing the root interrupts only a turn already running: one
 /// closed before the wake leaves the woken turn to run to its end.
 #[cfg(not(test))]
 const STOP_WAKE_SETTLE: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const STOP_WAKE_SETTLE: Duration = Duration::from_millis(1);
 
-/// Stop for an agent whose subagents outlive the turn (OpenCode 2.3.0):
+/// Stop for an agent whose subagents outlive the turn (OpenCode 2.4.4):
 /// `session/cancel` ends only the ACP prompt. A background child runs on, and
 /// its report, even a cancelled one, wakes the parent for a turn of its own
 /// that no cancel reaches. `session/close` interrupts whatever a session is
