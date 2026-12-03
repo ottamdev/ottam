@@ -1,5 +1,6 @@
 import AppKit
 import OttamAccessibility
+import OttamPresentationLogic
 import SwiftUI
 
 /// One expanded Review file: a read-only TextKit 2 text view in a scroll view
@@ -16,13 +17,19 @@ struct DiffFileTextView: NSViewRepresentable {
     /// The system's scroller style, passed in so a change sizes the file
     /// again; the scroll view follows the same preference.
     let scrollerStyle: NSScroller.Style
+    /// The comments staged on this file's lines.
+    var comments: [QuoteReply.Comment] = []
+    /// Stages a comment. Without one the file takes no comments.
+    var onComment: ((QuoteReply.Comment) -> Void)?
 
     func makeNSView(context: Context) -> DiffFileScrollView {
         DiffFileScrollView()
     }
 
     func updateNSView(_ scrollView: DiffFileScrollView, context: Context) {
+        scrollView.onComment = onComment
         scrollView.show(text, path: path, finder: finder)
+        scrollView.showComments(comments)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: DiffFileScrollView, context: Context) -> CGSize? {
@@ -39,6 +46,10 @@ final class DiffFileScrollView: NSScrollView {
     let textView: DiffTextView = DiffTextView(usingTextLayoutManager: true)
     private let gutter: DiffGutterView
     private var scrollsSideways: Bool?
+    private var path = ""
+    var onComment: ((QuoteReply.Comment) -> Void)?
+    private var commentPopover: NSPopover?
+    var isCommenting: Bool { commentPopover != nil }
 
     init() {
         gutter = DiffGutterView(scrollView: nil, orientation: .verticalRuler)
@@ -77,15 +88,85 @@ final class DiffFileScrollView: NSScrollView {
 
     func show(_ text: DiffFileText, path: String, finder: DiffFindController) {
         textView.finder = finder
+        self.path = path
         textView.setAccessibilityLabel(path)
         guard textView.diffText !== text else { return }
         textView.show(text)
+        markLines(nil)
         if gutter.ruleThickness != text.metrics.gutterWidth {
             gutter.ruleThickness = text.metrics.gutterWidth
             tile()
         }
         gutter.needsDisplay = true
         fitTextWidth()
+    }
+
+    // MARK: Line comments
+
+    /// Draws a dot beside each comment's first line.
+    func showComments(_ comments: [QuoteReply.Comment]) {
+        let indices = textView.diffText.map { text in Set(comments.compactMap(text.lineIndex(of:))) } ?? []
+        guard gutter.commentedLines != indices else { return }
+        gutter.commentedLines = indices
+    }
+
+    /// Tints the lines a comment is being made on, in the text and the gutter.
+    func markLines(_ indices: ClosedRange<Int>?) {
+        guard textView.markedLines != indices else { return }
+        textView.markedLines = indices
+        textView.needsDisplay = true
+        gutter.needsDisplay = true
+    }
+
+    /// Opens the note popover on these text lines, beside the gutter so the
+    /// code stays readable.
+    func comment(on indices: ClosedRange<Int>) {
+        closeCommentPopover()
+        guard let onComment, let text = textView.diffText,
+              let citation = text.citation(of: indices, in: path)
+        else { return markLines(nil) }
+        markLines(indices)
+
+        let popover = NSPopover()
+        // Stays up while the reader copies something from another app.
+        popover.behavior = .semitransient
+        popover.delegate = self
+        let form = DiffCommentForm(
+            label: citation.location.label,
+            onAdd: { [weak self] note in
+                onComment(.init(quote: citation.snippet, comment: note, location: citation.location))
+                self?.closeCommentPopover()
+            },
+            onCancel: { [weak self] in self?.closeCommentPopover() }
+        )
+        let controller = NSHostingController(rootView: form.appTypographyRoot(text.typography))
+        controller.sizingOptions = .preferredContentSize
+        popover.contentViewController = controller
+        commentPopover = popover
+
+        let lineHeight = text.metrics.lineHeight
+        let lines = gutter.convert(NSRect(
+            x: 0,
+            y: CGFloat(indices.lowerBound) * lineHeight,
+            width: 0,
+            height: CGFloat(indices.count) * lineHeight
+        ), from: textView)
+        let band = NSRect(x: 0, y: lines.minY, width: gutter.bounds.width, height: lines.height)
+        let visible = band.intersection(gutter.visibleRect)
+        popover.show(relativeTo: visible.isEmpty ? band : visible, of: gutter, preferredEdge: .minX)
+    }
+
+    func closeCommentPopover() {
+        guard let popover = commentPopover else { return }
+        commentPopover = nil
+        markLines(nil)
+        popover.close()
+    }
+
+    /// A file collapsed or dropped by the lazy list takes its popover along.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { closeCommentPopover() }
     }
 
     /// How far the code is scrolled past the gutter, as the reader left it.
@@ -172,11 +253,22 @@ final class DiffFileScrollView: NSScrollView {
     }
 }
 
+extension DiffFileScrollView: NSPopoverDelegate {
+    /// AppKit closed the popover: Escape, or a click elsewhere in the window.
+    func popoverWillClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, popover === commentPopover else { return }
+        commentPopover = nil
+        markLines(nil)
+    }
+}
+
 /// The file's text. Read-only and selectable; line backgrounds are drawn
 /// behind the text, and Copy leaves out the separator labels.
 final class DiffTextView: NSTextView {
     private(set) var diffText: DiffFileText?
     weak var finder: DiffFindController?
+    /// The lines a comment is being made on. Set through `markLines`.
+    var markedLines: ClosedRange<Int>?
 
     /// A split view's slide ends a live resize, and AppKit then scrolls the
     /// caret into view past the gutter.
@@ -236,11 +328,37 @@ final class DiffTextView: NSTextView {
         else { return }
         let lineHeight = text.metrics.lineHeight
         for index in indices {
-            guard let color = DiffLineStyle.background(for: text.lines[index].kind) else { continue }
-            color.setFill()
-            NSRect(x: rect.minX, y: CGFloat(index) * lineHeight, width: rect.width, height: lineHeight)
-                .fill(using: .sourceOver)
+            let band = NSRect(x: rect.minX, y: CGFloat(index) * lineHeight, width: rect.width, height: lineHeight)
+            for color in DiffLineStyle.backgrounds(for: text.lines[index].kind, marked: markedLines?.contains(index) == true) {
+                color.setFill()
+                band.fill(using: .sourceOver)
+            }
         }
+    }
+
+    // MARK: Comment
+
+    private var takesComments: Bool { (enclosingScrollView as? DiffFileScrollView)?.onComment != nil }
+
+    @objc func commentOnLines(_ sender: Any?) {
+        let range = selectedRange()
+        guard range.length > 0, let text = diffText,
+              let first = text.lineIndex(containing: range.location),
+              let last = text.lineIndex(containing: NSMaxRange(range) - 1)
+        else { return }
+        (enclosingScrollView as? DiffFileScrollView)?.comment(on: first...last)
+    }
+
+    /// Its shortcut is the transcript's Reply…, handled in `performKeyEquivalent`.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        guard takesComments, let menu else { return menu }
+        let item = NSMenuItem(title: "Comment on Lines", action: #selector(commentOnLines(_:)), keyEquivalent: "r")
+        item.keyEquivalentModifierMask = [.command, .shift]
+        item.target = self
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
     }
 
     // MARK: Copy
@@ -271,6 +389,9 @@ final class DiffTextView: NSTextView {
     }
 
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(commentOnLines(_:)) {
+            return takesComments && selectedRange().length > 0
+        }
         if item.action == #selector(performTextFinderAction(_:))
             || item.action == #selector(performFindPanelAction(_:)) {
             guard let action = NSTextFinder.Action(rawValue: item.tag), let finder else { return false }
@@ -281,6 +402,12 @@ final class DiffTextView: NSTextView {
 
     /// The find shortcuts work even where the menu bar has no Find items.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, takesComments, selectedRange().length > 0,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift],
+           event.charactersIgnoringModifiers?.lowercased() == "r" {
+            commentOnLines(nil)
+            return true
+        }
         guard window?.firstResponder === self, let finder,
               let action = Self.finderAction(for: event)
         else { return super.performKeyEquivalent(with: event) }
@@ -358,13 +485,27 @@ extension DiffTextView: @MainActor NSTextFinderClient {
 }
 
 /// The ruler beside a file's text: line numbers and change markers, with the
-/// line backgrounds continued under them. It does not scroll sideways.
+/// line backgrounds continued under them. It does not scroll sideways. A click
+/// or drag on it comments on those lines.
 final class DiffGutterView: NSRulerView {
     weak var textView: DiffTextView?
+    /// The text lines with a comment's dot.
+    var commentedLines: Set<Int> = [] {
+        didSet { needsDisplay = true }
+    }
+    /// Where a drag over the line numbers began.
+    private var dragAnchor: Int?
 
     override var isFlipped: Bool { true }
 
     override var requiredThickness: CGFloat { ruleThickness }
+
+    /// The dots, for a reader who cannot see them.
+    override func accessibilityValue() -> Any? {
+        guard let lines = textView?.diffText?.lines else { return nil }
+        let numbers = commentedLines.sorted().filter(lines.indices.contains).compactMap { lines[$0].displayNumber }
+        return numbers.isEmpty ? nil : "Comments on " + numbers.map { "line \($0)" }.joined(separator: ", ")
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         // A view no longer clips to its bounds, and the dirty rect can run
@@ -384,13 +525,20 @@ final class DiffGutterView: NSRulerView {
         for index in indices {
             let line = text.lines[index]
             let band = NSRect(x: 0, y: offset + CGFloat(index) * lineHeight, width: bounds.width, height: lineHeight)
-            if let background = DiffLineStyle.background(for: line.kind) {
+            for background in DiffLineStyle.backgrounds(for: line.kind, marked: textView.markedLines?.contains(index) == true) {
                 background.setFill()
                 band.fill(using: .sourceOver)
             }
             if let marker = DiffLineStyle.marker(for: line.kind) {
                 marker.setFill()
                 NSRect(x: 0, y: band.minY, width: DiffTextMetrics.markerWidth, height: lineHeight).fill()
+            }
+            if commentedLines.contains(index) {
+                let side = DiffTextMetrics.commentDotSide
+                NSColor.controlAccentColor.setFill()
+                NSBezierPath(ovalIn: NSRect(
+                    x: DiffTextMetrics.markerWidth + 3, y: band.midY - side / 2, width: side, height: side
+                )).fill()
             }
             let trailing = bounds.width - DiffTextMetrics.gutterPadding
             if case .separator = line.kind {
@@ -420,8 +568,36 @@ final class DiffGutterView: NSRulerView {
         image.draw(in: NSRect(x: x, y: band.midY - size.height / 2, width: size.width, height: size.height))
     }
 
-    // Line numbers are drawn, not interactive yet.
-    override func mouseDown(with event: NSEvent) {}
+    private var fileView: DiffFileScrollView? { scrollView as? DiffFileScrollView }
+
+    /// The text line at an event, held to the file's lines.
+    private func lineIndex(at event: NSEvent) -> Int? {
+        guard let textView, let text = textView.diffText, !text.lines.isEmpty else { return nil }
+        let y = textView.convert(event.locationInWindow, from: nil).y
+        return min(text.lines.count - 1, max(0, Int(floor(y / text.metrics.lineHeight))))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let fileView, fileView.onComment != nil, let index = lineIndex(at: event) else { return }
+        fileView.closeCommentPopover()
+        dragAnchor = index
+        fileView.markLines(index...index)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let dragAnchor else { return }
+        // The scroll view's own scrolling is sideways; the list's is not.
+        fileView?.autoscroll(with: event)
+        guard let index = lineIndex(at: event) else { return }
+        fileView?.markLines(min(dragAnchor, index)...max(dragAnchor, index))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let dragAnchor else { return }
+        self.dragAnchor = nil
+        guard let index = lineIndex(at: event) else { return }
+        fileView?.comment(on: min(dragAnchor, index)...max(dragAnchor, index))
+    }
 }
 
 extension DiffTextView: @MainActor NSTextLayoutManagerDelegate {
@@ -471,6 +647,12 @@ enum DiffLineStyle {
         case .diff(.metadata), .diff(.note): return ReviewColors.separatorBackgroundNS
         case .diff(.context): return nil
         }
+    }
+
+    /// The line's own background, then the tint of a comment being made on it.
+    static func backgrounds(for kind: DiffFileText.Line.Kind, marked: Bool) -> [NSColor] {
+        let tint = marked ? NSColor.controlAccentColor.withAlphaComponent(0.18) : nil
+        return [background(for: kind), tint].compactMap { $0 }
     }
 
     static func marker(for kind: DiffFileText.Line.Kind) -> NSColor? {

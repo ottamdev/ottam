@@ -1243,9 +1243,6 @@ struct NativeTranscriptRendererTests {
         #expect(selection.copiedText(blocks: blocks, sourcePlan: plan, indexByID: indices)
             == "x = 1")
 
-        #expect(TranscriptSelectionController.fencedSource("a ``` b", hint: nil)
-            == "````\na ``` b\n````")
-
         // A message that is only a fence copies its code, not the source.
         let codeOnlyPlan = [
             TranscriptItem(

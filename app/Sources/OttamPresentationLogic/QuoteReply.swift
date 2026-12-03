@@ -2,8 +2,9 @@ import CoreGraphics
 import Foundation
 
 /// Builds the message a quote reply sends: the highlighted passage as a
-/// markdown block quote, then the comment. The thread renders it with the same
-/// markdown engine as any message, so nothing downstream knows it is a reply.
+/// markdown block quote, or the diff lines commented on as a fenced snippet,
+/// then the comment. The thread renders it with the same markdown engine as
+/// any message, so nothing downstream knows it is a reply.
 public enum QuoteReply {
     /// Past this the quote is cut and marked; a whole page of transcript is a
     /// pasted document, not a passage being replied to.
@@ -18,20 +19,72 @@ public enum QuoteReply {
             .joined(separator: " ")
     }
 
-    /// A reply waiting in the composer: a quoted passage and what was said about it.
-    public struct Comment: Identifiable, Equatable, Codable, Sendable {
-        public let id: UUID
-        public let quote: String
-        public let comment: String
+    /// The diff lines a comment made in Review is about.
+    public struct DiffLocation: Equatable, Codable, Sendable {
+        /// Which version of the file `lines` counts in.
+        public enum Side: String, Codable, Sendable {
+            case old
+            case new
+        }
 
-        public init(id: UUID = UUID(), quote: String, comment: String) {
-            self.id = id
-            self.quote = quote
-            self.comment = comment
+        public let path: String
+        public let lines: ClosedRange<Int>
+        public let side: Side
+        /// The commit under review, or nil for the working tree's changes.
+        public let commit: String?
+
+        public init(path: String, lines: ClosedRange<Int>, side: Side, commit: String? = nil) {
+            self.path = path
+            self.lines = lines
+            self.side = side
+            self.commit = commit
+        }
+
+        /// `path:L12-14`, or `path:L12` for one line.
+        public var label: String {
+            lines.count == 1
+                ? "\(path):L\(lines.lowerBound)"
+                : "\(path):L\(lines.lowerBound)-\(lines.upperBound)"
         }
     }
 
-    /// The message body, or nil when there is no comment to send.
+    /// A reply waiting in the composer: a quoted transcript passage, or lines
+    /// of a diff, and what was said about it.
+    public struct Comment: Identifiable, Equatable, Codable, Sendable {
+        public let id: UUID
+        /// The passage, or the diff lines with their `+`, `-` and space markers.
+        public let quote: String
+        public let comment: String
+        /// Where the quote is in a diff; nil for a transcript passage.
+        public let location: DiffLocation?
+
+        public init(id: UUID = UUID(), quote: String, comment: String, location: DiffLocation? = nil) {
+            self.id = id
+            self.quote = quote
+            self.comment = comment
+            self.location = location
+        }
+    }
+
+    /// One comment's part of the message, or nil when it says nothing.
+    public static func messageBody(for comment: Comment) -> String? {
+        guard let location = comment.location else {
+            return messageBody(quote: comment.quote, comment: comment.comment)
+        }
+        let note = comment.comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty else { return nil }
+        // A code span, so a path's underscores are not emphasis.
+        var place = "`\(location.label)`"
+        if location.side == .old { place += " (removed lines)" }
+        if let commit = location.commit { place += " in commit `\(commit)`" }
+        var snippet = comment.quote
+        if snippet.count > maximumQuoteLength {
+            snippet = String(snippet.prefix(maximumQuoteLength)) + "…"
+        }
+        return "\(place)\n\(MarkdownFence.fenced(snippet, hint: "diff"))\n\n\(note)"
+    }
+
+    /// A transcript reply's message body, or nil when there is no comment to send.
     public static func messageBody(quote: String, comment: String) -> String? {
         let comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !comment.isEmpty else { return nil }
@@ -52,7 +105,7 @@ public enum QuoteReply {
     /// own text. Nil when there is nothing to send.
     public static func messageBody(comments: [Comment], text: String) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = comments.compactMap { messageBody(quote: $0.quote, comment: $0.comment) }
+        let parts = comments.compactMap(messageBody(for:))
             + (text.isEmpty ? [] : [text])
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }

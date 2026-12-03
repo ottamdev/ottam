@@ -130,6 +130,7 @@ struct ConversationToolsPane: View {
                         for: project, in: id, isWorktree: conversation.workingRoot.worktree != nil
                     ),
                     sourceID: project.projectSourceID,
+                    comments: DiffCommentStage(chat: chat, conversationID: id),
                     selectTarget: { tools.setReviewTarget($0, in: id) }
                 )
                 .id(id)
@@ -247,10 +248,11 @@ private struct TerminalStatusOverlay: View {
 private struct ConversationReviewTool: View {
     @Bindable var model: DiffReviewModel
     let sourceID: ProjectSourceID
+    let comments: DiffCommentStage
     let selectTarget: (ReviewTarget) -> Void
 
     var body: some View {
-        DiffReviewView(model: model, selectTarget: selectTarget)
+        DiffReviewView(model: model, comments: comments, selectTarget: selectTarget)
             .task(id: sourceID) { await model.load() }
     }
 }

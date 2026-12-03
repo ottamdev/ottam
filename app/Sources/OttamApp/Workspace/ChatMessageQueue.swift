@@ -33,7 +33,7 @@ struct QueuedMessage: Equatable, Identifiable, Codable, Sendable {
     let id: UUID
     let body: String
     let attachmentIDs: [ConversationAttachmentID]
-    /// Structured quote replies carried by this message for queue-popover
+    /// Structured quote replies and line comments carried by this message for queue-popover
     /// display; `body` holds the formatted markdown that goes on the wire.
     let quotes: [QuoteReply.Comment]
     /// Composer text without the formatted `quotes` prefix, or `nil` for
@@ -130,9 +130,7 @@ struct QueuedMessage: Equatable, Identifiable, Codable, Sendable {
         routing: SubmissionRouting
     ) -> QueuedMessage? {
         let trimmedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let activeQuotes = quotes.filter {
-            QuoteReply.messageBody(quote: $0.quote, comment: $0.comment) != nil
-        }
+        let activeQuotes = quotes.filter { QuoteReply.messageBody(for: $0) != nil }
         let body = QuoteReply.messageBody(comments: activeQuotes, text: trimmedDraft) ?? ""
         guard !body.isEmpty || !attachments.isEmpty else { return nil }
         return QueuedMessage(

@@ -205,6 +205,9 @@ public enum AccessibilityID {
     public static let conversationToolsReviewRefresh = "conversation-tools.review.refresh"
     /// Each expanded file in Review: one text area, labeled with its path.
     public static let conversationToolsReviewFile = "conversation-tools.review.file"
+    /// The note field and button in the popover a line comment is written in.
+    public static let conversationToolsReviewCommentField = "conversation-tools.review.comment.field"
+    public static let conversationToolsReviewCommentAdd = "conversation-tools.review.comment.add"
     /// The tab strip above the tools pane.
     public static let conversationToolsTabs = "conversation-tools.tabs"
     /// Each tab in the strip; its label is the tool's title.
@@ -327,6 +330,8 @@ public enum AccessibilityID {
         conversationToolsReview,
         conversationToolsReviewTarget,
         conversationToolsReviewRefresh,
+        conversationToolsReviewCommentField,
+        conversationToolsReviewCommentAdd,
         conversationToolsTabs,
         conversationToolsPickReview,
         conversationToolsPickTerminal,
