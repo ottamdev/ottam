@@ -138,7 +138,7 @@ struct ConversationToolsState: Equatable {
 }
 
 /// Each conversation's tools pane: its tabs and whether it shows, for the
-/// window's lifetime. Nothing here is persisted.
+/// window's lifetime. Only Review's targets are persisted.
 @MainActor @Observable
 final class ConversationToolsStore {
     private var states: [ConversationID: ConversationToolsState] = [:]
@@ -150,12 +150,24 @@ final class ConversationToolsStore {
 
     /// A cache, not state: views observe each `DiffReviewModel` directly, and a
     /// miss fills this during a view update.
-    @ObservationIgnored private var reviewModels: [ProjectSourceID: DiffReviewModel] = [:]
+    @ObservationIgnored private var reviewModels: [ConversationID: DiffReviewModel] = [:]
+    /// The conversations whose Reviews keep their diffs, last shown last.
+    @ObservationIgnored private var recentReviews: [ConversationID] = []
+    static let recentReviewLimit = 5
+    /// The targets the user chose. A conversation without one shows its
+    /// default.
+    @ObservationIgnored private var reviewTargets: [ConversationID: ReviewTarget]
+    @ObservationIgnored private let targetStorage: ReviewTargetStorage
     @ObservationIgnored private var documents: [MarkdownFileID: MarkdownFileDocument] = [:]
     @ObservationIgnored private var readingPositions: [FileTab: ReadingPosition] = [:]
-    @ObservationIgnored private let makeReviewModel: (ResolvedProject) -> DiffReviewModel
+    @ObservationIgnored private let makeReviewModel: (ResolvedProject, ReviewTarget) -> DiffReviewModel
 
-    init(makeReviewModel: @escaping (ResolvedProject) -> DiffReviewModel) {
+    init(
+        targetStorage: ReviewTargetStorage,
+        makeReviewModel: @escaping (ResolvedProject, ReviewTarget) -> DiffReviewModel
+    ) {
+        self.targetStorage = targetStorage
+        reviewTargets = targetStorage.load()
         self.makeReviewModel = makeReviewModel
     }
 
@@ -270,6 +282,8 @@ final class ConversationToolsStore {
     /// Forgets a deleted conversation's tools, returning them to close.
     func remove(_ id: ConversationID) -> [ConversationTool] {
         if focusRequest?.conversation == id { focusRequest = nil }
+        reviewModels[id] = nil
+        if reviewTargets.removeValue(forKey: id) != nil { targetStorage.save(reviewTargets) }
         let tools = states.removeValue(forKey: id)?.tools ?? []
         releaseUnusedDocuments()
         return tools
@@ -319,25 +333,42 @@ final class ConversationToolsStore {
 
     // MARK: - Review models
 
-    /// One review model per project, shared by every conversation in that
-    /// project.
-    func reviewModel(for project: ResolvedProject) -> DiffReviewModel {
-        if let model = reviewModels[project.projectSourceID] { return model }
-        let model = makeReviewModel(project)
-        model.configure(projectSummary: project)
-        reviewModels[project.projectSourceID] = model
+    /// One review model per conversation, since each has its own target even
+    /// on a checkout it shares. Only the last few shown are kept, since each
+    /// holds a whole diff; an older one loads again when it shows.
+    func reviewModel(for project: ResolvedProject, in id: ConversationID, isWorktree: Bool) -> DiffReviewModel {
+        if recentReviews.last != id {
+            recentReviews.removeAll { $0 == id }
+            recentReviews.append(id)
+            if recentReviews.count > Self.recentReviewLimit { reviewModels[recentReviews.removeFirst()] = nil }
+        }
+        if let model = reviewModels[id], model.projectSummary?.projectSourceID == project.projectSourceID {
+            return model
+        }
+        let model = makeReviewModel(project, reviewTargets[id] ?? .initial(isWorktree: isWorktree))
+        reviewModels[id] = model
         return model
+    }
+
+    /// Shows `target` in `id`'s Review, now and after a relaunch.
+    func setReviewTarget(_ target: ReviewTarget, in id: ConversationID) {
+        reviewTargets[id] = target
+        targetStorage.save(reviewTargets)
+        reviewModels[id]?.show(target)
     }
 
     /// Evicts models for projects that left the workspace.
     func retainReviewModels(for sources: Set<ProjectSourceID>) {
-        reviewModels = reviewModels.filter { sources.contains($0.key) }
+        reviewModels = reviewModels.filter { _, model in
+            model.projectSummary.map { sources.contains($0.projectSourceID) } ?? false
+        }
     }
 
-    /// Reloads every cached model, e.g. after a Core replacement.
-    func refreshReviewModels() {
-        for model in reviewModels.values {
-            model.refresh()
-        }
+    /// Reloads `id`'s Review if it is on screen. Any other reloads when it
+    /// shows.
+    func refreshReview(in id: ConversationID) {
+        let state = state(for: id)
+        guard state.isShown, state.selected == .review else { return }
+        reviewModels[id]?.refresh()
     }
 }

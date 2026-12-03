@@ -124,7 +124,15 @@ struct ConversationToolsPane: View {
         switch tools.state(for: conversation.conversationID).selected {
         case .review:
             if let project {
-                ConversationReviewTool(model: tools.reviewModel(for: project), sourceID: project.projectSourceID)
+                let id = conversation.conversationID
+                ConversationReviewTool(
+                    model: tools.reviewModel(
+                        for: project, in: id, isWorktree: conversation.workingRoot.worktree != nil
+                    ),
+                    sourceID: project.projectSourceID,
+                    selectTarget: { tools.setReviewTarget($0, in: id) }
+                )
+                .id(id)
             } else {
                 ContentUnavailableView(
                     "No Project",
@@ -234,19 +242,15 @@ private struct TerminalStatusOverlay: View {
     }
 }
 
-/// One review model per project, so every conversation in it shares loads.
 /// Each time Review shows, it reloads behind the snapshot it has, which
 /// stays up until the new one lands.
 private struct ConversationReviewTool: View {
     @Bindable var model: DiffReviewModel
     let sourceID: ProjectSourceID
+    let selectTarget: (ReviewTarget) -> Void
 
     var body: some View {
-        DiffReviewView(model: model)
-            .task(id: sourceID) {
-                if !model.isLoading {
-                    await model.load()
-                }
-            }
+        DiffReviewView(model: model, selectTarget: selectTarget)
+            .task(id: sourceID) { await model.load() }
     }
 }

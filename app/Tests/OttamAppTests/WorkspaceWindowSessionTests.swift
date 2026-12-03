@@ -309,6 +309,30 @@ struct WorkspaceWindowSessionTests {
         )
     }
 
+    // The core here never launches, so a reload ends in an error.
+    @Test("a run ending reloads the Review on screen when it ran in the same checkout")
+    func runEndReloadsReview() async throws {
+        let alpha = project("alpha")
+        let beta = project("beta")
+        let shown = conversation("shown", in: alpha)
+        let sibling = conversation("sibling", in: alpha)
+        let elsewhere = conversation("elsewhere", in: beta)
+        let session = terminalSession(projects: [alpha, beta], conversations: [shown, sibling, elsewhere])
+        session.chatWorkspace.selectedConversationID = shown.conversationID
+        session.tools.show(.review, in: shown.conversationID)
+        let model = session.tools.reviewModel(
+            for: alpha.resolvedProject, in: shown.conversationID, isWorktree: false
+        )
+
+        session.chatWorkspace.didEndRun(elsewhere.conversationID)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!model.isLoading && model.errorText == nil)
+
+        session.chatWorkspace.didEndRun(sibling.conversationID)
+        for _ in 0..<200 where model.errorText == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.errorText != nil)
+    }
+
     @Test("Open Terminal adds a focused tab in the selected conversation, and closing the tab closes its terminal")
     func openTerminal() {
         let alpha = project("alpha")

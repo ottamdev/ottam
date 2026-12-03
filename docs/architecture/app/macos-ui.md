@@ -172,6 +172,19 @@ spacing equals the card gap so cards stay apart at rest.
   forms they keep. A fence draws as wrapped code on a tile inside the bubble,
   never as a code card: the bubble already frames it.
 
+### Review Target
+
+- What Review compares belongs to the conversation, not the checkout, so each
+  conversation has its own `DiffReviewModel` and one's choice never changes
+  another's (`ConversationToolsStore.reviewModel`). The choice outlives a
+  relaunch (`ReviewTargetStorage`); the pane's tabs do not.
+- Decided 2026-12-01: a worktree opens on its base and a primary checkout on
+  its uncommitted changes, because a worktree's work is its branch while a
+  primary checkout often sits on a long-lived one.
+- A new target's diff and its name in the header change together, when the
+  diff lands. A target that fails shows its error, never the last target's
+  diff; a failed refresh keeps its own diff and says so.
+
 ### Review Files
 
 - Each expanded Review file is one read-only TextKit 2 text view in a scroll

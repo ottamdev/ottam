@@ -78,9 +78,10 @@ final class DiffFileText {
     let string: NSAttributedString
     let lines: [Line]
     let metrics: DiffTextMetrics
-    /// The longest line's width, from the code font's advance; wide glyphs
-    /// can run past it.
+    /// The longest line's width.
     let estimatedWidth: CGFloat
+    /// The longest line's width with the insets on both sides of it.
+    var paddedWidth: CGFloat { estimatedWidth + 2 * DiffTextMetrics.textInset }
 
     init(file: CoreDiffFile, typography: AppTypography.Resolution) {
         self.typography = typography
@@ -96,7 +97,9 @@ final class DiffFileText {
         text.beginEditing()
         var lines: [Line] = []
         lines.reserveCapacity(rows.count)
-        var widestColumns = 0
+        var widestColumns: CGFloat = 0
+        var widestRange = NSRange()
+        var measuredColumns: [Character: CGFloat] = [:]
         for (index, row) in rows.enumerated() {
             if index > 0 {
                 text.append(NSAttributedString(string: "\n", attributes: metrics.codeAttributes(color: ReviewColors.primaryTextNS)))
@@ -123,7 +126,11 @@ final class DiffFileText {
                     SyntaxHighlighter.highlight(content, at: range, in: text, language: language, kind: line.kind)
                 }
                 lines.append(Line(kind: .diff(line.kind), oldLine: line.oldLine, newLine: line.newLine, range: range))
-                widestColumns = max(widestColumns, Self.columns(content))
+                let columns = Self.columns(content, metrics: metrics, measured: &measuredColumns)
+                if columns > widestColumns {
+                    widestColumns = columns
+                    widestRange = range
+                }
             }
         }
         text.endEditing()
@@ -131,7 +138,10 @@ final class DiffFileText {
         string = text
         self.lines = lines
         self.metrics = metrics
-        estimatedWidth = ceil(CGFloat(widestColumns) * metrics.characterWidth)
+        // Text layout can add space where scripts meet, so a line outside
+        // ASCII is measured whole, but only the longest.
+        let measured = measuredColumns.isEmpty ? 0 : text.attributedSubstring(from: widestRange).size().width
+        estimatedWidth = ceil(max(widestColumns * metrics.characterWidth, measured))
     }
 
     /// The text's height: every line is exactly one line tall.
@@ -196,11 +206,28 @@ final class DiffFileText {
         return String(content.map { $0.isNewline ? " " : $0 })
     }
 
-    /// Columns at a four-column tab stop.
-    private static func columns(_ content: String) -> Int {
-        var columns = 0
+    /// Columns at a four-column tab stop. A character outside ASCII may come
+    /// from a wider font, so each is measured the first time it appears.
+    private static func columns(
+        _ content: String, metrics: DiffTextMetrics, measured: inout [Character: CGFloat]
+    ) -> CGFloat {
+        var columns: CGFloat = 0
         for character in content {
-            columns = character == "\t" ? (columns / 4 + 1) * 4 : columns + 1
+            if character == "\t" {
+                columns = (floor(columns / 4) + 1) * 4
+            } else if character.isASCII {
+                columns += 1
+            } else if let known = measured[character] {
+                columns += known
+            } else {
+                let width = (String(character) as NSString).size(withAttributes: [.font: metrics.codeFont]).width
+                // The code font's own glyphs are exactly one column, which
+                // keeps the tab stops after them exact.
+                let ratio = width / metrics.characterWidth
+                let known = abs(ratio - 1) < 0.001 ? 1 : ratio
+                measured[character] = known
+                columns += known
+            }
         }
         return columns
     }
@@ -238,7 +265,7 @@ struct DiffTextMetrics {
         characterWidth = codeFont.advancement(forGlyph: codeFont.glyph(withName: "space")).width
             .nonZero ?? codeFont.maximumAdvancement.width
 
-        let digits = max(3, String(maximumLineNumber).count)
+        let digits = String(maximumLineNumber).count
         let digitWidth = ("0" as NSString).size(withAttributes: [.font: gutterFont]).width
         gutterWidth = ceil(
             Self.markerWidth + Self.gutterPadding * 2 + CGFloat(digits) * digitWidth + 6

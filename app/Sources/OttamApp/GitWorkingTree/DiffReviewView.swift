@@ -6,6 +6,7 @@ import OttamCore
 /// provides the opaque editor surface over the AppKit background extension.
 struct DiffReviewView: View {
     @Bindable var model: DiffReviewModel
+    let selectTarget: (ReviewTarget) -> Void
     @State private var collapsedFiles: Set<String> = []
     @State private var pinnedHeaderPaths: Set<String> = []
     @State private var finder = DiffFindController()
@@ -13,17 +14,26 @@ struct DiffReviewView: View {
     private let scrollCoordinateSpace = "diff-review-scroll"
 
     var body: some View {
+        VStack(spacing: 0) {
+            DiffReviewHeader(model: model, selectTarget: selectTarget)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color.clear)
+    }
+
+    private var content: some View {
         Group {
             if let errorText = model.errorText {
                 DiffMessageView(
                     icon: "exclamationmark.triangle",
-                    title: "Backend error",
+                    title: "Diff unavailable",
                     detail: errorText
                 )
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier(AccessibilityID.conversationToolsReview)
                 .accessibilityLabel("Review")
-            } else if model.isLoading && !model.hasSnapshot {
+            } else if !model.hasSnapshot {
                 ProgressView("Loading diff…")
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -32,7 +42,7 @@ struct DiffReviewView: View {
             } else if model.visibleFiles.isEmpty {
                 DiffMessageView(
                     icon: "checkmark.circle",
-                    title: "No tracked changes",
+                    title: "No changes",
                     detail: model.repoDisplayPath
                 )
                 .accessibilityElement(children: .combine)
@@ -43,12 +53,11 @@ struct DiffReviewView: View {
                     if finder.isFindBarVisible, let bar = finder.findBarView {
                         DiffFindBar(controller: finder, bar: bar)
                     }
-                    diffScroll
+                    // A new target starts at the top.
+                    diffScroll.id(model.snapshotTarget)
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.clear)
     }
 
     private var diffScroll: some View {
@@ -250,6 +259,37 @@ struct FileDiffBody: View {
         )) { _ in
             scrollerStyle = NSScroller.preferredScrollerStyle
         }
+        .padding(.vertical, DiffEdgeBands.height)
+        .background { DiffEdgeBands(text: highlighter.text(for: file, typography: typography)) }
+    }
+}
+
+/// The space above and below a file's text, in the colors of the lines it
+/// touches, so a changed first or last line reaches the card's edge.
+private struct DiffEdgeBands: View {
+    static let height: CGFloat = 4
+
+    let text: DiffFileText
+
+    var body: some View {
+        GeometryReader { geometry in
+            // A scroller's room separates the last line from the lower space.
+            let touchesLastLine = geometry.size.height < text.height + 2 * Self.height + 1
+            VStack(spacing: 0) {
+                band(text.lines.first)
+                Spacer(minLength: 0)
+                band(touchesLastLine ? text.lines.last : nil)
+            }
+        }
+    }
+
+    private func band(_ line: DiffFileText.Line?) -> some View {
+        Color(nsColor: line.flatMap { DiffLineStyle.background(for: $0.kind) } ?? .clear)
+            .overlay(alignment: .leading) {
+                Color(nsColor: line.flatMap { DiffLineStyle.marker(for: $0.kind) } ?? .clear)
+                    .frame(width: DiffTextMetrics.markerWidth)
+            }
+            .frame(height: Self.height)
     }
 }
 

@@ -118,6 +118,14 @@ public final class OttamCoreProcessClient: @unchecked Sendable {
         try await connection.diffSnapshot(projectSourceID: projectSourceID, target: target)
     }
 
+    public func gitLog(projectSourceID: ProjectSourceID, baseRef: String?) async throws -> GitLogResult {
+        try await connection.gitLog(projectSourceID: projectSourceID, baseRef: baseRef)
+    }
+
+    public func gitBranches(projectSourceID: ProjectSourceID) async throws -> GitBranchesResult {
+        try await connection.gitBranches(projectSourceID: projectSourceID)
+    }
+
     public func initializeResult() async throws -> InitializeResult {
         try await connection.initializeResult()
     }
@@ -958,6 +966,20 @@ public extension AgentConnection {
         try await request(
             method: "git.diffSnapshot",
             params: GitDiffSnapshotParams(projectSourceID: projectSourceID, target: target)
+        )
+    }
+
+    func gitLog(projectSourceID: ProjectSourceID, baseRef: String?) async throws -> GitLogResult {
+        try await request(
+            method: "git.log",
+            params: GitLogParams(projectSourceID: projectSourceID, baseRef: baseRef)
+        )
+    }
+
+    func gitBranches(projectSourceID: ProjectSourceID) async throws -> GitBranchesResult {
+        try await request(
+            method: "git.branches",
+            params: GitSourceParams(projectSourceID: projectSourceID)
         )
     }
 

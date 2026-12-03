@@ -471,6 +471,8 @@ final class ChatWorkspaceModel {
     /// Called after the user deletes a conversation, so the window can close
     /// what belongs to it.
     @ObservationIgnored var didDeleteConversation: (ConversationID) -> Void = { _ in }
+    /// A run in any of the workspace's conversations ended, however it ended.
+    @ObservationIgnored var didEndRun: (ConversationID) -> Void = { _ in }
     /// A subagent card was clicked: show its thread in the Subagent tab.
     @ObservationIgnored var openSubagentThread: (ConversationID, String) -> Void = { _, _ in }
     /// A plan asks for approval, or Open plan was pressed: show it in the
@@ -4092,6 +4094,7 @@ final class ChatWorkspaceModel {
                 // handlers above use it to drop stale queued/update events.
                 terminalRunIDs.insert(event.runID)
                 noteRunEnded(event.runID, conversationID: event.conversationID)
+                didEndRun(event.conversationID)
                 transcriptStore(for: event.conversationID)?.endSessionActivity(event.runID)
                 liveRuns.removeValue(forKey: event.runID)
                 // Out of view, a finished run starts its conversation's idle

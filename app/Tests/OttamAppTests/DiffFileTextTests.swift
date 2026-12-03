@@ -296,20 +296,32 @@ struct DiffFileTextTests {
         #expect(store.text(for: kept, typography: .builtIn) !== keptText)
     }
 
-    @Test("a file makes room below its text for a legacy scroller, and none for an overlay one")
+    @Test("a file makes room below its text only for a legacy scroller it needs")
     func scrollerReserve() throws {
         let text = DiffFileText(file: try file(), typography: .builtIn)
-        func height(_ style: NSScroller.Style) -> CGFloat {
+        let fitting = text.metrics.gutterWidth + text.paddedWidth
+        func height(_ style: NSScroller.Style, width: CGFloat) -> CGFloat {
             let view = NSHostingView(rootView: DiffFileTextView(
                 text: text,
                 path: "A",
                 finder: DiffFindController(),
                 scrollerStyle: style
-            ))
+            ).frame(width: width))
             return view.fittingSize.height
         }
-        #expect(height(.overlay) == text.height)
-        #expect(height(.legacy) == text.height + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
+        let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        #expect(height(.overlay, width: fitting - 10) == text.height)
+        #expect(height(.legacy, width: fitting - 10) == text.height + scroller)
+        #expect(height(.legacy, width: fitting) == text.height)
+    }
+
+    @Test("a line of wide glyphs is measured, so its scroller gets room before layout finds it")
+    func wideGlyphs() throws {
+        var file = try file()
+        file.hunks[0].lines[0].content = String(repeating: "漢1", count: 40)
+        let text = DiffFileText(file: file, typography: .builtIn)
+        #expect(text.estimatedWidth >= text.string.attributedSubstring(from: text.lines[1].range).size().width)
+        #expect(text.estimatedWidth > 80 * text.metrics.characterWidth)
     }
 
     @Test("a file header's button reads the path, status and line counts it shows")

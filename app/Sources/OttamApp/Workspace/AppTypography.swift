@@ -125,8 +125,8 @@ enum AppTypography {
             case .label: 11
             case .caption: 10
             case .code: 12
-            case .codeDiff: 11.5
-            case .codeGutter: 10
+            case .codeDiff: 12
+            case .codeGutter: 11
             case .codeMeta: 10
             case .terminal: 13
             }

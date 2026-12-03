@@ -26,10 +26,10 @@ struct DiffFileTextView: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: DiffFileScrollView, context: Context) -> CGSize? {
-        CGSize(
-            width: proposal.width ?? nsView.bounds.width,
-            height: text.height + DiffFileScrollView.horizontalScrollerReserve(for: scrollerStyle)
-        )
+        let width = proposal.width ?? nsView.bounds.width
+        let scrollsSideways = text.metrics.gutterWidth + text.paddedWidth > width
+        let reserve = scrollsSideways ? DiffFileScrollView.horizontalScrollerReserve(for: scrollerStyle) : 0
+        return CGSize(width: width, height: text.height + reserve)
     }
 }
 

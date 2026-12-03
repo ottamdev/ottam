@@ -200,6 +200,9 @@ public enum AccessibilityID {
     public static let conversationTools = "conversation-tools"
     /// The Review tool's diff surface, in each of its states.
     public static let conversationToolsReview = "conversation-tools.review"
+    /// Review's header: the menu that picks what the diff compares, and Refresh.
+    public static let conversationToolsReviewTarget = "conversation-tools.review.target"
+    public static let conversationToolsReviewRefresh = "conversation-tools.review.refresh"
     /// Each expanded file in Review: one text area, labeled with its path.
     public static let conversationToolsReviewFile = "conversation-tools.review.file"
     /// The tab strip above the tools pane.
@@ -322,6 +325,8 @@ public enum AccessibilityID {
         terminalSurface,
         conversationTools,
         conversationToolsReview,
+        conversationToolsReviewTarget,
+        conversationToolsReviewRefresh,
         conversationToolsTabs,
         conversationToolsPickReview,
         conversationToolsPickTerminal,

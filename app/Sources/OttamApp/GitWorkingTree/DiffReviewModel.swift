@@ -31,7 +31,19 @@ final class DiffReviewModel {
     var selectedFilePath: String?
     var isLoading = false
     var errorText: String?
+    /// Why the last reload failed, while the diff from before it stays up.
+    private(set) var refreshError: String?
     private(set) var visibleFiles: [CoreDiffFile] = []
+
+    /// What Review compares; `show(_:)` changes it.
+    private(set) var target: ReviewTarget
+    /// What `snapshot` compares, behind `target` while a new one loads.
+    private(set) var snapshotTarget: ReviewTarget
+    /// The checkout's branches and the target base's commits, for the menu.
+    private(set) var branches: GitBranchesResult?
+    private(set) var log: GitLogResult?
+    /// Counts loads, so only the latest applies.
+    @ObservationIgnored private var loadGeneration = 0
 
     /// Each file's text, filled during view updates. File views take this
     /// directly rather than reaching through the model; see
@@ -41,8 +53,11 @@ final class DiffReviewModel {
     init(
         projectSummary: ResolvedProject? = nil,
         workspaceID: WorkspaceID? = nil,
+        target: ReviewTarget = .uncommitted,
         client: OttamCoreProcessClient
     ) {
+        self.target = target
+        snapshotTarget = target
         self.projectSummary = projectSummary
         self.workspaceID = workspaceID
         self.client = client
@@ -57,6 +72,21 @@ final class DiffReviewModel {
         if snapshot.behind > 0 { title += " ↓\(snapshot.behind)" }
         return title
     }
+
+    /// The header's branch: the snapshot's, or the checkout's when the target
+    /// failed to load.
+    var headerBranch: String? {
+        hasSnapshot ? branchTitle : branches?.currentBranch ?? branches?.detachedHead
+    }
+
+    /// Names what the diff on screen compares, so the header and the diff
+    /// change together.
+    var targetTitle: String {
+        (hasSnapshot ? snapshotTarget : target).title(in: branches)
+    }
+
+    /// Whether the diff on screen is the last target's, until this one loads.
+    var isSwitchingTarget: Bool { isLoading && hasSnapshot && snapshotTarget != target }
 
     var additions: Int { snapshot?.additions ?? 0 }
     var deletions: Int { snapshot?.deletions ?? 0 }
@@ -86,10 +116,19 @@ final class DiffReviewModel {
 
     // MARK: - Actions
 
-    func refresh() {
+    @discardableResult
+    func refresh() -> Task<Void, Never> {
         Task {
             await load()
         }
+    }
+
+    /// Compares `target` instead. The diff on screen stays up until the new
+    /// one lands.
+    @discardableResult
+    func show(_ target: ReviewTarget) -> Task<Void, Never> {
+        self.target = target
+        return refresh()
     }
 
     func openProject(path: String) async throws -> ProjectOpenPathResult {
@@ -542,36 +581,76 @@ final class DiffReviewModel {
             return
         }
 
+        loadGeneration += 1
+        let generation = loadGeneration
+        let target = target
         isLoading = true
         errorText = nil
-        let client = self.client
         let displayPath = repoDisplayPath
-        let started = Date()
         Self.logger.info(
             "loading git diff snapshot projectSourceID=\(projectSourceID.rawValue, privacy: .public) path=\(displayPath, privacy: .private)"
         )
 
+        // The diff shows as soon as it lands, without waiting for the menu.
+        async let menuLists: Void = loadMenuLists(of: projectSourceID, base: target.baseRef, generation: generation)
+        await loadSnapshot(of: projectSourceID, target: target, generation: generation)
+        await menuLists
+    }
+
+    private func loadSnapshot(of projectSourceID: ProjectSourceID, target: ReviewTarget, generation: Int) async {
+        let started = Date()
         do {
-            let snapshot = try await client.diffSnapshot(projectSourceID: projectSourceID)
+            let snapshot = try await client.diffSnapshot(projectSourceID: projectSourceID, target: target.diffTarget)
+            guard generation == loadGeneration else { return }
             isLoading = false
+            refreshError = nil
+            snapshotTarget = target
             // An unchanged tree keeps its rendered rows and highlighting.
             if snapshot != self.snapshot { apply(snapshot) }
             Self.logger.info(
                 "loaded git diff snapshot files=\(snapshot.files.count, privacy: .public) omitted=\(snapshot.omittedFiles.count, privacy: .public) additions=\(snapshot.additions, privacy: .public) deletions=\(snapshot.deletions, privacy: .public) elapsedMs=\(started.elapsedMilliseconds, privacy: .public)"
             )
         } catch {
+            guard generation == loadGeneration else { return }
             isLoading = false
+            // Review left the window; showing it loads again.
+            guard !Task.isCancelled else { return }
             Self.logger.error("failed to load git diff snapshot: \(error.localizedDescription, privacy: .private)")
-            // A failed refresh keeps the snapshot on screen; the next show
-            // retries.
-            guard snapshot == nil else { return }
-            selectedFilePath = nil
+            // A failed refresh keeps the snapshot on screen and says so.
+            // Another target's snapshot would be the wrong diff.
+            guard snapshot == nil || snapshotTarget != target else {
+                refreshError = error.localizedDescription
+                return
+            }
+            clearSnapshot()
             errorText = error.localizedDescription
+        }
+    }
+
+    /// Loads what the target menu lists. A list that fails to load keeps what
+    /// it had.
+    private func loadMenuLists(of projectSourceID: ProjectSourceID, base: String?, generation: Int) async {
+        do {
+            let branches = try await client.gitBranches(projectSourceID: projectSourceID)
+            guard generation == loadGeneration else { return }
+            self.branches = branches
+            let log: GitLogResult
+            do {
+                log = try await client.gitLog(projectSourceID: projectSourceID, baseRef: base ?? branches.baseRef)
+            } catch where base != nil {
+                // A chosen base that was deleted has no log; the checkout's own does.
+                log = try await client.gitLog(projectSourceID: projectSourceID, baseRef: branches.baseRef)
+            }
+            guard generation == loadGeneration else { return }
+            self.log = log
+        } catch {
+            Self.logger.warning("failed to list Review targets: \(error.localizedDescription, privacy: .private)")
         }
     }
 
     private func clearSnapshot() {
         snapshot = nil
+        refreshError = nil
         selectedFilePath = nil
         visibleFiles = []
         highlighter.invalidate()
