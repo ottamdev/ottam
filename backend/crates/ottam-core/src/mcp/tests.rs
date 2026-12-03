@@ -1893,10 +1893,28 @@ mod proxied {
         assert_eq!(failures.load(Ordering::SeqCst), 0);
         // A revoked Accessibility grant leaves the call succeeding, with the
         // AX error in its snapshot.
-        chat.call("degraded", json!({"text": reason}))
+        let degraded = chat
+            .call("degraded", json!({"text": reason}))
             .await
             .expect("completes");
+        assert!(
+            degraded.starts_with("Accessibility is turned off for Ottam"),
+            "{degraded}"
+        );
         assert_eq!(failures.load(Ordering::SeqCst), 1);
+        // A failure that names no grant is the driver's own, unless its
+        // permission reading shows Accessibility off.
+        let blamed = json!({"text": "the window has no readable elements"});
+        let failed = chat.call("fail", blamed.clone()).await.expect("completes");
+        assert_eq!(failed, "the window has no readable elements");
+        assert_eq!(failures.load(Ordering::SeqCst), 1);
+        chat.call("revoke", json!({})).await.expect("completes");
+        let failed = chat.call("fail", blamed).await.expect("completes");
+        assert!(
+            failed.starts_with("Accessibility is turned off for Ottam"),
+            "{failed}"
+        );
+        assert_eq!(failures.load(Ordering::SeqCst), 2);
 
         sockets.send_replace(None);
         harness.until_computer_offered(false).await;
