@@ -7,7 +7,13 @@
 //! session, relays calls to it; core starts that process on first use, and
 //! stops it when the socket changes, clears, or core shuts down. Without a
 //! socket, calls fail with [`unavailable_message`].
+//!
+//! Every call is resolved to the apps it acts on
+//! ([`super::computer_use_target`]) and passes [`ComputerConsent`] before
+//! it is relayed.
 
+use super::calls::CallOrigin;
+use super::computer_use_target::{self, App, LearnedId, LearnedIds, ListedApp, Lookup, Origin, Resolution, Targets};
 use super::managed::upstream_error;
 use super::proxy::McpEndpoint;
 use super::tokens::McpCaller;
@@ -15,11 +21,12 @@ use super::upstream::{self, ConnectionHooks, Upstream};
 use futures::future::BoxFuture;
 use ottam_protocol::McpServerID;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ListToolsResult,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -28,6 +35,9 @@ use tokio_util::sync::CancellationToken;
 
 /// The path name, which no user server may take.
 pub(crate) const COMPUTER_ROUTE: &str = "computer";
+
+/// How many drivers a call is decided against before it gives up.
+const MAX_DECISION_PASSES: usize = 3;
 
 /// The id the path checks tokens for, so only sessions given the path
 /// reach it. Stored servers' ids are UUIDs, so none collides.
@@ -105,6 +115,19 @@ fn driver_env() -> Vec<(String, String)> {
     .collect()
 }
 
+/// Whether a call may act on the apps it targets, asking the user when no
+/// rule answers. `Err` is the message the agent sees as a failed call.
+pub(crate) trait ComputerConsent: Send + Sync + 'static {
+    fn admit(&self, origin: CallOrigin, targets: Targets) -> BoxFuture<'_, Result<(), String>>;
+}
+
+enum Gate {
+    Consent(Arc<dyn ComputerConsent>),
+    /// The route tests' fixture tools are no driver's.
+    #[cfg(test)]
+    Off,
+}
+
 #[derive(Clone)]
 pub(crate) struct ComputerEndpoint {
     inner: Arc<Inner>,
@@ -114,6 +137,9 @@ struct Inner {
     server_id: McpServerID,
     driver: PathBuf,
     on_grant_failure: GrantFailureHook,
+    gate: Gate,
+    /// Ids the driver minted for the apps they belong to, from results.
+    learned: Mutex<LearnedIds>,
     state: Mutex<State>,
     /// One start at a time; later callers wait for its outcome.
     starting: tokio::sync::Mutex<()>,
@@ -138,12 +164,27 @@ struct Live {
 }
 
 impl ComputerEndpoint {
-    pub(crate) fn new(driver: PathBuf, on_grant_failure: GrantFailureHook) -> Self {
+    pub(crate) fn new(
+        driver: PathBuf,
+        on_grant_failure: GrantFailureHook,
+        consent: Arc<dyn ComputerConsent>,
+    ) -> Self {
+        Self::with_gate(driver, on_grant_failure, Gate::Consent(consent))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ungated(driver: PathBuf, on_grant_failure: GrantFailureHook) -> Self {
+        Self::with_gate(driver, on_grant_failure, Gate::Off)
+    }
+
+    fn with_gate(driver: PathBuf, on_grant_failure: GrantFailureHook, gate: Gate) -> Self {
         Self {
             inner: Arc::new(Inner {
                 server_id: computer_server_id(),
                 driver,
                 on_grant_failure,
+                gate,
+                learned: Mutex::default(),
                 state: Mutex::default(),
                 starting: tokio::sync::Mutex::new(()),
                 closed: CancellationToken::new(),
@@ -177,6 +218,7 @@ impl ComputerEndpoint {
             std::mem::take(&mut state.socket_changed).cancel();
             state.live.take()
         };
+        self.inner.forget_learned();
         stop(live).await;
     }
 
@@ -270,6 +312,9 @@ impl ComputerEndpoint {
             return Err(Box::new(connection));
         }
         let upstream = connection.upstream.clone();
+        // A new connection may front a restarted daemon, whose snapshot ids
+        // start over: an old id could name another app's snapshot.
+        self.inner.forget_learned();
         let id = self.inner.next_connection.fetch_add(1, Ordering::Relaxed);
         let stop = CancellationToken::new();
         // The watcher takes the state lock only after this section, so it
@@ -302,6 +347,102 @@ impl Inner {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn learned(&self) -> MutexGuard<'_, LearnedIds> {
+        self.learned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn forget_learned(&self) {
+        self.learned().clear();
+    }
+}
+
+/// Resolution's view of the running driver.
+struct DriverLookup<'a> {
+    inner: &'a Inner,
+    upstream: &'a Upstream,
+}
+
+impl DriverLookup<'_> {
+    /// One of the driver's own list tools, its records under `key`.
+    async fn records(&self, tool: &'static str, arguments: Map<String, Value>, key: &str) -> Result<Vec<Map<String, Value>>, String> {
+        let request = CallToolRequestParams::new(tool).with_arguments(arguments);
+        let failed = || format!("Ottam couldn't list apps to check this call against ({tool} failed).");
+        let CallToolResponse::Complete(result) = self
+            .upstream
+            .peer
+            .call_tool_once(request)
+            .await
+            .map_err(|_| failed())?
+        else {
+            return Err(failed());
+        };
+        if result.is_error == Some(true) {
+            return Err(failed());
+        }
+        let structured = result.structured_content.or_else(|| {
+            result
+                .content
+                .iter()
+                .find_map(|block| serde_json::from_str(&block.as_text()?.text).ok())
+        });
+        Ok(structured
+            .as_ref()
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|record| record.as_object().cloned())
+            .collect())
+    }
+}
+
+impl Lookup for DriverLookup<'_> {
+    fn app_for_pid(&self, pid: i64) -> Option<App> {
+        computer_use_target::app_for_pid(pid)
+    }
+
+    fn learned(&self, id: &LearnedId) -> Option<Origin> {
+        self.inner.learned().get(id)
+    }
+
+    fn pids_for_app_name<'a>(&'a self, app: &'a str) -> BoxFuture<'a, Result<Vec<i64>, String>> {
+        Box::pin(async move {
+            let mut arguments = Map::new();
+            arguments.insert("app".into(), Value::String(app.to_owned()));
+            let windows = self.records("list_windows", arguments, "windows").await?;
+            Ok(windows
+                .iter()
+                .filter_map(|window| window.get("pid").and_then(Value::as_i64))
+                .collect())
+        })
+    }
+
+    fn listed_apps(&self) -> BoxFuture<'_, Result<Vec<ListedApp>, String>> {
+        Box::pin(async move {
+            let apps = self.records("list_apps", Map::new(), "apps").await?;
+            let text = |app: &Map<String, Value>, key: &str| {
+                app.get(key).and_then(Value::as_str).map(str::to_owned)
+            };
+            Ok(apps
+                .iter()
+                .filter_map(|app| {
+                    Some(ListedApp {
+                        name: text(app, "name")?,
+                        bundle_id: text(app, "bundle_id"),
+                        launch_path: text(app, "launch_path"),
+                    })
+                })
+                .collect())
+        })
+    }
+}
+
+/// A call refused before it reached the driver, as the agent sees it.
+fn refusal(reason: String) -> CallToolResponse {
+    CallToolResult::error(vec![ContentBlock::text(reason)]).into()
 }
 
 async fn stop(live: Option<Live>) {
@@ -337,17 +478,80 @@ impl McpEndpoint for ComputerEndpoint {
 
     fn call_tool(
         &self,
-        _caller: McpCaller,
+        caller: McpCaller,
         mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> BoxFuture<'_, Result<CallToolResponse, ErrorData>> {
         Box::pin(async move {
             let cancelled = || ErrorData::internal_error("The call was cancelled", None);
-            // The agent's `_meta` describes its own session with core.
-            request.meta = None;
-            let upstream = tokio::select! {
-                upstream = self.upstream() => upstream?,
-                () = context.ct.cancelled() => return Err(cancelled()),
+            // The agent's `_meta` describes its own session with core: it
+            // names the chat to ask, and goes no further.
+            let meta = request.meta.take();
+            let meta = meta
+                .as_ref()
+                .map(|meta| &meta.0 .0)
+                .or(Some(&context.meta.0 .0));
+            let origin = CallOrigin::new(caller, meta, context.ct.clone());
+            let tool = request.name.to_string();
+            let arguments = request.arguments.clone().unwrap_or_default();
+            let consent = match &self.inner.gate {
+                Gate::Consent(consent) => Some(consent),
+                #[cfg(test)]
+                Gate::Off => None,
+            };
+            // An ask can outlast the driver (a grant change restarts it), and
+            // a new driver reuses snapshot ids for other apps: a call decided
+            // against one driver is decided again against the next, a few
+            // times at most, so a driver that keeps restarting fails the call.
+            let mut passes = 0;
+            let upstream = loop {
+                passes += 1;
+                if passes > MAX_DECISION_PASSES {
+                    return Err(ErrorData::internal_error(
+                        "Ottam's computer-use driver kept restarting while this call was checked. Try again.",
+                        None,
+                    ));
+                }
+                let upstream = tokio::select! {
+                    upstream = self.upstream() => upstream?,
+                    () = context.ct.cancelled() => return Err(cancelled()),
+                };
+                let Some(consent) = consent else { break upstream };
+                let generation = self.inner.learned().generation();
+                let lookup = DriverLookup {
+                    inner: &self.inner,
+                    upstream: &upstream,
+                };
+                let resolution = tokio::select! {
+                    resolution = computer_use_target::resolve(&tool, &arguments, &lookup) => resolution,
+                    () = context.ct.cancelled() => return Err(cancelled()),
+                };
+                tracing::info!(
+                    conversation_id = %origin.caller.conversation_id.0,
+                    tool = %tool,
+                    target = ?resolution,
+                    "computer-use call"
+                );
+                match resolution {
+                    // Nothing was decided that a new driver could change.
+                    Resolution::Untargeted => break upstream,
+                    Resolution::Unresolved(reason) => return Ok(refusal(reason)),
+                    Resolution::Targets(targets) => {
+                        if let Err(reason) = consent.admit(origin.clone(), targets).await {
+                            if context.ct.is_cancelled() {
+                                return Err(cancelled());
+                            }
+                            return Ok(refusal(reason));
+                        }
+                    }
+                }
+                let relay = tokio::select! {
+                    upstream = self.upstream() => upstream?,
+                    () = context.ct.cancelled() => return Err(cancelled()),
+                };
+                if self.inner.learned().generation() == generation {
+                    break relay;
+                }
             };
             // Dropping the request on cancel sends the driver its own
             // `notifications/cancelled`.
@@ -360,6 +564,11 @@ impl McpEndpoint for ComputerEndpoint {
                     if reports_missing_grant(&result) {
                         tracing::info!("a computer-use call reported a missing macOS grant");
                         (self.inner.on_grant_failure)();
+                    }
+                    if let (false, Some(structured)) =
+                        (result.is_error == Some(true), &result.structured_content)
+                    {
+                        self.inner.learned().learn(&tool, &arguments, structured);
                     }
                     Ok(CallToolResponse::Complete(result))
                 }

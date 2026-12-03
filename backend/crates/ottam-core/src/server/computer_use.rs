@@ -5,6 +5,13 @@
 //! and reports the daemon's private socket, driver version and Ottam's grants
 //! here. Core serves the MCP proxy's `computer` route through that socket
 //! while the switch is on; it never starts, stops, or probes the daemon.
+//!
+//! Core also owns per-app consent (`docs/architecture/backend/mcp.md`
+//! § Computer Use): the lasting rules here, and the gate in [`gate`].
+
+mod gate;
+
+pub(super) use gate::{ComputerUseGate, ConsentRun, ConsentRuns};
 
 use super::outbound::{ConnectionId, OutboundSink};
 use super::request_params::{decode_params, InvalidParamsLog};
@@ -13,24 +20,181 @@ use super::AgentServer;
 use crate::core_error::CoreError;
 use crate::mcp::GrantFailureHook;
 use crate::storage::database::recorded_transaction;
-use crate::storage::repositories::CoreSettingsRepository;
+use crate::storage::repositories::{
+    ComputerUseAppRuleRecord, ComputerUseAppRuleRepository, CoreSettingsRepository,
+};
 use crate::storage::Database;
 use ottam_protocol::{
-    ComputerUseDaemonChangedParams, ComputerUseDaemonChangedResult, ComputerUseDaemonStatus,
-    ComputerUseGetParams, ComputerUseGrantFailureParams, ComputerUseGrants, ComputerUseSetParams,
-    ComputerUseState, ProtocolNotification, ProtocolRequest, METHOD_COMPUTER_USE_GRANT_FAILURE,
-    METHOD_COMPUTER_USE_STATE_CHANGED,
+    ComputerUseAppRule, ComputerUseAppRuleKind, ComputerUseDaemonChangedParams,
+    ComputerUseDaemonChangedResult, ComputerUseDaemonStatus, ComputerUseGetParams,
+    ComputerUseGrantFailureParams, ComputerUseGrants, ComputerUseSetAppRuleParams,
+    ComputerUseSetParams, ComputerUseState, ProtocolNotification, ProtocolRequest,
+    METHOD_COMPUTER_USE_GRANT_FAILURE, METHOD_COMPUTER_USE_STATE_CHANGED,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
 const ENABLED: &str = "computerUse.enabled";
 const SHOW_AGENT_CURSOR: &str = "computerUse.showAgentCursor";
 
-/// The persisted switch, the app's last daemon report, and the revision of
-/// the last `computerUse.stateChanged`.
+/// The rule key for the desktop target: the whole screen, the frontmost
+/// app, the clipboard. No bundle id lacks a dot.
+pub(super) const DESKTOP_RULE: &str = "desktop";
+
+/// Ottam itself, `run-app.sh` instances (`dev.ottam.Ottam.dev.<id>`)
+/// included: no agent ever controls it.
+fn is_ottam(bundle_id: &str) -> bool {
+    const OTTAM: &str = "dev.ottam.Ottam";
+    bundle_id.eq_ignore_ascii_case(OTTAM)
+        || bundle_id
+            .get(..OTTAM.len() + 1)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("dev.ottam.Ottam."))
+}
+
+/// Terminal, iTerm2, Ghostty and Warp: text typed into a terminal is a
+/// shell command the harness never saw, so they start denied.
+fn is_default_denied(bundle_id: &str) -> bool {
+    const WARP: &str = "dev.warp.Warp";
+    ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty"]
+        .iter()
+        .any(|terminal| bundle_id.eq_ignore_ascii_case(terminal))
+        || bundle_id
+            .get(..WARP.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(WARP))
+}
+
+/// What the lasting rules say about a target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppVerdict {
+    /// Ottam's own: never, whatever is stored.
+    Ottam,
+    DeniedByDefault,
+    Denied,
+    Allowed,
+    Ask,
+}
+
+/// The computer-use state AgentServer and the consent gate share.
+#[derive(Clone, Default)]
+pub(super) struct ComputerUse {
+    state: Arc<Mutex<ComputerUseDaemon>>,
+    /// One rule write at a time, so the database and memory apply them in
+    /// the same order.
+    rule_writes: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ComputerUse {
+    pub(super) fn lock(&self) -> MutexGuard<'_, ComputerUseDaemon> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Restores the switch and the app rules before any request is read.
+    pub(super) async fn install(&self, database: &Database) {
+        let loaded = database
+            .run("computerUse.load", |connection| {
+                Ok((
+                    CoreSettingsRepository::get_bool(connection, ENABLED)?,
+                    CoreSettingsRepository::get_bool(connection, SHOW_AGENT_CURSOR)?,
+                    ComputerUseAppRuleRepository::list(connection)?,
+                ))
+            })
+            .await;
+        match loaded {
+            Ok((enabled, show_agent_cursor, rules)) => {
+                let mut daemon = self.lock();
+                daemon.enabled = enabled.unwrap_or(false);
+                daemon.show_agent_cursor = show_agent_cursor.unwrap_or(true);
+                daemon.app_rules = rules
+                    .into_iter()
+                    .filter_map(|record| {
+                        let rule = match record.rule.as_str() {
+                            "allow" => ComputerUseAppRuleKind::Allow,
+                            "deny" => ComputerUseAppRuleKind::Deny,
+                            _ => return None,
+                        };
+                        Some((record.bundle_id, (rule, record.decided_at)))
+                    })
+                    .collect();
+                daemon.sync_route();
+            }
+            Err(error) => {
+                tracing::warn!(%error, "computer-use settings could not be read; it stays off")
+            }
+        }
+    }
+
+    pub(super) fn subscribe(&self) -> watch::Receiver<Option<PathBuf>> {
+        self.lock().subscribe()
+    }
+
+    /// Store `rule` for `bundle_id`, or forget it, then tell every client.
+    /// Persists before it applies, so an answer survives a relaunch.
+    pub(super) async fn set_app_rule(
+        &self,
+        database: &Database,
+        outbound: Option<&OutboundSink>,
+        bundle_id: String,
+        rule: Option<ComputerUseAppRuleKind>,
+    ) -> Result<ComputerUseState, SetAppRuleError> {
+        let bundle_id = bundle_id.trim().to_owned();
+        if bundle_id.is_empty() {
+            return Err(SetAppRuleError::Invalid("an app rule needs a bundle id"));
+        }
+        if is_ottam(&bundle_id) {
+            return Err(SetAppRuleError::Invalid("Ottam can't be controlled"));
+        }
+        let _writing = self.rule_writes.lock().await;
+        let decided_at = chrono::Utc::now().timestamp_millis();
+        let key = bundle_id.clone();
+        database
+            .run("computerUse.setAppRule", move |connection| match rule {
+                Some(rule) => ComputerUseAppRuleRepository::set(
+                    connection,
+                    &ComputerUseAppRuleRecord {
+                        bundle_id: key,
+                        rule: match rule {
+                            ComputerUseAppRuleKind::Allow => "allow",
+                            ComputerUseAppRuleKind::Deny => "deny",
+                        }
+                        .to_owned(),
+                        decided_at,
+                    },
+                ),
+                None => ComputerUseAppRuleRepository::remove(connection, &key),
+            })
+            .await
+            .map_err(|error| SetAppRuleError::Storage(CoreError::from(error)))?;
+        let mut daemon = self.lock();
+        let changed = daemon.put_app_rule(bundle_id, rule.map(|rule| (rule, decided_at)));
+        // Under the lock, so clients hear changes in revision order.
+        broadcast(outbound, changed);
+        Ok(daemon.state())
+    }
+}
+
+pub(super) enum SetAppRuleError {
+    Invalid(&'static str),
+    Storage(CoreError),
+}
+
+/// Every client hears each change.
+fn broadcast(outbound: Option<&OutboundSink>, changed: Option<ComputerUseState>) {
+    let (Some(state), Some(outbound)) = (changed, outbound) else {
+        return;
+    };
+    let notification = ProtocolNotification::new(METHOD_COMPUTER_USE_STATE_CHANGED, state);
+    if let Ok(value) = serde_json::to_value(notification) {
+        let _ = outbound.notify(value);
+    }
+}
+
+/// The persisted switch and app rules, the app's last daemon report, and
+/// the revision of the last `computerUse.stateChanged`.
 pub(super) struct ComputerUseDaemon {
     socket: Option<PathBuf>,
     /// The socket the MCP proxy's `computer` route serves through: the
@@ -40,6 +204,8 @@ pub(super) struct ComputerUseDaemon {
     show_agent_cursor: bool,
     /// None until an app reports: the CLI and a spawned core never do.
     host: Option<HostReport>,
+    /// Lasting answers by bundle id (or [`DESKTOP_RULE`]), with when.
+    app_rules: BTreeMap<String, (ComputerUseAppRuleKind, i64)>,
     revision: u64,
 }
 
@@ -58,32 +224,42 @@ impl Default for ComputerUseDaemon {
             enabled: false,
             show_agent_cursor: true,
             host: None,
+            app_rules: BTreeMap::new(),
             revision: 0,
         }
     }
 }
 
 impl ComputerUseDaemon {
-    /// Restores the switch before any request is read.
-    pub(super) async fn install(&mut self, database: &Database) {
-        let loaded = database
-            .run("computerUse.load", |connection| {
-                Ok((
-                    CoreSettingsRepository::get_bool(connection, ENABLED)?,
-                    CoreSettingsRepository::get_bool(connection, SHOW_AGENT_CURSOR)?,
-                ))
-            })
-            .await;
-        match loaded {
-            Ok((enabled, show_agent_cursor)) => {
-                self.enabled = enabled.unwrap_or(false);
-                self.show_agent_cursor = show_agent_cursor.unwrap_or(true);
-                self.sync_route();
-            }
-            Err(error) => {
-                tracing::warn!(%error, "computer-use switch could not be read; it stays off")
-            }
+    /// Ottam's own deny first, then a stored rule, then a default deny.
+    pub(super) fn verdict(&self, key: &str) -> AppVerdict {
+        if is_ottam(key) {
+            return AppVerdict::Ottam;
         }
+        match self.app_rules.get(key) {
+            Some((ComputerUseAppRuleKind::Allow, _)) => AppVerdict::Allowed,
+            Some((ComputerUseAppRuleKind::Deny, _)) => AppVerdict::Denied,
+            None if is_default_denied(key) => AppVerdict::DeniedByDefault,
+            None => AppVerdict::Ask,
+        }
+    }
+
+    /// Answers the new state when anything changed.
+    fn put_app_rule(
+        &mut self,
+        key: String,
+        rule: Option<(ComputerUseAppRuleKind, i64)>,
+    ) -> Option<ComputerUseState> {
+        let previous = match rule {
+            Some(rule) => self.app_rules.insert(key.clone(), rule),
+            None => self.app_rules.remove(&key),
+        };
+        // A new decided_at alone is a change too: clients show it.
+        if previous == rule {
+            return None;
+        }
+        tracing::info!(bundle_id = %key, rule = ?rule.map(|(kind, _)| kind), "computer-use app rule changed");
+        Some(self.changed())
     }
 
     #[cfg(test)]
@@ -133,6 +309,15 @@ impl ComputerUseDaemon {
             driver_version: host.and_then(|host| host.driver_version.clone()),
             grants: host.map(|host| host.grants).unwrap_or_default(),
             route_available: self.route_available(),
+            app_rules: self
+                .app_rules
+                .iter()
+                .map(|(bundle_id, (rule, decided_at))| ComputerUseAppRule {
+                    bundle_id: bundle_id.clone(),
+                    rule: *rule,
+                    decided_at: *decided_at,
+                })
+                .collect(),
         }
     }
 
@@ -201,23 +386,13 @@ impl AgentServer {
                 Ok(params) => params,
                 Err(response) => return response,
             };
-        match self.computer_use.report(origin, params) {
+        let mut daemon = self.computer_use.lock();
+        match daemon.report(origin, params) {
             Ok(changed) => {
-                self.broadcast_computer_use(changed);
+                broadcast(self.transcript_outbound.as_ref(), changed);
                 success_response(request.id, ComputerUseDaemonChangedResult {})
             }
             Err(message) => error_response(request.id, -32602, message),
-        }
-    }
-
-    /// Every client hears each change, in revision order.
-    fn broadcast_computer_use(&self, changed: Option<ComputerUseState>) {
-        let (Some(state), Some(outbound)) = (changed, &self.transcript_outbound) else {
-            return;
-        };
-        let notification = ProtocolNotification::new(METHOD_COMPUTER_USE_STATE_CHANGED, state);
-        if let Ok(value) = serde_json::to_value(notification) {
-            let _ = outbound.notify(value);
         }
     }
 
@@ -241,7 +416,32 @@ impl AgentServer {
         {
             return response;
         }
-        success_response(request.id, self.computer_use.state())
+        success_response(request.id, self.computer_use.lock().state())
+    }
+
+    pub(super) async fn handle_computer_use_set_app_rule(
+        &mut self,
+        request: ProtocolRequest<Value>,
+    ) -> Value {
+        let params =
+            match decode_params::<ComputerUseSetAppRuleParams>(&request, InvalidParamsLog::Warn) {
+                Ok(params) => params,
+                Err(response) => return response,
+            };
+        match self
+            .computer_use
+            .set_app_rule(
+                &self.database,
+                self.transcript_outbound.as_ref(),
+                params.bundle_id,
+                params.rule,
+            )
+            .await
+        {
+            Ok(state) => success_response(request.id, state),
+            Err(SetAppRuleError::Invalid(message)) => error_response(request.id, -32602, message),
+            Err(SetAppRuleError::Storage(error)) => core_error_response(request.id, -32000, error),
+        }
     }
 
     /// Persists before it applies, so a change the app acts on survives a
@@ -255,10 +455,13 @@ impl AgentServer {
             Ok(params) => params,
             Err(response) => return response,
         };
-        let enabled = params.enabled.unwrap_or(self.computer_use.enabled);
-        let show_agent_cursor = params
-            .show_agent_cursor
-            .unwrap_or(self.computer_use.show_agent_cursor);
+        let (enabled, show_agent_cursor) = {
+            let daemon = self.computer_use.lock();
+            (
+                params.enabled.unwrap_or(daemon.enabled),
+                params.show_agent_cursor.unwrap_or(daemon.show_agent_cursor),
+            )
+        };
         let result = self
             .database
             .run("computerUse.set", move |connection| {
@@ -270,9 +473,10 @@ impl AgentServer {
             .await;
         match result {
             Ok(()) => {
-                let changed = self.computer_use.apply(enabled, show_agent_cursor);
-                self.broadcast_computer_use(changed);
-                success_response(request.id, self.computer_use.state())
+                let mut daemon = self.computer_use.lock();
+                let changed = daemon.apply(enabled, show_agent_cursor);
+                broadcast(self.transcript_outbound.as_ref(), changed);
+                success_response(request.id, daemon.state())
             }
             Err(error) => core_error_response(request.id, -32000, CoreError::from(error)),
         }

@@ -123,6 +123,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         computer_use_set_response_fixture,
         computer_use_state_changed_notification_fixture,
         computer_use_grant_failure_notification_fixture,
+        computer_use_set_app_rule_request_fixture,
+        computer_use_set_app_rule_response_fixture,
         runtime_install_request_fixture,
         runtime_install_response_fixture,
         runtime_install_cancel_request_fixture,

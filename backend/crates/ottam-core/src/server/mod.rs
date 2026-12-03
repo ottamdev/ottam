@@ -180,7 +180,7 @@ pub struct AgentServer {
     /// Servers, upstream connections, and proxy paths; set once `serve` has
     /// an outbound sink for their state notifications.
     mcp: Option<crate::mcp::McpService>,
-    computer_use: computer_use::ComputerUseDaemon,
+    computer_use: computer_use::ComputerUse,
 }
 
 #[derive(Clone, Default)]
@@ -255,7 +255,7 @@ impl AgentServer {
             deferred: None,
             worktree_lane: None,
             attachment_sweeps: AttachmentSweeps::default(),
-            computer_use: computer_use::ComputerUseDaemon::default(),
+            computer_use: computer_use::ComputerUse::default(),
         }
     }
 
@@ -373,10 +373,18 @@ impl AgentServer {
                 }));
                 service.serve_ottam(bridge.ottam_tools());
                 if let Some(driver) = crate::mcp::bundled_driver() {
+                    let gate = computer_use::ComputerUseGate::new(
+                        self.computer_use.clone(),
+                        self.database.clone(),
+                        self.transcript_outbound.clone(),
+                        bridge.consent_runs(),
+                        bridge.question_broker(),
+                    );
                     service.serve_computer(
                         self.computer_use.subscribe(),
                         driver,
                         Self::computer_use_grant_failure_hook(outbound.clone()),
+                        Arc::new(gate),
                     );
                 }
                 bridge.install_mcp(service.clone());
@@ -735,6 +743,9 @@ impl AgentServer {
         }
         if request.method == ottam_protocol::METHOD_COMPUTER_USE_SET {
             return Some(self.handle_computer_use_set(request).await);
+        }
+        if request.method == ottam_protocol::METHOD_COMPUTER_USE_SET_APP_RULE {
+            return Some(self.handle_computer_use_set_app_rule(request).await);
         }
         if request.method.starts_with("agent.") {
             return self.handle_agent_request(origin, request);

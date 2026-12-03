@@ -1,5 +1,6 @@
 mod agent_instances;
 mod attachments;
+mod computer_use_app_rules;
 mod conversations;
 mod core_settings;
 mod mcp_servers;
@@ -15,6 +16,7 @@ pub use attachments::{
     AttachmentRepository, CreateAttachmentParams, MAX_ATTACHMENTS_PER_MESSAGE,
     MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES_PER_MESSAGE,
 };
+pub use computer_use_app_rules::{ComputerUseAppRuleRecord, ComputerUseAppRuleRepository};
 pub use conversations::{
     ConversationCreateRecord, ConversationDeletion, ConversationListRecord, ConversationRepository,
     ConversationRootSelection, CreateConversationParams, DelegationLink, InitialMessage,

@@ -48,6 +48,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 mod autonomous;
+mod consent;
 mod delegation;
 
 pub(super) use autonomous::{FollowUpActivity, FollowUpAttribution};

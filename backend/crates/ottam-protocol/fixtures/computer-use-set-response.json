@@ -9,6 +9,7 @@
       "accessibility": "unknown",
       "screenRecording": "unknown"
     },
-    "routeAvailable": false
+    "routeAvailable": false,
+    "appRules": []
   }
 }

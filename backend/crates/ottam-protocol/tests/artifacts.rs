@@ -283,10 +283,29 @@ fn generated_computer_use_fixtures_match_types() {
             "fixtures/computer-use-grant-failure-notification.json",
             serde_json::to_value(computer_use_grant_failure_notification_fixture()).unwrap(),
         ),
+        (
+            "fixtures/computer-use-set-app-rule-request.json",
+            serde_json::to_value(computer_use_set_app_rule_request_fixture()).unwrap(),
+        ),
+        (
+            "fixtures/computer-use-set-app-rule-response.json",
+            serde_json::to_value(computer_use_set_app_rule_response_fixture()).unwrap(),
+        ),
     ];
     for (path, expected) in fixtures {
         assert_fixture_matches(path, &expected);
     }
+    let revoke: ComputerUseSetAppRuleParams =
+        serde_json::from_str(r#"{"bundleId":"com.apple.calculator"}"#).unwrap();
+    assert_eq!(revoke.rule, None);
+    // A state from a core before app rules reads as having none.
+    let older: ComputerUseState = serde_json::from_value(serde_json::json!({
+        "revision": 1, "enabled": false, "showAgentCursor": true, "daemon": "off",
+        "grants": {"accessibility": "unknown", "screenRecording": "unknown"},
+        "routeAvailable": false
+    }))
+    .unwrap();
+    assert!(older.app_rules.is_empty());
     let set: ComputerUseSetParams = serde_json::from_str(r#"{"showAgentCursor":false}"#).unwrap();
     assert_eq!(set.enabled, None);
     assert_eq!(set.show_agent_cursor, Some(false));

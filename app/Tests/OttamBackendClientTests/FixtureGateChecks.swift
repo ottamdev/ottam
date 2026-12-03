@@ -293,6 +293,8 @@ struct FixtureGateChecks {
             response("computer-use-get-response.json", ComputerUseState.self),
             request("computer-use-set-request.json", ComputerUseSetParams.self),
             response("computer-use-set-response.json", ComputerUseState.self),
+            request("computer-use-set-app-rule-request.json", ComputerUseSetAppRuleParams.self),
+            response("computer-use-set-app-rule-response.json", ComputerUseState.self),
             notification("computer-use-state-changed-notification.json", ComputerUseState.self),
             notification("computer-use-grant-failure-notification.json", ComputerUseGrantFailureParams.self),
             // Managed Node runtime

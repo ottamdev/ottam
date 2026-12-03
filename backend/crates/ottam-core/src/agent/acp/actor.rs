@@ -783,6 +783,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                             }
                             _ => HarnessPermissionOptionKind::Other,
                         },
+                        outcome_label: None,
                     })
                     .collect::<Vec<_>>();
                 let allowed_option_ids = options
@@ -810,6 +811,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                     options,
                     withdrawn: withdrawn.clone(),
                     auto_approvable,
+                    consent_gate: false,
                 };
                 connection.spawn(async move {
                     // Requests wait without a timeout, so an agent withdrawing

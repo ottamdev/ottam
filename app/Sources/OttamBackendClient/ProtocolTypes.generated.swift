@@ -721,6 +721,11 @@ public enum ComputerUseDaemonStatus: String, Codable, Equatable, Sendable {
     case failed
 }
 
+public enum ComputerUseAppRuleKind: String, Codable, Equatable, Sendable {
+    case allow
+    case deny
+}
+
 public enum RuntimeInstallPhase: String, Codable, Equatable, Sendable {
     case extracting
     case ready
@@ -3923,6 +3928,8 @@ public struct ComputerUseState: Codable, Equatable, Sendable {
     public var grants: ComputerUseGrants
     /// Whether agents can be offered the `computer` route: it is on and the app reported a live daemon. A missing grant leaves it available; calls then fail saying which grant.
     public var routeAvailable: Bool
+    /// The apps the user answered for once and for all, by bundle id. Ottam's own apps and the terminals' default deny are not listed.
+    public var appRules: [ComputerUseAppRule]
 
     public init(
         revision: UInt64,
@@ -3932,7 +3939,8 @@ public struct ComputerUseState: Codable, Equatable, Sendable {
         failure: String? = nil,
         driverVersion: String? = nil,
         grants: ComputerUseGrants,
-        routeAvailable: Bool
+        routeAvailable: Bool,
+        appRules: [ComputerUseAppRule]
     ) {
         self.revision = revision
         self.enabled = enabled
@@ -3942,6 +3950,45 @@ public struct ComputerUseState: Codable, Equatable, Sendable {
         self.driverVersion = driverVersion
         self.grants = grants
         self.routeAvailable = routeAvailable
+        self.appRules = appRules
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case revision
+        case enabled
+        case showAgentCursor
+        case daemon
+        case failure
+        case driverVersion
+        case grants
+        case routeAvailable
+        case appRules
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try container.decode(UInt64.self, forKey: .revision)
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        showAgentCursor = try container.decode(Bool.self, forKey: .showAgentCursor)
+        daemon = try container.decode(ComputerUseDaemonStatus.self, forKey: .daemon)
+        failure = try container.decodeIfPresent(String.self, forKey: .failure)
+        driverVersion = try container.decodeIfPresent(String.self, forKey: .driverVersion)
+        grants = try container.decode(ComputerUseGrants.self, forKey: .grants)
+        routeAvailable = try container.decode(Bool.self, forKey: .routeAvailable)
+        appRules = try container.decodeIfPresent([ComputerUseAppRule].self, forKey: .appRules) ?? []
+    }
+}
+
+public struct ComputerUseAppRule: Codable, Equatable, Sendable {
+    public var bundleId: String
+    public var rule: ComputerUseAppRuleKind
+    /// Unix milliseconds.
+    public var decidedAt: Int
+
+    public init(bundleId: String, rule: ComputerUseAppRuleKind, decidedAt: Int) {
+        self.bundleId = bundleId
+        self.rule = rule
+        self.decidedAt = decidedAt
     }
 }
 
@@ -3959,6 +4006,16 @@ public struct ComputerUseSetParams: Codable, Equatable, Sendable {
 public struct ComputerUseGrantFailureParams: Codable, Equatable, Sendable {
 
     public init() {}
+}
+
+public struct ComputerUseSetAppRuleParams: Codable, Equatable, Sendable {
+    public var bundleId: String
+    public var rule: ComputerUseAppRuleKind?
+
+    public init(bundleId: String, rule: ComputerUseAppRuleKind? = nil) {
+        self.bundleId = bundleId
+        self.rule = rule
+    }
 }
 
 public struct AgentUninstallParams: Codable, Equatable, Sendable {

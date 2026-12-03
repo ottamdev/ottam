@@ -310,6 +310,11 @@ impl AgentRuntimeBridge {
         self.permission_broker.clone()
     }
 
+    /// Finds the turn a `computer` call belongs to, for the consent gate.
+    pub(super) fn consent_runs(&self) -> Arc<dyn super::computer_use::ConsentRuns> {
+        self.conversation.consent_runs()
+    }
+
     /// Give the bridge the terminal capability a `clientTerminal` sign-in needs.
     /// Called once, when the terminal manager is built.
     pub(super) fn install_sign_in(&self, terminals: Arc<dyn AuthTerminalHost>) {

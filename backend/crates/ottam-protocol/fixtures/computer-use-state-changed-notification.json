@@ -11,6 +11,13 @@
       "accessibility": "granted",
       "screenRecording": "granted"
     },
-    "routeAvailable": false
+    "routeAvailable": false,
+    "appRules": [
+      {
+        "bundleId": "com.apple.Terminal",
+        "rule": "deny",
+        "decidedAt": 1796000000000
+      }
+    ]
   }
 }

@@ -34,6 +34,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    computer_use_app_rules (bundle_id) {
+        bundle_id -> Text,
+        rule -> Text,
+        decided_at -> BigInt,
+    }
+}
+
+diesel::table! {
     conversation_attachments (id) {
         id -> Text,
         workspace_id -> Text,
@@ -387,6 +395,7 @@ diesel::joinable!(workspace_projects -> workspaces (workspace_id));
 diesel::allow_tables_to_appear_in_same_query!(
     agent_instances,
     agent_sessions,
+    computer_use_app_rules,
     conversation_attachments,
     conversation_messages,
     conversation_projects,

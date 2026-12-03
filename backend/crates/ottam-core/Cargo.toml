@@ -80,6 +80,9 @@ zstd = "0.13"
 # lock file through native-tls; other platforms keep them in memory.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# Reads the bundle id of the app a computer-use call targets. Already in the
+# lock file through security-framework.
+core-foundation = "0.10"
 
 [dev-dependencies]
 # Turns off SQLite's memory statistics before the unit-test binary's first

@@ -4,6 +4,7 @@
 
 mod calls;
 mod computer;
+mod computer_use_target;
 mod config;
 mod ottam;
 mod entries;
@@ -20,7 +21,9 @@ mod upstream;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use computer::{bundled_driver, GrantFailureHook};
+pub(crate) use calls::CallOrigin;
+pub(crate) use computer::{bundled_driver, ComputerConsent, GrantFailureHook};
+pub(crate) use computer_use_target::Targets as ComputerTargets;
 pub(crate) use config::McpServers;
 pub(crate) use ottam::{OttamTools, DelegateRequest, DelegationTargets};
 pub(crate) use oauth::redirect_port;

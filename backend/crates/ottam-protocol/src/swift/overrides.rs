@@ -185,6 +185,8 @@ pub const TYPE_FIELD_ID_TYPES: &[(&str, &str, &str)] = &[
 /// `*ID`-suffixed fields that really are plain strings on the Swift side
 /// (adapter-defined or cross-object references without a newtype).
 pub const PLAIN_STRING_ID_FIELDS: &[&str] = &[
+    // A macOS app's bundle identifier.
+    "bundleId",
     "harnessID",
     "itemID",
     "payloadID",

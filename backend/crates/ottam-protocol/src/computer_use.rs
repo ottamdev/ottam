@@ -6,6 +6,7 @@ pub const METHOD_COMPUTER_USE_GET: &str = "computerUse.get";
 pub const METHOD_COMPUTER_USE_SET: &str = "computerUse.set";
 pub const METHOD_COMPUTER_USE_STATE_CHANGED: &str = "computerUse.stateChanged";
 pub const METHOD_COMPUTER_USE_GRANT_FAILURE: &str = "computerUse.grantFailure";
+pub const METHOD_COMPUTER_USE_SET_APP_RULE: &str = "computerUse.setAppRule";
 
 /// The app reports the computer-use daemon it owns: the absolute path of the
 /// daemon's private socket while it accepts connections, or none once it
@@ -69,6 +70,38 @@ pub struct ComputerUseState {
     /// app reported a live daemon. A missing grant leaves it available; calls
     /// then fail saying which grant.
     pub route_available: bool,
+    /// The apps the user answered for once and for all, by bundle id. Ottam's
+    /// own apps and the terminals' default deny are not listed.
+    #[serde(default)]
+    pub app_rules: Vec<ComputerUseAppRule>,
+}
+
+/// A lasting answer for one app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUseAppRule {
+    pub bundle_id: String,
+    pub rule: ComputerUseAppRuleKind,
+    /// Unix milliseconds.
+    pub decided_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ComputerUseAppRuleKind {
+    Allow,
+    Deny,
+}
+
+/// Store a lasting answer for an app, or with no `rule` forget it, so the
+/// next call asks again (or meets its default deny). Ottam's own apps can't
+/// be given a rule. Answers with the state after the change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComputerUseSetAppRuleParams {
+    pub bundle_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<ComputerUseAppRuleKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
