@@ -78,9 +78,11 @@ final class DiffFileText {
     let string: NSAttributedString
     let lines: [Line]
     let metrics: DiffTextMetrics
-    /// The longest line's width, from the code font's advance; wide glyphs
-    /// can run past it.
+    /// The longest line's width, from the code font's advance, or measured
+    /// where a line may hold wider glyphs than the code font's.
     let estimatedWidth: CGFloat
+    /// The longest line's width with the insets on both sides of it.
+    var paddedWidth: CGFloat { estimatedWidth + 2 * DiffTextMetrics.textInset }
 
     init(file: CoreDiffFile, typography: AppTypography.Resolution) {
         self.typography = typography
@@ -97,6 +99,7 @@ final class DiffFileText {
         var lines: [Line] = []
         lines.reserveCapacity(rows.count)
         var widestColumns = 0
+        var widestMeasured: CGFloat = 0
         for (index, row) in rows.enumerated() {
             if index > 0 {
                 text.append(NSAttributedString(string: "\n", attributes: metrics.codeAttributes(color: ReviewColors.primaryTextNS)))
@@ -123,7 +126,11 @@ final class DiffFileText {
                     SyntaxHighlighter.highlight(content, at: range, in: text, language: language, kind: line.kind)
                 }
                 lines.append(Line(kind: .diff(line.kind), oldLine: line.oldLine, newLine: line.newLine, range: range))
-                widestColumns = max(widestColumns, Self.columns(content))
+                if content.utf8.count == content.utf16.count {
+                    widestColumns = max(widestColumns, Self.columns(content))
+                } else {
+                    widestMeasured = max(widestMeasured, text.attributedSubstring(from: range).size().width)
+                }
             }
         }
         text.endEditing()
@@ -131,7 +138,7 @@ final class DiffFileText {
         string = text
         self.lines = lines
         self.metrics = metrics
-        estimatedWidth = ceil(CGFloat(widestColumns) * metrics.characterWidth)
+        estimatedWidth = ceil(max(CGFloat(widestColumns) * metrics.characterWidth, widestMeasured))
     }
 
     /// The text's height: every line is exactly one line tall.

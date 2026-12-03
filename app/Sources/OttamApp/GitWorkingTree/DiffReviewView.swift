@@ -224,6 +224,7 @@ private struct FileBodyCard: View {
     var body: some View {
         FileDiffBody(highlighter: model.highlighter, file: file, finder: finder)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
             .background(ReviewColors.editorBackground)
             .clipShape(shape)
             .overlay {
