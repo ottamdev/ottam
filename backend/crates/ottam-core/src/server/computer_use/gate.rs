@@ -292,10 +292,6 @@ impl ComputerConsent for ComputerUseGate {
     fn admit(&self, origin: CallOrigin, targets: ComputerTargets) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(self.admit_targets(origin, targets))
     }
-
-    fn accessibility_off(&self) -> bool {
-        self.rules.lock().accessibility_off()
-    }
 }
 
 #[cfg(test)]

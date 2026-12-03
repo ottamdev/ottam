@@ -24,12 +24,13 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{json, Value};
 use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 /// How many `slow` calls the client cancelled before they finished.
 static CANCELLED: AtomicU64 = AtomicU64::new(0);
+static REVOKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 struct Fixture;
@@ -42,6 +43,9 @@ const TOOLS: &[(&str, &str, Option<&str>)] = &[
         "succeeds with its text as structured degraded_reason",
         Some("text"),
     ),
+    ("fail", "fails with its text", Some("text")),
+    ("revoke", "turns check_permissions' Accessibility off", None),
+    ("check_permissions", "returns the Accessibility reading", None),
     ("pid", "returns the server's process id", None),
     (
         "garble",
@@ -153,6 +157,15 @@ impl ServerHandler for Fixture {
             "echo" => text(string("text")),
             "degraded" => Ok(CallToolResult::structured(
                 json!({"tree": [], "degraded_reason": string("text")}),
+            )
+            .into()),
+            "fail" => Ok(CallToolResult::error(vec![ContentBlock::text(string("text"))]).into()),
+            "revoke" => {
+                REVOKED.store(true, Ordering::SeqCst);
+                text("ok")
+            }
+            "check_permissions" => Ok(CallToolResult::structured(
+                json!({"accessibility": !REVOKED.load(Ordering::SeqCst)}),
             )
             .into()),
             "pid" => text(std::process::id().to_string()),

@@ -161,8 +161,9 @@ snapshot's `degraded_reason` (in `run_steps`, the closing observation's), so
 core reads that field as well as a refusal's first text. It never reads other
 text or a tree, which carry what is on screen. A failed capture alone doesn't
 count: a window's state causes it too, and each match can restart the daemon.
-A `run_steps` without an observation drops the reason, so any failed call
-counts while the app reports Accessibility off.
+A `run_steps` without an observation drops the reason, so after any other
+failed call core asks the driver's `check_permissions` whether Accessibility is
+off.
 
 ### Per-App Consent
 

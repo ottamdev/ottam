@@ -27,9 +27,9 @@ use crate::storage::Database;
 use ottam_protocol::{
     ComputerUseAppRule, ComputerUseAppRuleKind, ComputerUseDaemonChangedParams,
     ComputerUseDaemonChangedResult, ComputerUseDaemonStatus, ComputerUseGetParams,
-    ComputerUseGrant, ComputerUseGrantFailureParams, ComputerUseGrants,
-    ComputerUseSetAppRuleParams, ComputerUseSetParams, ComputerUseState, ProtocolNotification,
-    ProtocolRequest, METHOD_COMPUTER_USE_GRANT_FAILURE, METHOD_COMPUTER_USE_STATE_CHANGED,
+    ComputerUseGrantFailureParams, ComputerUseGrants, ComputerUseSetAppRuleParams,
+    ComputerUseSetParams, ComputerUseState, ProtocolNotification, ProtocolRequest,
+    METHOD_COMPUTER_USE_GRANT_FAILURE, METHOD_COMPUTER_USE_STATE_CHANGED,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -284,12 +284,6 @@ impl ComputerUseDaemon {
         self.enabled && self.socket.is_some()
     }
 
-    fn accessibility_off(&self) -> bool {
-        self.host
-            .as_ref()
-            .is_some_and(|host| host.grants.accessibility == ComputerUseGrant::NotGranted)
-    }
-
     fn sync_route(&self) {
         let route = self.socket.clone().filter(|_| self.route_available());
         self.route.send_if_modified(|current| {
@@ -498,6 +492,7 @@ impl AgentServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ottam_protocol::ComputerUseGrant;
 
     fn params(socket: Option<&str>) -> ComputerUseDaemonChangedParams {
         ComputerUseDaemonChangedParams {
@@ -602,21 +597,15 @@ mod tests {
         assert!(ready.route_available);
         assert_eq!(ready.driver_version.as_deref(), Some("0.70.7"));
         assert_eq!(ready.grants.screen_recording, ComputerUseGrant::NotGranted);
-        assert!(!daemon.accessibility_off());
         daemon
             .report(
                 ConnectionId::Primary,
                 ComputerUseDaemonChangedParams {
                     failure: Some("exited".into()),
-                    grants: Some(ComputerUseGrants {
-                        accessibility: ComputerUseGrant::NotGranted,
-                        screen_recording: ComputerUseGrant::Granted,
-                    }),
                     ..Default::default()
                 },
             )
             .unwrap();
-        assert!(daemon.accessibility_off());
         let failed = daemon.state();
         assert_eq!(failed.daemon, ComputerUseDaemonStatus::Failed);
         assert_eq!(failed.failure.as_deref(), Some("exited"));
