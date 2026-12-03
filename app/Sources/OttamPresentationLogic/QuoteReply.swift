@@ -79,7 +79,7 @@ public enum QuoteReply {
         let note = comment.comment.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty else { return nil }
         // A code span, so a path's underscores are not emphasis.
-        var place = "`\(location.label)`"
+        var place = MarkdownFence.span(location.label)
         if location.side == .old { place += " (removed lines)" }
         if let commit = location.commit { place += " in commit `\(commit.prefix(12))`" }
         var snippet = comment.quote

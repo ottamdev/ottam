@@ -92,6 +92,7 @@ final class DiffFileScrollView: NSScrollView {
         textView.setAccessibilityLabel(path)
         guard textView.diffText !== text else { return }
         textView.show(text)
+        gutter.cancelDrag()
         markLines(nil)
         if gutter.ruleThickness != text.metrics.gutterWidth {
             gutter.ruleThickness = text.metrics.gutterWidth
@@ -575,6 +576,11 @@ final class DiffGutterView: NSRulerView {
         guard let textView, let text = textView.diffText, !text.lines.isEmpty else { return nil }
         let y = textView.convert(event.locationInWindow, from: nil).y
         return min(text.lines.count - 1, max(0, Int(floor(y / text.metrics.lineHeight))))
+    }
+
+    /// Forgets a drag whose anchor counts lines of text no longer shown.
+    func cancelDrag() {
+        dragAnchor = nil
     }
 
     override func mouseDown(with event: NSEvent) {

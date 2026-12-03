@@ -347,6 +347,9 @@ struct DiffFileTextTests {
         #expect(text.lineIndex(of: comment(removed)) == 2)
         let moved = QuoteReply.Comment(quote: "+gone", comment: "why?", location: mixed.location)
         #expect(text.lineIndex(of: moved) == nil)
+        // The line it began on now reads like a later one it quoted.
+        let shifted = QuoteReply.Comment(quote: "+gone\n+let b = 3", comment: "why?", location: mixed.location)
+        #expect(text.lineIndex(of: shifted) == nil)
     }
 
     private func mouse(_ type: NSEvent.EventType, line: Int, in file: DiffFileScrollView) throws -> NSEvent {
@@ -378,6 +381,12 @@ struct DiffFileTextTests {
         file.closeCommentPopover()
         #expect(!file.isCommenting)
         #expect(file.textView.markedLines == nil)
+
+        // A refresh that shortens the file mid-drag ends the drag.
+        gutter.mouseDown(with: try mouse(.leftMouseDown, line: 9, in: file))
+        file.show(DiffFileText(file: try self.file(), typography: .builtIn), path: "A.swift", finder: DiffFindController())
+        gutter.mouseUp(with: try mouse(.leftMouseUp, line: 2, in: file))
+        #expect(!file.isCommenting)
     }
 
     @Test("a selection's lines take a comment from the menu item's action")

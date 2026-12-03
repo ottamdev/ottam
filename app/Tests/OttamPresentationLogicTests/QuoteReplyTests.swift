@@ -63,6 +63,16 @@ import Testing
             == "`a.md:L3` (removed lines) in commit `3f0f8ad1c2b3`\n````diff\n-a ``` b\n````\n\nkeep")
     }
 
+    @Test func aPathWithBackticksStaysOneCodeSpan() {
+        func place(_ path: String) -> String? {
+            QuoteReply.messageBody(for: .init(
+                quote: "+a", comment: "ok", location: .init(path: path, lines: 3...3, side: .new)
+            ))?.components(separatedBy: "\n").first
+        }
+        #expect(place("a`b.md") == "``a`b.md:L3``")
+        #expect(place("`a.md") == "`` `a.md:L3 ``")
+    }
+
     @Test func aCommentSavedBeforeLineCommentsStillDecodes() throws {
         let json = #"{"id": "6F1B1F0A-6C0B-4B43-9B3C-0D8E6E1B7C11", "quote": "one", "comment": "ok"}"#
         let comment = try JSONDecoder().decode(QuoteReply.Comment.self, from: Data(json.utf8))

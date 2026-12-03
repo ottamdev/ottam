@@ -64,9 +64,10 @@ extension DiffFileText {
                   (location.side == .old ? $0.oldLine : $0.newLine) == location.lines.lowerBound
               })
         else { return nil }
-        let content = content(of: index)
-        let stillCited = comment.quote.components(separatedBy: "\n").contains { $0.dropFirst() == content }
-        return stillCited ? index : nil
+        // The first quoted line that counts in the cited version of the file.
+        let markers = location.side == .old ? "-" : "+ "
+        let cited = comment.quote.components(separatedBy: "\n").first { $0.first.map(markers.contains) == true }
+        return cited?.dropFirst() == content(of: index)[...] ? index : nil
     }
 
     private func content(of index: Int) -> String {

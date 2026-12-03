@@ -256,6 +256,11 @@ private struct ChatRoundedComposer: View {
     /// landing has none.
     private var comments: [QuoteReply.Comment] { model.stagedComments(in: contextID) }
 
+    /// Whether the model still targets this composer's conversation. A send
+    /// runs a turn after its gesture, and the model sends to the selection, so
+    /// comments could otherwise follow a switch into another conversation.
+    private var isSelected: Bool { contextID == nil || contextID == model.selectedConversationID }
+
     private var canSend: Bool {
         guard model.canSubmit, pendingIngests == 0 else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -688,7 +693,7 @@ private struct ChatRoundedComposer: View {
             // even though the message was queued.
             Task { @MainActor in
                 let queued = comments
-                guard model.enqueue(
+                guard isSelected, model.enqueue(
                     draft,
                     quotes: queued,
                     attachments: attachments
@@ -726,7 +731,7 @@ private struct ChatRoundedComposer: View {
         let handsOffFocus = autoFocus && isEditorFocused
         model.handOffComposerFocus(handsOffFocus)
         Task {
-            if await model.submit(messageText, attachments: sent, backend: backend) {
+            if isSelected, await model.submit(messageText, attachments: sent, backend: backend) {
                 draft = ""
                 model.unstageComments(sentComments, in: contextID)
                 attachments.removeAll { sent.contains($0) }
