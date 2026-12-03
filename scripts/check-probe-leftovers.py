@@ -100,7 +100,12 @@ def listing(harness: str, home: Path) -> list[str]:
         pending = [(root, 1)]
         while pending:
             parent, level = pending.pop()
-            for child in parent.iterdir():
+            try:
+                children = list(parent.iterdir())
+            except (FileNotFoundError, NotADirectoryError):
+                # A running CLI removed it after it was queued.
+                continue
+            for child in children:
                 relative = child.relative_to(home).as_posix()
                 if child.is_dir() and not child.is_symlink():
                     paths.append(relative + "/")

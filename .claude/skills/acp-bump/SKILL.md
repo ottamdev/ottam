@@ -33,7 +33,8 @@ user-invocable: true
   download.
 - **Node floor.** Look at the adapter's dependencies too. An adapter that
   declares no engine floor can still need a newer Node through one of them.
-- **Fixture.** Re-record it with the repository's recorder. Name any coverage
+- **Fixture.** Re-record it with the repository's recorder, comparing
+  against the old fixture: the gap report appears only then. Name any coverage
   gap it reports in the pull request. A leak-check refusal is often a path
   split across streamed chunks: re-run.
 - **Version-stamped claims.** Search code and docs for the old version
