@@ -224,7 +224,6 @@ private struct FileBodyCard: View {
     var body: some View {
         FileDiffBody(highlighter: model.highlighter, file: file, finder: finder)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 6)
             .background(ReviewColors.editorBackground)
             .clipShape(shape)
             .overlay {
@@ -260,6 +259,37 @@ struct FileDiffBody: View {
         )) { _ in
             scrollerStyle = NSScroller.preferredScrollerStyle
         }
+        .padding(.vertical, DiffEdgeBands.height)
+        .background { DiffEdgeBands(text: highlighter.text(for: file, typography: typography)) }
+    }
+}
+
+/// The space above and below a file's text, in the colors of the lines it
+/// touches, so a changed first or last line reaches the card's edge.
+private struct DiffEdgeBands: View {
+    static let height: CGFloat = 6
+
+    let text: DiffFileText
+
+    var body: some View {
+        GeometryReader { geometry in
+            // A scroller's room separates the last line from the lower space.
+            let touchesLastLine = geometry.size.height < text.height + 2 * Self.height + 1
+            VStack(spacing: 0) {
+                band(text.lines.first)
+                Spacer(minLength: 0)
+                band(touchesLastLine ? text.lines.last : nil)
+            }
+        }
+    }
+
+    private func band(_ line: DiffFileText.Line?) -> some View {
+        Color(nsColor: line.flatMap { DiffLineStyle.background(for: $0.kind) } ?? .clear)
+            .overlay(alignment: .leading) {
+                Color(nsColor: line.flatMap { DiffLineStyle.marker(for: $0.kind) } ?? .clear)
+                    .frame(width: DiffTextMetrics.markerWidth)
+            }
+            .frame(height: Self.height)
     }
 }
 
