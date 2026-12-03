@@ -238,7 +238,7 @@ struct DiffTextMetrics {
         characterWidth = codeFont.advancement(forGlyph: codeFont.glyph(withName: "space")).width
             .nonZero ?? codeFont.maximumAdvancement.width
 
-        let digits = max(3, String(maximumLineNumber).count)
+        let digits = String(maximumLineNumber).count
         let digitWidth = ("0" as NSString).size(withAttributes: [.font: gutterFont]).width
         gutterWidth = ceil(
             Self.markerWidth + Self.gutterPadding * 2 + CGFloat(digits) * digitWidth + 6
