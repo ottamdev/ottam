@@ -1893,9 +1893,14 @@ mod proxied {
         assert_eq!(failures.load(Ordering::SeqCst), 0);
         // A revoked Accessibility grant leaves the call succeeding, with the
         // AX error in its snapshot.
-        chat.call("degraded", json!({"text": reason}))
+        let degraded = chat
+            .call("degraded", json!({"text": reason}))
             .await
             .expect("completes");
+        assert!(
+            degraded.starts_with("Accessibility is turned off for Ottam"),
+            "{degraded}"
+        );
         assert_eq!(failures.load(Ordering::SeqCst), 1);
 
         sockets.send_replace(None);
@@ -2037,6 +2042,10 @@ mod proxied {
                     }
                     Ok(())
                 })
+            }
+
+            fn accessibility_off(&self) -> bool {
+                false
             }
         }
         let harness = Harness::new().await;

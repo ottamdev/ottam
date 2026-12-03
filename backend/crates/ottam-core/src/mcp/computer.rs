@@ -66,39 +66,69 @@ fn unavailable() -> ErrorData {
 /// app re-checks its grants (`computerUse.grantFailure`).
 pub(crate) type GrantFailureHook = Arc<dyn Fn() + Send + Sync>;
 
-/// What the driver says when a grant is missing: its permission check's
-/// refusals, and the AX error a revoked Accessibility grant leaves in a
-/// snapshot's `degraded_reason` while the call itself succeeds. A capture
-/// that fails (`px_capture_unavailable`) is not counted: a window's state
-/// causes it too, and each match can restart the daemon.
-const MISSING_GRANT_MARKERS: [&str; 3] = [
-    "Accessibility is NOT granted for this process",
-    "Screen Recording is NOT granted for this process",
-    "kAXErrorAPIDisabled",
+const ACCESSIBILITY: &str = "Accessibility";
+
+/// What the driver says when a grant is missing, and which grant: its
+/// permission check's refusals, and the AX error a revoked Accessibility
+/// grant leaves in a snapshot's `degraded_reason` while the call itself
+/// succeeds. A capture that fails (`px_capture_unavailable`) is not counted:
+/// a window's state causes it too, and each match can restart the daemon.
+const MISSING_GRANT_MARKERS: [(&str, &str); 3] = [
+    ("Accessibility is NOT granted for this process", ACCESSIBILITY),
+    ("Screen Recording is NOT granted for this process", "Screen Recording"),
+    ("kAXErrorAPIDisabled", ACCESSIBILITY),
 ];
 
-/// Reads only the driver's own words: a refusal's text, or a snapshot's
-/// `degraded_reason`. A successful result's text and tree carry what is on
-/// screen and what the agent typed, which may quote these markers.
-fn reports_missing_grant(result: &CallToolResult) -> bool {
-    let mentions = |text: &str| {
+/// The grant a result shows missing, read only from the driver's own words:
+/// a refusal's first text, or a snapshot's `degraded_reason`, which a
+/// `run_steps` batch nests under its observation. Other text and trees carry
+/// what is on screen and what the agent typed, which may quote the markers.
+fn reported_missing_grant(result: &CallToolResult) -> Option<&'static str> {
+    let named = |text: &str| {
         MISSING_GRANT_MARKERS
             .iter()
-            .any(|marker| text.contains(marker))
+            .find(|(marker, _)| text.contains(marker))
+            .map(|(_, grant)| *grant)
     };
-    let refused = result.is_error == Some(true)
-        && result
-            .content
-            .iter()
-            .filter_map(|block| block.as_text())
-            .any(|text| mentions(&text.text));
-    refused
-        || result
+    let refusal = (result.is_error == Some(true))
+        .then(|| result.content.iter().find_map(|block| block.as_text()))
+        .flatten()
+        .and_then(|text| named(&text.text));
+    let degraded = |path: &str| {
+        result
             .structured_content
             .as_ref()
-            .and_then(|value| value.get("degraded_reason"))
-            .and_then(|reason| reason.as_str())
-            .is_some_and(mentions)
+            .and_then(|value| value.pointer(path))
+            .and_then(Value::as_str)
+            .and_then(named)
+    };
+    refusal
+        .or_else(|| degraded("/degraded_reason"))
+        .or_else(|| degraded("/observation/state/degraded_reason"))
+}
+
+/// The grant a call failed for. A driver refusal need not name it, so while
+/// Accessibility is known to be off, any failure counts.
+fn missing_grant(result: &CallToolResult, accessibility_off: bool) -> Option<&'static str> {
+    reported_missing_grant(result).or_else(|| {
+        (accessibility_off && result.is_error == Some(true)).then_some(ACCESSIBILITY)
+    })
+}
+
+/// Fails the call with the missing grant as the first thing the agent reads;
+/// the driver's own message often blames the window instead. The structured
+/// copy goes: Codex would read only that, and the driver's output schemas
+/// take no extra field.
+fn fail_for_missing_grant(result: &mut CallToolResult, grant: &str) {
+    result.is_error = Some(true);
+    result.structured_content = None;
+    result.content.insert(
+        0,
+        ContentBlock::text(format!(
+            "{grant} is turned off for Ottam, and computer use needs it. \
+             Ask the user to turn it on in System Settings › Privacy & Security."
+        )),
+    );
 }
 
 /// What the `mcp` process runs with besides core's own environment. The
@@ -119,6 +149,9 @@ fn driver_env() -> Vec<(String, String)> {
 /// rule answers. `Err` is the message the agent sees as a failed call.
 pub(crate) trait ComputerConsent: Send + Sync + 'static {
     fn admit(&self, origin: CallOrigin, targets: Targets) -> BoxFuture<'_, Result<(), String>>;
+    /// Whether the app last reported Accessibility off. A failed call need
+    /// not say so itself.
+    fn accessibility_off(&self) -> bool;
 }
 
 enum Gate {
@@ -562,17 +595,20 @@ impl McpEndpoint for ComputerEndpoint {
                 () = context.ct.cancelled() => return Err(cancelled()),
             };
             match response.map_err(upstream_error)? {
-                CallToolResponse::Complete(result) => {
-                    if reports_missing_grant(&result) {
-                        tracing::info!("a computer-use call reported a missing macOS grant");
-                        (self.inner.on_grant_failure)();
-                    }
+                CallToolResponse::Complete(mut result) => {
                     if let (false, Some(structured)) =
                         (result.is_error == Some(true), &result.structured_content)
                     {
                         self.inner
                             .learned()
                             .learn_from(generation, &tool, &arguments, structured);
+                    }
+                    let accessibility_off =
+                        consent.is_some_and(|consent| consent.accessibility_off());
+                    if let Some(grant) = missing_grant(&result, accessibility_off) {
+                        tracing::info!(grant, "a computer-use call failed for a missing macOS grant");
+                        (self.inner.on_grant_failure)();
+                        fail_for_missing_grant(&mut result, grant);
                     }
                     Ok(CallToolResponse::Complete(result))
                 }
@@ -587,7 +623,7 @@ impl McpEndpoint for ComputerEndpoint {
 
 #[cfg(test)]
 mod tests {
-    use super::reports_missing_grant;
+    use super::{fail_for_missing_grant, missing_grant};
     use rmcp::model::{CallToolResult, ContentBlock};
     use serde_json::json;
 
@@ -596,25 +632,61 @@ mod tests {
         let refused = CallToolResult::error(vec![ContentBlock::text(
             "Accessibility is NOT granted for this process.",
         )]);
-        assert!(reports_missing_grant(&refused));
+        assert_eq!(missing_grant(&refused, false), Some("Accessibility"));
         let degraded = CallToolResult::structured(json!({
             "tree": [],
             "degraded_reason": "ax_window_unresolved: AXError -25211 (kAXErrorAPIDisabled)",
         }));
-        assert!(reports_missing_grant(&degraded));
+        assert_eq!(missing_grant(&degraded, false), Some("Accessibility"));
         let screen = CallToolResult::error(vec![ContentBlock::text(
             "Screen Recording is NOT granted for this process.",
         )]);
-        assert!(reports_missing_grant(&screen));
+        assert_eq!(missing_grant(&screen, false), Some("Screen Recording"));
+    }
+
+    /// A failed `run_steps` blames the window; its observation has the cause.
+    #[test]
+    fn a_batch_s_observation_names_a_missing_grant() {
+        let mut batch = CallToolResult::structured_error(json!({
+            "ok": false,
+            "observation": {"ok": true, "state": {
+                "degraded_reason": "ax_window_unresolved: AXError -25211 (kAXErrorAPIDisabled)",
+            }},
+        }));
+        batch.content = vec![ContentBlock::text("the window has no readable elements")];
+        assert_eq!(missing_grant(&batch, false), Some("Accessibility"));
+
+        fail_for_missing_grant(&mut batch, "Accessibility");
+        assert_eq!(batch.is_error, Some(true));
+        assert_eq!(batch.structured_content, None);
+        let texts: Vec<_> = batch
+            .content
+            .iter()
+            .filter_map(|block| block.as_text())
+            .map(|text| text.text.as_str())
+            .collect();
+        assert!(texts[0].starts_with("Accessibility is turned off for Ottam"));
+        assert_eq!(texts[1], "the window has no readable elements");
+    }
+
+    #[test]
+    fn a_failure_counts_while_accessibility_is_known_off() {
+        let failed = CallToolResult::error(vec![ContentBlock::text(
+            "the window has no readable elements",
+        )]);
+        assert_eq!(missing_grant(&failed, true), Some("Accessibility"));
+        assert_eq!(missing_grant(&failed, false), None);
+        let ok = CallToolResult::success(vec![ContentBlock::text("ok")]);
+        assert_eq!(missing_grant(&ok, true), None);
     }
 
     #[test]
     fn other_failures_are_not_grant_failures() {
         let capture =
             CallToolResult::structured(json!({"screenshot_error": "px_capture_unavailable"}));
-        assert!(!reports_missing_grant(&capture));
+        assert_eq!(missing_grant(&capture, false), None);
         let ok = CallToolResult::success(vec![ContentBlock::text("Screen Recording is granted.")]);
-        assert!(!reports_missing_grant(&ok));
+        assert_eq!(missing_grant(&ok, false), None);
     }
 
     #[test]
@@ -622,10 +694,16 @@ mod tests {
         let typed = CallToolResult::success(vec![ContentBlock::text(
             "Typed \"Accessibility is NOT granted for this process\"",
         )]);
-        assert!(!reports_missing_grant(&typed));
+        assert_eq!(missing_grant(&typed, false), None);
         let tree = CallToolResult::structured(json!({
             "tree_markdown": "[3] AXStaticText \"AXError -25211 (kAXErrorAPIDisabled)\"",
         }));
-        assert!(!reports_missing_grant(&tree));
+        assert_eq!(missing_grant(&tree, false), None);
+        // A failed batch ends with the window it read.
+        let batch = CallToolResult::error(vec![
+            ContentBlock::text("run_steps: step 1 of 2 failed"),
+            ContentBlock::text("[3] AXStaticText \"kAXErrorAPIDisabled\""),
+        ]);
+        assert_eq!(missing_grant(&batch, false), None);
     }
 }
