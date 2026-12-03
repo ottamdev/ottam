@@ -30,7 +30,9 @@ fields named in SECRET_KEYS, and any copy of their values elsewhere as a
 whole word. A leak check then refuses to write if any real value survives,
 and email-shaped tokens left in the text are listed for review.
 `--compare` prints what the old fixture covered that the new one does not;
-name any gap in the pull request.
+name any gap in the pull request. `--model` selects a model other than the
+agent's default, for a default that can't play the scenario; name it in the
+pull request too.
 
 For Claude the script waits for the CLI's refresh lock to clear before
 closing the adapter, and it never creates, removes, or force-kills anything
@@ -72,6 +74,9 @@ REPO_FILES = {"README.md": "# Fixture\n", "notes.txt": "notes\n", "src/.keep": "
 LISTING = "Run `ls -1 && echo hello-from-shell` in the shell."
 APPEND = "to append a line `edited` to notes.txt"
 STORY = "Write a 600-word short story about a lighthouse keeper."
+# A path the model streams across chunks survives the per-string scrubber.
+NO_PATHS = ("Never write out a directory path, in replies, reasoning, or subagent prompts; "
+            "name files only.")
 # On the user's own CLI home these list its skills, plugins, and commands.
 PRIVATE_UPDATES = ("available_commands_update",)
 
@@ -168,7 +173,7 @@ SCENARIOS = {
                          "in parallel: one described exactly `Read a.txt` that reports the "
                          "exact contents of a.txt, and one described exactly `Read b.txt` "
                          "for b.txt. Do not modify any files. Once both have reported, "
-                         "summarize in two sentences.",
+                         f"summarize in two sentences. {NO_PATHS}",
                  "drain": 90.0},
                 {"text": "Send the `Read b.txt` subagent a follow-up (call subagent again "
                          "with its sessionID) asking it to count the characters in b.txt. "
@@ -180,8 +185,12 @@ SCENARIOS = {
             {"prompts": [{"text": "Start a subagent described exactly `Story` that writes a "
                                   "600-word short story about a lighthouse keeper. While it "
                                   "runs, write your own 600-word short story about a "
-                                  "lighthouse keeper.",
-                          "cancel_after": 15, "drain": 10.0}]},
+                                  f"lighthouse keeper. Neither saves it to a file. {NO_PATHS}",
+                          # Cancel once the child runs (a slow model may still be
+                          # writing the call at a fixed time), then wait for the
+                          # child, which finishes after the cancel.
+                          "cancel_on": "opencode/session/child_update",
+                          "cancel_after": 2, "drain": 90.0}]},
         ],
     },
 }
@@ -440,13 +449,22 @@ def kept(frames: list, drop_updates) -> list:
     return [frame for frame in frames if not switch_answer(frame) and not private(frame)]
 
 
-def mode_switch(session: dict, mode: str | None) -> dict | None:
+def option_switch(session: dict, category: str, value: str | None) -> dict | None:
+    """The `session/set_config_option` that selects `value` in the session's
+    `category` select, or None when it is already selected or not offered."""
     for option in session.get("configOptions") or []:
-        if option.get("category") == "mode" and option.get("currentValue") != mode:
+        if option.get("category") == category and option.get("currentValue") != value:
             values = [choice.get("value") for choice in option.get("options") or []]
-            if mode in values:
-                return {"sessionId": session["sessionId"], "configId": option["id"], "value": mode}
+            if value in values:
+                return {"sessionId": session["sessionId"], "configId": option["id"], "value": value}
     return None
+
+
+def offers(session: dict, category: str, value: str) -> bool:
+    return any(option.get("category") == category
+               and value in [option.get("currentValue"),
+                             *(choice.get("value") for choice in option.get("options") or [])]
+               for option in session.get("configOptions") or [])
 
 
 class Adapter:
@@ -471,16 +489,18 @@ class Adapter:
         self.process.stdin.flush()
 
     def request(self, method: str, params: dict, timeout: float, request_id: int | None = None,
-                cancel: tuple[float, str] | None = None) -> dict:
+                cancel: tuple[float, str, str | None] | None = None) -> dict:
         """Send a request and wait for its answer. `cancel` is (seconds,
-        session id): `session/cancel` goes out once that long has passed."""
+        session id, trigger): `session/cancel` goes out once that long has
+        passed since the request, or since the first frame whose method is
+        the trigger."""
         if request_id is None:
             request_id = self.next_id
             self.next_id += 1
         self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
         started = time.monotonic()
         deadline = started + timeout
-        cancel_at = started + cancel[0] if cancel else None
+        cancel_at = started + cancel[0] if cancel and cancel[2] is None else None
         while True:
             wait_until = min(deadline, cancel_at) if cancel_at else deadline
             frame = self.next(wait_until)
@@ -489,12 +509,19 @@ class Adapter:
                     self.send({"jsonrpc": "2.0", "method": "session/cancel",
                                "params": {"sessionId": cancel[1]}})
                     cancel_at = None
+                    cancel = None
                     continue
                 fail(f"no answer to {method} before the timeout or adapter exit")
+            if cancel and cancel_at is None and frame.get("method") == cancel[2]:
+                cancel_at = time.monotonic() + cancel[0]
             if frame.get("id") == request_id and "method" not in frame:
                 if "error" in frame:
                     detail = EMAIL_PATTERN.sub(EMAIL, json.dumps(frame["error"])[:1000])
                     fail(f"{method} failed: {detail}")
+                if cancel:
+                    # The scenario's cancelled turn would silently go missing.
+                    missing = f"; no {cancel[2]} arrived" if cancel[2] and not cancel_at else ""
+                    fail(f"{method} answered before its cancel went out{missing}")
                 return frame["result"]
 
     def next(self, deadline: float):
@@ -558,18 +585,23 @@ class Adapter:
                   f"left as pid {self.process.pid}", file=sys.stderr)
 
 
-def play(adapter: Adapter, scenario: dict, initialize: dict, workspace: Path, timeout: float):
+def play(adapter: Adapter, scenario: dict, initialize: dict, workspace: Path, timeout: float,
+         model: str | None = None):
     adapter.request("initialize", initialize, timeout)
     for plan in scenario["sessions"]:
         session = adapter.request("session/new", {"cwd": str(workspace), "mcpServers": []},
                                   timeout)
-        switch = mode_switch(session, plan.get("mode"))
-        if switch:
-            adapter.request("session/set_config_option", switch, timeout, request_id=AUX_ID)
+        if model is not None and not offers(session, "model", model):
+            fail(f"the session offers no model {model}")
+        for category, value in (("model", model), ("mode", plan.get("mode"))):
+            switch = option_switch(session, category, value)
+            if switch:
+                adapter.request("session/set_config_option", switch, timeout,
+                                request_id=AUX_ID)
         for prompt in plan["prompts"]:
             if isinstance(prompt, str):
                 prompt = {"text": prompt}
-            cancel = (prompt["cancel_after"], session["sessionId"]) \
+            cancel = (prompt["cancel_after"], session["sessionId"], prompt.get("cancel_on")) \
                 if "cancel_after" in prompt else None
             adapter.request("session/prompt", {
                 "sessionId": session["sessionId"],
@@ -581,7 +613,7 @@ def play(adapter: Adapter, scenario: dict, initialize: dict, workspace: Path, ti
 
 
 def record(agent: str, scenario: dict, spec: dict, initialize: dict, timeout: float,
-           scratch: Path, stderr_path: Path | None = None) -> tuple:
+           scratch: Path, stderr_path: Path | None = None, model: str | None = None) -> tuple:
     workspace = scratch / "workspace"
     for name, content in scenario["files"].items():
         path = workspace / name
@@ -610,7 +642,7 @@ def record(agent: str, scenario: dict, spec: dict, initialize: dict, timeout: fl
     stderr = open(stderr_path, "wb") if stderr_path else tempfile.TemporaryFile()
     adapter = Adapter([spec["command"], *arguments], env, workspace, stderr)
     try:
-        play(adapter, scenario, initialize, workspace, timeout)
+        play(adapter, scenario, initialize, workspace, timeout, model)
     finally:
         adapter.close(refresh_lock)
         stderr.close()
@@ -625,6 +657,8 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=300.0)
     parser.add_argument("--stderr", type=Path,
                         help="keep the adapter's unscrubbed stderr here, for diagnosis only")
+    parser.add_argument("--model", help="select this model in each session instead of the "
+                                        "agent's default (a value of its model select)")
     options = parser.parse_args()
 
     scenario = SCENARIOS[options.agent]
@@ -634,7 +668,7 @@ def main() -> int:
         inputs = recording_inputs(agents)
         spec = inputs["agents"][options.agent]
         frames, workspace, home = record(options.agent, scenario, spec, inputs["initialize"],
-                                         options.timeout, scratch, options.stderr)
+                                         options.timeout, scratch, options.stderr, options.model)
         hidden = secrets(frames)
         node = node_binary()
         user_home = str(Path.home())

@@ -140,6 +140,50 @@ class Framing(unittest.TestCase):
         self.assertEqual(sent, [{"jsonrpc": "2.0", "id": 7,
                                  "result": {"outcome": {"outcome": "cancelled"}}}])
 
+    def test_a_cancel_waits_for_its_trigger(self):
+        sent = []
+        adapter = object.__new__(recorder.Adapter)
+        adapter.inbox = recorder.queue.Queue()
+        adapter.frames = []
+        adapter.next_id = 0
+        adapter.send = sent.append
+        adapter.answer = lambda frame: None
+        cancel = {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s"}}
+        child = {"jsonrpc": "2.0", "method": "opencode/session/child_update", "params": {}}
+
+        seen = []
+
+        def feed():
+            # The delay passes before the trigger arrives.
+            recorder.time.sleep(0.2)
+            seen.append(cancel in sent)
+            adapter.inbox.put(json.dumps(child))
+            recorder.time.sleep(0.2)
+            seen.append(cancel in sent)
+            adapter.inbox.put(json.dumps({"jsonrpc": "2.0", "id": 0,
+                                          "result": {"stopReason": "cancelled"}}))
+
+        thread = recorder.threading.Thread(target=feed)
+        thread.start()
+        result = adapter.request("session/prompt", {}, 5,
+                                 cancel=(0.05, "s", "opencode/session/child_update"))
+        thread.join()
+        self.assertEqual(seen, [False, True])
+        self.assertEqual(result, {"stopReason": "cancelled"})
+        self.assertEqual(sent.count(cancel), 1)
+
+    def test_an_answer_before_the_cancel_fails(self):
+        adapter = object.__new__(recorder.Adapter)
+        adapter.inbox = recorder.queue.Queue()
+        adapter.frames = []
+        adapter.next_id = 0
+        adapter.send = lambda frame: None
+        adapter.inbox.put(json.dumps({"jsonrpc": "2.0", "id": 0,
+                                      "result": {"stopReason": "end_turn"}}))
+        with self.assertRaises(SystemExit):
+            adapter.request("session/prompt", {}, 5,
+                            cancel=(5, "s", "opencode/session/child_update"))
+
     def test_a_passed_deadline_stops_reading_queued_output(self):
         adapter = object.__new__(recorder.Adapter)
         adapter.inbox = recorder.queue.Queue()
@@ -148,15 +192,20 @@ class Framing(unittest.TestCase):
         self.assertIsNone(adapter.next(recorder.time.monotonic() - 1))
         self.assertEqual(adapter.next(recorder.time.monotonic() + 5), update("plan"))
 
-    def test_mode_switch_targets_the_mode_select(self):
+    def test_a_switch_targets_its_category_select(self):
         session = {"sessionId": "s", "configOptions": [
-            {"id": "model", "category": "model", "currentValue": "a", "options": []},
+            {"id": "model", "category": "model", "currentValue": "a",
+             "options": [{"value": "a"}, {"value": "b"}]},
             {"id": "mode", "category": "mode", "currentValue": "auto",
              "options": [{"value": "default"}, {"value": "auto"}]}]}
-        self.assertEqual(recorder.mode_switch(session, "default"),
+        self.assertEqual(recorder.option_switch(session, "mode", "default"),
                          {"sessionId": "s", "configId": "mode", "value": "default"})
-        self.assertIsNone(recorder.mode_switch(session, "auto"))
-        self.assertIsNone(recorder.mode_switch(session, "missing"))
+        self.assertEqual(recorder.option_switch(session, "model", "b"),
+                         {"sessionId": "s", "configId": "model", "value": "b"})
+        self.assertIsNone(recorder.option_switch(session, "mode", "auto"))
+        self.assertIsNone(recorder.option_switch(session, "mode", "missing"))
+        self.assertTrue(recorder.offers(session, "model", "a"))
+        self.assertFalse(recorder.offers(session, "model", "default"))
 
 
 class ManagedHome(unittest.TestCase):
