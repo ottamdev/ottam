@@ -267,7 +267,7 @@ struct FileDiffBody: View {
 /// The space above and below a file's text, in the colors of the lines it
 /// touches, so a changed first or last line reaches the card's edge.
 private struct DiffEdgeBands: View {
-    static let height: CGFloat = 6
+    static let height: CGFloat = 4
 
     let text: DiffFileText
 
