@@ -416,6 +416,14 @@ struct DiffFileTextTests {
         chat.unstageComments([comment.id], in: ConversationID("a"))
         file.showComments(stage.comments(on: "A.swift"))
         #expect(gutter.commentedLines.isEmpty)
+
+        // A comment on a commit names it, and shows only while that commit does.
+        let sha = "3f0f8ad1c2b3d4e5f60718293a4b5c6d7e8f9012"
+        let commit = stage.reviewing(ReviewTarget(shown: .commit(sha: sha, subject: "Fix")))
+        commit.add(comment)
+        #expect(commit.comments(on: "A.swift").map(\.location?.commit) == [sha])
+        #expect(stage.comments(on: "A.swift").isEmpty)
+        #expect(commit.reviewing(.uncommitted).comments(on: "A.swift").isEmpty)
     }
 
     @Test("a file header's button reads the path, status and line counts it shows")

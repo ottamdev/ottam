@@ -10,12 +10,25 @@ import SwiftUI
 struct DiffCommentStage {
     let chat: ChatWorkspaceModel
     let conversationID: ConversationID
+    /// The commit whose lines are on screen. A comment on it keeps it, since
+    /// its line numbers are the commit's, not the working tree's.
+    private(set) var commit: String?
+
+    func reviewing(_ target: ReviewTarget) -> DiffCommentStage {
+        var stage = self
+        if case .commit(let sha, _) = target.shown { stage.commit = sha } else { stage.commit = nil }
+        return stage
+    }
 
     func comments(on path: String) -> [QuoteReply.Comment] {
-        chat.stagedComments(in: conversationID).filter { $0.location?.path == path }
+        chat.stagedComments(in: conversationID).filter {
+            $0.location?.path == path && $0.location?.commit == commit
+        }
     }
 
     func add(_ comment: QuoteReply.Comment) {
+        var comment = comment
+        comment.location?.commit = commit
         chat.stageComment(comment, in: conversationID)
     }
 }

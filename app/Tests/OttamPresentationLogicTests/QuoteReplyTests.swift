@@ -57,10 +57,10 @@ import Testing
         let comment = QuoteReply.Comment(
             quote: "-a ``` b",
             comment: "keep",
-            location: .init(path: "a.md", lines: 3...3, side: .old, commit: "3f0f8ad")
+            location: .init(path: "a.md", lines: 3...3, side: .old, commit: "3f0f8ad1c2b3d4e5f60718293a4b5c6d7e8f9012")
         )
         #expect(QuoteReply.messageBody(for: comment)
-            == "`a.md:L3` (removed lines) in commit `3f0f8ad`\n````diff\n-a ``` b\n````\n\nkeep")
+            == "`a.md:L3` (removed lines) in commit `3f0f8ad1c2b3`\n````diff\n-a ``` b\n````\n\nkeep")
     }
 
     @Test func aCommentSavedBeforeLineCommentsStillDecodes() throws {

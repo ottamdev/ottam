@@ -31,7 +31,7 @@ public enum QuoteReply {
         public let lines: ClosedRange<Int>
         public let side: Side
         /// The commit under review, or nil for the working tree's changes.
-        public let commit: String?
+        public var commit: String?
 
         public init(path: String, lines: ClosedRange<Int>, side: Side, commit: String? = nil) {
             self.path = path
@@ -61,7 +61,7 @@ public enum QuoteReply {
         public let quote: String
         public let comment: String
         /// Where the quote is in a diff; nil for a transcript passage.
-        public let location: DiffLocation?
+        public var location: DiffLocation?
 
         public init(id: UUID = UUID(), quote: String, comment: String, location: DiffLocation? = nil) {
             self.id = id
@@ -81,7 +81,7 @@ public enum QuoteReply {
         // A code span, so a path's underscores are not emphasis.
         var place = "`\(location.label)`"
         if location.side == .old { place += " (removed lines)" }
-        if let commit = location.commit { place += " in commit `\(commit)`" }
+        if let commit = location.commit { place += " in commit `\(commit.prefix(12))`" }
         var snippet = comment.quote
         if snippet.count > maximumQuoteLength {
             snippet = String(snippet.prefix(maximumQuoteLength)) + "…"

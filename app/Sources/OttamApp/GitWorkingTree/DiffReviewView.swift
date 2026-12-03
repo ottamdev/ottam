@@ -80,8 +80,13 @@ struct DiffReviewView: View {
                         let collapsed = canExpand && collapsedFiles.contains(file.path)
                         Section {
                             if canExpand && !collapsed {
-                                FileBodyCard(model: model, file: file, finder: finder, comments: comments)
-                                    .padding(.bottom, 12)
+                                FileBodyCard(
+                                    model: model,
+                                    file: file,
+                                    finder: finder,
+                                    comments: comments.reviewing(model.snapshotTarget)
+                                )
+                                .padding(.bottom, 12)
                             }
                         } header: {
                             StickyFileHeader(
