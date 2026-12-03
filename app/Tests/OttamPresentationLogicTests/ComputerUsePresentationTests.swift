@@ -21,7 +21,8 @@ struct ComputerUsePresentationTests {
             failure: failure,
             driverVersion: daemon == .ready ? "0.70.7" : nil,
             grants: grants,
-            routeAvailable: daemon == .ready
+            routeAvailable: daemon == .ready,
+            appRules: []
         )
     }
 

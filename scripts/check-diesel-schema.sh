@@ -25,7 +25,7 @@ if ! diff -u "$CORE_DIR/src/storage/schema.rs" "$TEMP_DIR/schema.rs"; then
   exit 1
 fi
 
-expected_tables=$'__diesel_schema_migrations\nagent_sessions\nconversation_attachments\nconversation_messages\nconversation_projects\nconversation_run_inputs\nconversation_run_sources\nconversation_runs\nconversations\ncore_settings\nmcp_servers\nnamed_agents\nproject_sources\nprojects\nrun_events\ntranscript_body_chunks\ntranscript_capture\ntranscript_checkpoint_bodies\ntranscript_checkpoint_heads\ntranscript_cursors\ntranscript_gaps\ntranscript_items\ntranscript_payloads\ntranscript_permissions\ntranscript_plans\ntranscript_tools\nworkspace_mcp_disabled\nworkspace_projects\nworkspaces'
+expected_tables=$'__diesel_schema_migrations\nagent_sessions\ncomputer_use_app_rules\nconversation_attachments\nconversation_messages\nconversation_projects\nconversation_run_inputs\nconversation_run_sources\nconversation_runs\nconversations\ncore_settings\nmcp_servers\nnamed_agents\nproject_sources\nprojects\nrun_events\ntranscript_body_chunks\ntranscript_capture\ntranscript_checkpoint_bodies\ntranscript_checkpoint_heads\ntranscript_cursors\ntranscript_gaps\ntranscript_items\ntranscript_payloads\ntranscript_permissions\ntranscript_plans\ntranscript_tools\nworkspace_mcp_disabled\nworkspace_projects\nworkspaces'
 expected_tables="${expected_tables/__diesel_schema_migrations/__diesel_schema_migrations$'\n'agent_instances}"
 actual_tables="$("$SQLITE3" "$DATABASE_URL" \
   "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name;")"

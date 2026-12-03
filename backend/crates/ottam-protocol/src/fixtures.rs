@@ -3094,6 +3094,11 @@ pub fn computer_use_get_response_fixture() -> ComputerUseGetResponse {
                 screen_recording: ComputerUseGrant::NotGranted,
             },
             route_available: true,
+            app_rules: vec![ComputerUseAppRule {
+                bundle_id: "com.apple.calculator".to_string(),
+                rule: ComputerUseAppRuleKind::Allow,
+                decided_at: 1_796_000_000_000,
+            }],
         },
     )
 }
@@ -3121,6 +3126,7 @@ pub fn computer_use_set_response_fixture() -> ComputerUseSetResponse {
             driver_version: None,
             grants: ComputerUseGrants::default(),
             route_available: false,
+            app_rules: Vec::new(),
         },
     )
 }
@@ -3141,6 +3147,11 @@ pub fn computer_use_state_changed_notification_fixture() -> ComputerUseStateChan
                 screen_recording: ComputerUseGrant::Granted,
             },
             route_available: false,
+            app_rules: vec![ComputerUseAppRule {
+                bundle_id: "com.apple.Terminal".to_string(),
+                rule: ComputerUseAppRuleKind::Deny,
+                decided_at: 1_796_000_000_000,
+            }],
         },
     )
 }
@@ -3149,6 +3160,39 @@ pub fn computer_use_grant_failure_notification_fixture() -> ComputerUseGrantFail
     ProtocolNotification::new(
         METHOD_COMPUTER_USE_GRANT_FAILURE,
         ComputerUseGrantFailureParams {},
+    )
+}
+
+/// Always allow Calculator.
+pub fn computer_use_set_app_rule_request_fixture() -> ComputerUseSetAppRuleRequest {
+    ProtocolRequest::new(
+        RequestID::Number(475),
+        METHOD_COMPUTER_USE_SET_APP_RULE,
+        ComputerUseSetAppRuleParams {
+            bundle_id: "com.apple.calculator".to_string(),
+            rule: Some(ComputerUseAppRuleKind::Allow),
+        },
+    )
+}
+
+/// After a revoke: no rules left.
+pub fn computer_use_set_app_rule_response_fixture() -> ComputerUseSetAppRuleResponse {
+    ProtocolResponse::success(
+        RequestID::Number(475),
+        ComputerUseState {
+            revision: 5,
+            enabled: true,
+            show_agent_cursor: true,
+            daemon: ComputerUseDaemonStatus::Ready,
+            failure: None,
+            driver_version: Some("0.70.7".to_string()),
+            grants: ComputerUseGrants {
+                accessibility: ComputerUseGrant::Granted,
+                screen_recording: ComputerUseGrant::Granted,
+            },
+            route_available: true,
+            app_rules: Vec::new(),
+        },
     )
 }
 

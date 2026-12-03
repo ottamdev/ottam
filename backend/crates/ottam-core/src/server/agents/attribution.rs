@@ -880,6 +880,13 @@ impl SessionAttribution {
         }
     }
 
+    /// Whether some session is still running `run_id`.
+    pub(super) fn holds_run(&self, run_id: &ConversationRunID) -> bool {
+        self.sessions().entries.values().any(|entry| {
+            matches!(&entry.state, SessionState::Running(holder) if holder.context.run_id == *run_id)
+        })
+    }
+
     /// A `subagent_spawned` on `parent` announced `child` (rule 9). The child
     /// binds to the run its root routes content to now: the holder, or the
     /// released run; a nested child, to its parent subagent's run. One

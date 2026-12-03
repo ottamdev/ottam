@@ -1867,7 +1867,7 @@ mod proxied {
         let harness = Harness::new().await;
         let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
         let (hook, failures) = grant_failures();
-        harness.service.serve_computer(reported, fixture_binary(), hook);
+        harness.service.serve_computer_ungated(reported, fixture_binary(), hook);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(harness.entries(&harness.adapter, "alpha", "c0").await.is_none());
         assert!(!harness.computer_served());
@@ -1930,7 +1930,7 @@ mod proxied {
         let harness = Harness::new().await;
         harness.add(local("docs", &[])).await;
         let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
-        harness.service.serve_computer(reported, fixture_binary(), grant_failures().0);
+        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0);
         sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
         harness.until_computer_offered(true).await;
         sockets.send_replace(None);
@@ -1994,7 +1994,7 @@ mod proxied {
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))
             .expect("executable");
         let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
-        harness.service.serve_computer(reported, driver, grant_failures().0);
+        harness.service.serve_computer_ungated(reported, driver, grant_failures().0);
         sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/hang.sock")));
         harness.until_computer_offered(true).await;
         let chat = harness.chat("computer", "alpha", "session-1").await;
@@ -2009,6 +2009,65 @@ mod proxied {
             .expect("well before the start timeout")
             .expect("joins");
         assert_eq!(echoed.expect("completes"), "hi");
+        harness.service.shutdown().await;
+        harness.finish().await;
+    }
+
+    /// A driver restart during an ask (a grant change does that) leaves the
+    /// call decided again against the new driver and relayed to it, not to
+    /// the stopped one.
+    #[tokio::test]
+    async fn a_driver_restart_during_an_ask_decides_again() {
+        struct HeldConsent {
+            admits: std::sync::atomic::AtomicUsize,
+            asking: tokio::sync::Notify,
+            answer: tokio::sync::Notify,
+        }
+        impl crate::mcp::ComputerConsent for HeldConsent {
+            fn admit(
+                &self,
+                _origin: crate::mcp::CallOrigin,
+                _targets: crate::mcp::ComputerTargets,
+            ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async move {
+                    let admits = self.admits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if admits == 0 {
+                        self.asking.notify_one();
+                        self.answer.notified().await;
+                    }
+                    Ok(())
+                })
+            }
+        }
+        let harness = Harness::new().await;
+        let consent = Arc::new(HeldConsent {
+            admits: Default::default(),
+            asking: Default::default(),
+            answer: Default::default(),
+        });
+        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        harness
+            .service
+            .serve_computer(reported, fixture_binary(), grant_failures().0, consent.clone());
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
+        harness.until_computer_offered(true).await;
+        let chat = harness.chat("computer", "alpha", "session-1").await;
+        let call = tokio::spawn(async move {
+            let answered = chat.call("get_desktop_state", json!({})).await;
+            (chat, answered)
+        });
+        consent.asking.notified().await;
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/b.sock")));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        consent.answer.notify_one();
+        let (_chat, answered) = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("answers")
+            .expect("joins");
+        // The fixture has no such tool: its own answer shows a live driver.
+        let error = answered.expect_err("the fixture refuses the tool");
+        assert!(error.contains("no tool named get_desktop_state"), "{error}");
+        assert_eq!(consent.admits.load(std::sync::atomic::Ordering::SeqCst), 2);
         harness.service.shutdown().await;
         harness.finish().await;
     }
@@ -2055,7 +2114,7 @@ mod proxied {
         let harness = Harness::new().await;
         let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
         let missing = harness.roots.path().join("cua-driver");
-        harness.service.serve_computer(reported, missing, grant_failures().0);
+        harness.service.serve_computer_ungated(reported, missing, grant_failures().0);
         sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!harness.computer_offered().await);

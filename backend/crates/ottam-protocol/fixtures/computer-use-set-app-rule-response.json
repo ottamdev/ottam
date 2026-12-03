@@ -1,0 +1,16 @@
+{
+  "id": 475,
+  "result": {
+    "revision": 5,
+    "enabled": true,
+    "showAgentCursor": true,
+    "daemon": "ready",
+    "driverVersion": "0.70.7",
+    "grants": {
+      "accessibility": "granted",
+      "screenRecording": "granted"
+    },
+    "routeAvailable": true,
+    "appRules": []
+  }
+}

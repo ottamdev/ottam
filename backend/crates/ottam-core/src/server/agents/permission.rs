@@ -204,8 +204,10 @@ impl HarnessPermissionBroker for ServerPermissionBroker {
             drop(follow_ups);
             // "Always allow tool actions": allow once, like Zed, so turning it
             // off restores prompts rather than leaving grants in the agent.
-            // A plan is the user's to review, never a tool action.
+            // A plan is the user's to review, never a tool action, and so is
+            // Ottam's consent to control an app.
             let auto_answer = match conversation_context.as_ref() {
+                Some(_) if request.consent_gate => None,
                 Some(context) if plan_markdown(&request.tool_call).is_none() => {
                     if request.auto_approvable || context.is_delegated_child().await {
                         auto_allow_option(&request.options, context).await
@@ -238,6 +240,11 @@ impl HarnessPermissionBroker for ServerPermissionBroker {
                 .as_ref()
                 .and_then(|_| self.attribution.child_label(&key))
                 .map_or((None, None), |(thread, name)| (Some(thread), name));
+            let outcome_labels: HashMap<String, String> = request
+                .options
+                .iter()
+                .filter_map(|option| Some((option.option_id.clone(), option.outcome_label.clone()?)))
+                .collect();
             let params = AgentRequestPermissionParams {
                 agent_id: AgentID(request.agent_id.0.clone()),
                 session_id: AgentSessionID(request.session_id.0.clone()),
@@ -368,7 +375,10 @@ impl HarnessPermissionBroker for ServerPermissionBroker {
                         .to_owned(),
                     outcome_label: match selected {
                         Some(_) if auto_answer.is_some() => "Allowed automatically".to_owned(),
-                        Some(option) => option.name.clone(),
+                        Some(option) => outcome_labels
+                            .get(&option.option_id)
+                            .unwrap_or(&option.name)
+                            .clone(),
                         None => "Cancelled".to_owned(),
                     },
                     allowed: selected.is_some_and(|option| {

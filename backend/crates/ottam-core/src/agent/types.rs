@@ -984,6 +984,9 @@ pub struct HarnessPermissionOption {
     pub option_id: String,
     pub name: String,
     pub kind: HarnessPermissionOptionKind,
+    /// What the transcript row says once this option is chosen; `None`
+    /// repeats `name`.
+    pub outcome_label: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -997,6 +1000,9 @@ pub struct HarnessPermissionRequest {
     /// The agent has no bypass mode of its own, so a conversation's "Always
     /// allow tool actions" may answer this request.
     pub auto_approvable: bool,
+    /// Ottam's own consent to control an app: only the user answers it, never
+    /// "Always allow tool actions" nor a delegated child's auto-answer.
+    pub consent_gate: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

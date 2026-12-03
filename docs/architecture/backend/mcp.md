@@ -162,6 +162,45 @@ never reads a successful result's text or tree, which carry what is on screen.
 A failed capture alone doesn't count: a window's state causes it too, and each
 match can restart the daemon.
 
+### Per-App Consent
+
+Core asks before an agent controls an app, at the route and per target
+app, whatever the harness's own permission mode
+(`server/computer_use/gate.rs`).
+- **Resolving.** A call is resolved from its arguments before it is relayed
+  (`mcp/computer_use_target.rs`), against a tool-name allowlist.
+  - A pid maps to the `.app` around its executable, and a helper app nested
+    in another bundle counts as that bundle, so anything inside Ottam.app
+    counts as Ottam. An app a bundle ships in an `Applications` folder
+    (Xcode's Simulator) is an app of its own.
+  - An id the driver minted (snapshot, window, capture, browser target) maps
+    to the pid of the result that returned it. Core forgets these ids on
+    every new driver connection, because snapshot ids restart with the
+    daemon.
+  - An app name maps to every running app the driver's own matching could
+    reach. It's refused when that's more than three apps, or when any match
+    has no app core can name.
+  - The desktop (desktop scope, full-screen capture, clipboard) is a target
+    of its own.
+- **Fail closed.** An unknown tool, a call naming nothing core can
+  attribute, and `run_script` and the driver's admin tools are refused,
+  never relayed unasked.
+- **Order.** Ottam's own bundle ids are never controlled. Next comes a
+  stored rule (`computerUse.setAppRule`), then the default deny for
+  Terminal, iTerm2, Ghostty and Warp, then an allow held for the current
+  run. Rules are kept by lowercased bundle id, because macOS matches bundle
+  ids in any case; storing or revoking one replaces every spelling. A call
+  that waited on a card checks every target again before it runs, so a
+  deny stored meanwhile refuses it and an app whose allow was removed is
+  asked about.
+- **Asking.** Only then is the ask a permission card. Neither "Always allow
+  tool actions" nor a delegated child's auto-answer applies to it. The
+  card's row names the outcome, and Stop withdraws it with the call.
+- **Driver changes.** A call whose driver restarts while it is decided (a
+  grant change restarts it) is decided again against the new one, because
+  the new driver reuses snapshot ids. For the same reason, a result from a
+  replaced driver teaches core no ids.
+
 ## Delegation
 
 An agent delegates work to another agent through Ottam's own MCP tools on the

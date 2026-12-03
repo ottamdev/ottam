@@ -10,6 +10,13 @@
       "accessibility": "granted",
       "screenRecording": "notGranted"
     },
-    "routeAvailable": true
+    "routeAvailable": true,
+    "appRules": [
+      {
+        "bundleId": "com.apple.calculator",
+        "rule": "allow",
+        "decidedAt": 1796000000000
+      }
+    ]
   }
 }

@@ -1,0 +1,8 @@
+{
+  "id": 475,
+  "method": "computerUse.setAppRule",
+  "params": {
+    "bundleId": "com.apple.calculator",
+    "rule": "allow"
+  }
+}

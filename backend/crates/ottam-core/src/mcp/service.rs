@@ -4,7 +4,9 @@
 //! too, and a server's tokens go with it.
 
 use super::calls::{self, CallOrigin, UpstreamEvents};
-use super::computer::{computer_server_id, ComputerEndpoint, GrantFailureHook, COMPUTER_ROUTE};
+use super::computer::{
+    computer_server_id, ComputerConsent, ComputerEndpoint, GrantFailureHook, COMPUTER_ROUTE,
+};
 use super::config::McpServers;
 use super::ottam::{OttamEndpoint, OttamTools, OTTAM_ROUTE};
 use super::entries;
@@ -142,20 +144,42 @@ impl McpService {
     /// whichever daemon socket `sockets` holds, running `driver`. The path
     /// is served from the first socket on, and given to sessions opened
     /// while there is one. `on_grant_failure` runs when a call's result
-    /// shows a missing macOS grant. Needs [`Self::attach_proxy`].
+    /// shows a missing macOS grant, and `consent` admits each call's target
+    /// apps. Needs [`Self::attach_proxy`].
     pub(crate) fn serve_computer(
         &self,
-        mut sockets: tokio::sync::watch::Receiver<Option<PathBuf>>,
+        sockets: tokio::sync::watch::Receiver<Option<PathBuf>>,
         driver: PathBuf,
         on_grant_failure: GrantFailureHook,
+        consent: Arc<dyn ComputerConsent>,
+    ) {
+        self.serve_computer_endpoint(sockets, || {
+            ComputerEndpoint::new(driver, on_grant_failure, consent)
+        });
+    }
+
+    /// [`Self::serve_computer`] with no consent gate, for fixture tools.
+    #[cfg(test)]
+    pub(crate) fn serve_computer_ungated(
+        &self,
+        sockets: tokio::sync::watch::Receiver<Option<PathBuf>>,
+        driver: PathBuf,
+        on_grant_failure: GrantFailureHook,
+    ) {
+        self.serve_computer_endpoint(sockets, || {
+            ComputerEndpoint::ungated(driver, on_grant_failure)
+        });
+    }
+
+    fn serve_computer_endpoint(
+        &self,
+        mut sockets: tokio::sync::watch::Receiver<Option<PathBuf>>,
+        endpoint: impl FnOnce() -> ComputerEndpoint,
     ) {
         let Some(proxy) = self.proxy.get() else {
             return;
         };
-        let computer = proxy
-            .computer
-            .get_or_init(|| ComputerEndpoint::new(driver, on_grant_failure))
-            .clone();
+        let computer = proxy.computer.get_or_init(endpoint).clone();
         let service = self.clone();
         tokio::spawn(async move {
             loop {

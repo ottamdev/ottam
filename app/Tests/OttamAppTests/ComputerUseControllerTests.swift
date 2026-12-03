@@ -264,7 +264,8 @@ private extension ComputerUseState {
             showAgentCursor: showAgentCursor,
             daemon: enabled ? .starting : .off,
             grants: ComputerUseGrants(accessibility: .unknown, screenRecording: .unknown),
-            routeAvailable: false
+            routeAvailable: false,
+            appRules: []
         )
     }
 }

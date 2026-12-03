@@ -1372,9 +1372,11 @@ fn permission_request() -> HarnessPermissionRequest {
             option_id: "allow-once".to_string(),
             name: "Allow once".to_string(),
             kind: HarnessPermissionOptionKind::AllowOnce,
+            outcome_label: None,
         }],
         withdrawn: Default::default(),
         auto_approvable: false,
+        consent_gate: false,
     }
 }
 
@@ -1600,13 +1602,20 @@ async fn always_allow_leaves_uncovered_requests_to_the_user() {
             option_id: "allow-always".to_string(),
             name: "Always allow".to_string(),
             kind: HarnessPermissionOptionKind::AllowAlways,
+            outcome_label: None,
         }],
+        ..covered_request()
+    };
+    // Ottam's own consent to control an app, even from a covered agent.
+    let consent = HarnessPermissionRequest {
+        consent_gate: true,
         ..covered_request()
     };
     for (enabled, request) in [
         (false, covered_request()),
         (true, permission_request()),
         (true, only_always),
+        (true, consent),
     ] {
         let (_fixture, broker, mut outbound_rx) = always_allow_fixture(enabled, true).await;
         let asking = broker.clone();
