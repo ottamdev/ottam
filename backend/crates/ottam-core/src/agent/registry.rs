@@ -1423,6 +1423,8 @@ impl AgentRegistry {
                 if let Some(own) = own {
                     value = merge_json_config(&own, &value);
                 }
+            } else if let Some(config) = plugin.profile_config {
+                value = merge_json_config(&value, config);
             }
             definition
                 .launch
@@ -2921,7 +2923,10 @@ fn opencode_definition() -> AgentDefinition {
         }),
         // `OPENCODE_CONFIG_CONTENT` is OpenCode's highest-precedence config
         // layer, so the plugin loads for an Ottam profile and an existing
-        // setup alike without touching either's files.
+        // setup alike without touching either's files. Automations (2.4) run
+        // prompts and commands on timers with no one watching; Ottam has no
+        // UI for them, so a profile turns them off here, above any project's
+        // config.
         client_plugin: Some(ClientPlugin {
             name: "ottam-foreground",
             files: &[
@@ -2930,6 +2935,7 @@ fn opencode_definition() -> AgentDefinition {
             ],
             variable: "OPENCODE_CONFIG_CONTENT",
             template: r#"{"plugins":["{dir}"]}"#,
+            profile_config: Some(r#"{"automations":false}"#),
             shell_environment: Some("OTTAM_SHELL_ENVIRONMENT"),
         }),
         // CLI commands such as `opencode auth login` otherwise reuse the one
@@ -2938,20 +2944,11 @@ fn opencode_definition() -> AgentDefinition {
         // another profile or the user's own CLI. Disabled, each command
         // starts its own server on this profile's database. OpenCode reads
         // the setting from its config directory (`service-config.ts`).
-        // Automations (2.4) run prompts and commands on timers with no one
-        // watching; Ottam has no UI for them, so a profile turns them off.
-        home_settings: &[
-            HomeSetting {
-                file: "config/service.json",
-                key: "disabled",
-                value: true,
-            },
-            HomeSetting {
-                file: "config/opencode.json",
-                key: "automations",
-                value: false,
-            },
-        ],
+        home_settings: &[HomeSetting {
+            file: "config/service.json",
+            key: "disabled",
+            value: true,
+        }],
         form_skip: FormSkip::EmptyAccept,
         sign_in_proof: SignInProof::Session,
         terminal_login_args: None,
@@ -3950,7 +3947,7 @@ mod tests {
             serde_json::from_str(&env(&definition, "OPENCODE_CONFIG_CONTENT").unwrap()).unwrap();
         assert_eq!(
             content,
-            serde_json::json!({"plugins": [plugin.to_str().unwrap()]})
+            serde_json::json!({"plugins": [plugin.to_str().unwrap()], "automations": false})
         );
         assert_eq!(
             env(&definition, "XDG_DATA_HOME").as_deref(),
@@ -3999,11 +3996,7 @@ mod tests {
         std::fs::write(&service, r#"{"disabled": false, "port": 4096}"#).unwrap();
         registry.prepare_home(&id).expect("managed home again");
         assert_eq!(read(), serde_json::json!({"disabled": true, "port": 4096}));
-        let config: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(home.join("config/opencode.json")).expect("opencode.json"),
-        )
-        .unwrap();
-        assert_eq!(config, serde_json::json!({"automations": false}));
+        assert!(!home.join("config/opencode.json").exists());
         let script = std::fs::read_to_string(plugin.join("index.js")).expect("plugin");
         assert!(script.contains("ottam.foreground"));
         assert!(std::fs::read_to_string(plugin.join("package.json"))
@@ -4087,7 +4080,6 @@ mod tests {
             .expect("existing setup");
         assert!(!user.path().join("config/service.json").exists());
         assert!(!user.path().join("service.json").exists());
-        assert!(!user.path().join("config/opencode.json").exists());
     }
 
     /// omp's profile is its agent directory; an empty `OMP_PROFILE` keeps a

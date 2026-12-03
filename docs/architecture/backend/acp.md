@@ -200,9 +200,9 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   below the runner's out-of-turn wait, itself below the cancel grace that
   aborts the run's worker, so the result reaches the run. A managed
   profile disables the CLI's shared background service (`config/service.json`;
-  fixed port 49374 would mix profiles' sign-ins) and automations
-  (`config/opencode.json`; Ottam has no UI for timed prompts that run
-  unwatched). At 2.0.27: plan mode not
+  fixed port 49374 would mix profiles' sign-ins), and turns off automations
+  in `OPENCODE_CONFIG_CONTENT`, which outranks a project's config (Ottam has
+  no UI for timed prompts that run unwatched). At 2.0.27: plan mode not
   enforced, write/patch emit no diffs, slash output doesn't stream.
 - Oh-My-Pi 19 runs MCP tools as shell commands (`mcp__<server>_<tool>`
   under its `bash` tool), so they reach core as `execute` calls, never as

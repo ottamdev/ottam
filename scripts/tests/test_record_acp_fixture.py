@@ -31,6 +31,15 @@ def update(kind, session="s"):
             "params": {"sessionId": session, "update": {"sessionUpdate": kind}}}
 
 
+class Running:
+    """The adapter process as `Adapter.request` polls it."""
+    def __init__(self, exited=False):
+        self.exited = exited
+
+    def poll(self):
+        return 0 if self.exited else None
+
+
 class Scrub(unittest.TestCase):
     def scrubbed(self, frames):
         hidden = recorder.secrets(frames)
@@ -148,18 +157,26 @@ class Framing(unittest.TestCase):
         adapter.next_id = 0
         adapter.send = sent.append
         adapter.answer = lambda frame: None
+        adapter.process = Running()
         cancel = {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s"}}
-        child = {"jsonrpc": "2.0", "method": "opencode/session/child_update", "params": {}}
+        def child(session):
+            return {"jsonrpc": "2.0", "method": "opencode/session/child_update",
+                    "params": {"rootSessionId": session, "childSessionId": "c"}}
+
+        def cancelled_within(seconds):
+            deadline = recorder.time.monotonic() + seconds
+            while cancel not in sent and recorder.time.monotonic() < deadline:
+                recorder.time.sleep(0.01)
+            return cancel in sent
 
         seen = []
 
         def feed():
-            # The delay passes before the trigger arrives.
-            recorder.time.sleep(0.2)
-            seen.append(cancel in sent)
-            adapter.inbox.put(json.dumps(child))
-            recorder.time.sleep(0.2)
-            seen.append(cancel in sent)
+            # Neither the delay alone nor another session's child starts it.
+            adapter.inbox.put(json.dumps(child("other")))
+            seen.append(cancelled_within(0.3))
+            adapter.inbox.put(json.dumps(child("s")))
+            seen.append(cancelled_within(5))
             adapter.inbox.put(json.dumps({"jsonrpc": "2.0", "id": 0,
                                           "result": {"stopReason": "cancelled"}}))
 
@@ -183,6 +200,18 @@ class Framing(unittest.TestCase):
         with self.assertRaises(SystemExit):
             adapter.request("session/prompt", {}, 5,
                             cancel=(5, "s", "opencode/session/child_update"))
+
+    def test_an_exited_adapter_gets_no_cancel(self):
+        sent = []
+        adapter = object.__new__(recorder.Adapter)
+        adapter.inbox = recorder.queue.Queue()
+        adapter.frames = []
+        adapter.next_id = 0
+        adapter.send = sent.append
+        adapter.process = Running(exited=True)
+        with self.assertRaises(SystemExit):
+            adapter.request("session/prompt", {}, 5, cancel=(0.05, "s", None))
+        self.assertEqual(len(sent), 1)  # the prompt only
 
     def test_a_passed_deadline_stops_reading_queued_output(self):
         adapter = object.__new__(recorder.Adapter)

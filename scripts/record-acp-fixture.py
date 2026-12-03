@@ -436,7 +436,7 @@ def compare(old: list, new: list) -> list[str]:
 
 
 def kept(frames: list, drop_updates) -> list:
-    """The frames a fixture keeps: not the answer to Ottam's own mode switch
+    """The frames a fixture keeps: not the answer to Ottam's own model or mode switch
     (an agent's own request may reuse its id), and not the updates that
     describe the user's CLI home rather than the adapter."""
     def private(frame):
@@ -493,7 +493,7 @@ class Adapter:
         """Send a request and wait for its answer. `cancel` is (seconds,
         session id, trigger): `session/cancel` goes out once that long has
         passed since the request, or since the first frame whose method is
-        the trigger."""
+        the trigger and whose params name that session."""
         if request_id is None:
             request_id = self.next_id
             self.next_id += 1
@@ -505,14 +505,16 @@ class Adapter:
             wait_until = min(deadline, cancel_at) if cancel_at else deadline
             frame = self.next(wait_until)
             if frame is None:
-                if cancel_at and time.monotonic() >= cancel_at:
+                # An exited adapter fails here rather than taking the cancel.
+                if cancel_at and time.monotonic() >= cancel_at and self.process.poll() is None:
                     self.send({"jsonrpc": "2.0", "method": "session/cancel",
                                "params": {"sessionId": cancel[1]}})
                     cancel_at = None
                     cancel = None
                     continue
                 fail(f"no answer to {method} before the timeout or adapter exit")
-            if cancel and cancel_at is None and frame.get("method") == cancel[2]:
+            if cancel and cancel_at is None and frame.get("method") == cancel[2] \
+                    and cancel[1] in (frame.get("params") or {}).values():
                 cancel_at = time.monotonic() + cancel[0]
             if frame.get("id") == request_id and "method" not in frame:
                 if "error" in frame:
@@ -596,8 +598,12 @@ def play(adapter: Adapter, scenario: dict, initialize: dict, workspace: Path, ti
         for category, value in (("model", model), ("mode", plan.get("mode"))):
             switch = option_switch(session, category, value)
             if switch:
-                adapter.request("session/set_config_option", switch, timeout,
-                                request_id=AUX_ID)
+                answer = adapter.request("session/set_config_option", switch, timeout,
+                                         request_id=AUX_ID)
+                # The fixture drops this answer, so the kept `session/new`
+                # result shows the options the turns ran with.
+                if answer.get("configOptions"):
+                    session["configOptions"] = answer["configOptions"]
         for prompt in plan["prompts"]:
             if isinstance(prompt, str):
                 prompt = {"text": prompt}

@@ -357,6 +357,8 @@ pub struct ClientPlugin {
     pub files: &'static [(&'static str, &'static str)],
     pub variable: &'static str,
     pub template: &'static str,
+    /// For an Ottam profile only, JSON merged over `template`'s value.
+    pub profile_config: Option<&'static str>,
     /// For an Ottam profile, the variable that carries the user's own
     /// values of the home variables as a JSON object (`null` when unset), so
     /// the plugin can give them back to the shell commands the agent runs.

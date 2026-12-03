@@ -48,8 +48,8 @@ fn managed_profiles_create_rename_delete_and_restart_preserve_siblings() {
         let id = created["result"]["agentID"].as_str().unwrap().to_owned();
         let profile = home.path().join("agents").join(&id).join("home");
         // Nothing is copied from another home; OpenCode's profile holds only
-        // its config directory with Ottam's service and automations settings
-        // and its empty data and state homes.
+        // its config directory with Ottam's service setting and its empty
+        // data and state homes.
         let mut entries: Vec<_> = std::fs::read_dir(&profile)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -65,21 +65,18 @@ fn managed_profiles_create_rename_delete_and_restart_preserve_siblings() {
                 ]
             );
             let listing = |path: &std::path::Path| -> Vec<_> {
-                let mut names: Vec<_> = std::fs::read_dir(path)
+                std::fs::read_dir(path)
                     .unwrap()
                     .map(|entry| entry.unwrap().file_name())
-                    .collect();
-                names.sort();
-                names
+                    .collect()
             };
-            assert_eq!(listing(&entries[0]), ["opencode.json", "service.json"]);
+            assert_eq!(listing(&entries[0]), ["service.json"]);
             assert!(listing(&entries[1]).is_empty());
             assert!(listing(&entries[2]).is_empty());
-            let read = |name: &str| -> serde_json::Value {
-                serde_json::from_slice(&std::fs::read(entries[0].join(name)).unwrap()).unwrap()
-            };
-            assert_eq!(read("service.json"), json!({"disabled": true}));
-            assert_eq!(read("opencode.json"), json!({"automations": false}));
+            let service: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(entries[0].join("service.json")).unwrap())
+                    .unwrap();
+            assert_eq!(service, json!({"disabled": true}));
         } else {
             assert!(entries.is_empty(), "{entries:?}");
         }
