@@ -263,7 +263,8 @@ final class ComputerUseController {
     private func recheckGrants(afterFailure: Bool) async {
         guard !suppressed, daemon.isEnabled else { return }
         let current = await currentGrants()
-        if screenRecordingRequestWaits, current.accessibility == .granted {
+        // The switch may have turned off since this was queued.
+        if screenRecordingRequestWaits, current.accessibility == .granted, state?.enabled == true {
             screenRecordingRequestWaits = false
             if current.screenRecording != .granted { requestNextGrant(current) }
         }

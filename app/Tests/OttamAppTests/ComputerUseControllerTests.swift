@@ -63,6 +63,19 @@ struct ComputerUseControllerTests {
         #expect(relaunched.grants.requests.isEmpty)
     }
 
+    @Test("a re-check queued before the switch turns off asks for nothing")
+    func queuedRecheckAfterTurningOff() async throws {
+        let rig = ControllerRig(grants: ControllerRig.missingBoth)
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: false)))
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: true)))
+        await rig.controller.settle()
+        rig.grants.current = ControllerRig.missingScreen
+        rig.controller.appBecameActive()
+        rig.controller.receive(.stateChanged(.state(revision: 2, enabled: false)))
+        await rig.controller.settle()
+        #expect(rig.grants.requests == [.accessibility])
+    }
+
     @Test("turning it off stops the daemon and forgets the grants")
     func turningOffStops() async throws {
         let rig = ControllerRig()
