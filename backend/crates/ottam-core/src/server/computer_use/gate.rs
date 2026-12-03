@@ -127,7 +127,10 @@ impl ComputerUseGate {
         let mut wanted: Vec<Target> = targets
             .apps
             .into_iter()
-            .map(|(key, name)| Target { key, name })
+            .map(|(key, name)| Target {
+                key: super::rule_key(&key),
+                name,
+            })
             .collect();
         if targets.desktop {
             wanted.push(Target {
@@ -136,45 +139,64 @@ impl ComputerUseGate {
             });
         }
         // Every refusal before any ask: a call that can't run asks nothing.
-        let mut ask = Vec::new();
-        {
-            let rules = self.rules.lock();
-            for target in wanted {
-                match rules.verdict(&target.key) {
-                    AppVerdict::Ottam => return Err("Ottam can't be controlled.".into()),
-                    AppVerdict::DeniedByDefault => {
-                        return Err(format!(
-                            "{} is a terminal, and Ottam denies terminals by default: text typed \
-                             into one runs as a shell command your own permissions never saw.",
-                            target.name
-                        ))
-                    }
-                    AppVerdict::Denied => {
-                        return Err(format!("The user doesn't allow controlling {}.", target.name))
-                    }
-                    AppVerdict::Allowed => {}
-                    AppVerdict::Ask => ask.push(target),
-                }
-            }
-        }
+        let ask = self.unanswered(&wanted)?;
         let denied = |target: &Target| format!("The user didn't allow controlling {}.", target.name);
+        let mut waited = false;
         for target in ask {
             match self.turn_answer(&run, &target.key) {
                 Some(true) => continue,
-                Some(false) => return Err(denied(&target)),
+                Some(false) => return Err(denied(target)),
                 None => {}
             }
+            waited = true;
             let lock = self.ask_lock(&run);
-            let _asking = lock.lock().await;
+            // A withdrawn call stops waiting; the ask it waits on goes on
+            // for the calls that still need it.
+            let _asking = tokio::select! {
+                guard = lock.lock() => guard,
+                () = origin.cancelled.cancelled() => return Err(denied(target)),
+            };
+            if origin.cancelled.is_cancelled() {
+                return Err(denied(target));
+            }
             // Another call may have asked while this one waited.
             match self.turn_answer(&run, &target.key) {
                 Some(true) => continue,
-                Some(false) => return Err(denied(&target)),
+                Some(false) => return Err(denied(target)),
                 None => {}
             }
-            self.ask(&origin, session_id, &run, &target).await?;
+            self.ask(&origin, session_id, &run, target).await?;
+        }
+        // A rule can change while a card is up: one stored since still refuses.
+        if waited {
+            self.unanswered(&wanted)?;
         }
         Ok(())
+    }
+
+    /// The targets only an answer can admit, or why a lasting rule refuses
+    /// the call.
+    fn unanswered<'a>(&self, wanted: &'a [Target]) -> Result<Vec<&'a Target>, String> {
+        let rules = self.rules.lock();
+        let mut ask = Vec::new();
+        for target in wanted {
+            match rules.verdict(&target.key) {
+                AppVerdict::Ottam => return Err("Ottam can't be controlled.".into()),
+                AppVerdict::DeniedByDefault => {
+                    return Err(format!(
+                        "{} is a terminal, and Ottam denies terminals by default: text typed \
+                         into one runs as a shell command your own permissions never saw.",
+                        target.name
+                    ))
+                }
+                AppVerdict::Denied => {
+                    return Err(format!("The user doesn't allow controlling {}.", target.name))
+                }
+                AppVerdict::Allowed => {}
+                AppVerdict::Ask => ask.push(target),
+            }
+        }
+        Ok(ask)
     }
 
     async fn ask(

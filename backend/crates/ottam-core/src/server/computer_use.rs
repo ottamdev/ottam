@@ -44,6 +44,12 @@ const SHOW_AGENT_CURSOR: &str = "computerUse.showAgentCursor";
 /// app, the clipboard. No bundle id lacks a dot.
 pub(super) const DESKTOP_RULE: &str = "desktop";
 
+/// Rules and turn answers are kept by lowercased bundle id: macOS matches
+/// bundle ids in any case, so every spelling of one app is one key.
+pub(super) fn rule_key(bundle_id: &str) -> String {
+    bundle_id.trim().to_ascii_lowercase()
+}
+
 /// Ottam itself, `run-app.sh` instances (`dev.ottam.Ottam.dev.<id>`)
 /// included: no agent ever controls it.
 fn is_ottam(bundle_id: &str) -> bool {
@@ -117,7 +123,7 @@ impl ComputerUse {
                             "deny" => ComputerUseAppRuleKind::Deny,
                             _ => return None,
                         };
-                        Some((record.bundle_id, (rule, record.decided_at)))
+                        Some((rule_key(&record.bundle_id), (rule, record.decided_at)))
                     })
                     .collect();
                 daemon.sync_route();
@@ -141,7 +147,7 @@ impl ComputerUse {
         bundle_id: String,
         rule: Option<ComputerUseAppRuleKind>,
     ) -> Result<ComputerUseState, SetAppRuleError> {
-        let bundle_id = bundle_id.trim().to_owned();
+        let bundle_id = rule_key(&bundle_id);
         if bundle_id.is_empty() {
             return Err(SetAppRuleError::Invalid("an app rule needs a bundle id"));
         }
@@ -236,7 +242,7 @@ impl ComputerUseDaemon {
         if is_ottam(key) {
             return AppVerdict::Ottam;
         }
-        match self.app_rules.get(key) {
+        match self.app_rules.get(&rule_key(key)) {
             Some((ComputerUseAppRuleKind::Allow, _)) => AppVerdict::Allowed,
             Some((ComputerUseAppRuleKind::Deny, _)) => AppVerdict::Denied,
             None if is_default_denied(key) => AppVerdict::DeniedByDefault,

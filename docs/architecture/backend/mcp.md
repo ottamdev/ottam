@@ -178,7 +178,8 @@ app, whatever the harness's own permission mode
     every new driver connection, because snapshot ids restart with the
     daemon.
   - An app name maps to every running app the driver's own matching could
-    reach, and is refused when that's more than three apps.
+    reach. It's refused when that's more than three apps, or when any match
+    has no app core can name.
   - The desktop (desktop scope, full-screen capture, clipboard) is a target
     of its own.
 - **Fail closed.** An unknown tool, a call naming nothing core can
@@ -187,13 +188,16 @@ app, whatever the harness's own permission mode
 - **Order.** Ottam's own bundle ids are never controlled. Next comes a
   stored rule (`computerUse.setAppRule`), then the default deny for
   Terminal, iTerm2, Ghostty and Warp, then an allow held for the current
-  run.
+  run. Rules are kept by lowercased bundle id, because macOS matches bundle
+  ids in any case. A call that waited on a card checks the stored rules
+  again before it runs.
 - **Asking.** Only then is the ask a permission card. Neither "Always allow
   tool actions" nor a delegated child's auto-answer applies to it. The
   card's row names the outcome, and Stop withdraws it with the call.
 - **Driver changes.** A call whose driver restarts while it is decided (a
   grant change restarts it) is decided again against the new one, because
-  the new driver reuses snapshot ids.
+  the new driver reuses snapshot ids. For the same reason, a result from a
+  replaced driver teaches core no ids.
 
 ## Delegation
 

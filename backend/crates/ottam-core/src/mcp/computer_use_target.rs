@@ -123,10 +123,13 @@ async fn add(targets: &mut Targets, named: Named, lookup: &impl Lookup) -> Resul
         },
         Named::RunningApp(app) => {
             let mut found = BTreeMap::new();
+            // A match Ottam can't attribute could still be driven, so it
+            // refuses the call as an explicit pid would.
             for pid in lookup.pids_for_app_name(&app).await? {
-                if let Some(app) = lookup.app_for_pid(pid) {
-                    found.insert(app.bundle_id, app.name);
-                }
+                let owner = lookup.app_for_pid(pid).ok_or_else(|| {
+                    format!("\"{app}\" matches pid {pid}, and Ottam can't tell which Mac app it belongs to. Pass the app's pid.")
+                })?;
+                found.insert(owner.bundle_id, owner.name);
             }
             targets.apps.extend(named_apps(&app, found, "running app")?);
         }
@@ -192,7 +195,7 @@ fn launch_name_matches(name: &str, listed: &ListedApp) -> bool {
 }
 
 /// The listed app's own spelling of a bundle id, which macOS matches in any
-/// case, and its name; rules and allows are kept by that spelling.
+/// case, and its name for the card.
 async fn listed_app(lookup: &impl Lookup, bundle_id: &str) -> (String, String) {
     lookup
         .listed_apps()
@@ -424,6 +427,20 @@ impl LearnedIds {
             if let Some(oldest) = self.order.pop_front() {
                 self.owners.remove(&oldest);
             }
+        }
+    }
+
+    /// Remember the ids in a result from the driver of `generation`, and
+    /// none once a new driver could reuse them for other apps.
+    pub(crate) fn learn_from(
+        &mut self,
+        generation: u64,
+        tool: &str,
+        args: &Map<String, Value>,
+        structured: &Value,
+    ) {
+        if generation == self.generation {
+            self.learn(tool, args, structured);
         }
     }
 

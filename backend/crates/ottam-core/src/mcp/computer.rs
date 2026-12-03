@@ -504,7 +504,7 @@ impl McpEndpoint for ComputerEndpoint {
             // against one driver is decided again against the next, a few
             // times at most, so a driver that keeps restarting fails the call.
             let mut passes = 0;
-            let upstream = loop {
+            let (upstream, generation) = loop {
                 passes += 1;
                 if passes > MAX_DECISION_PASSES {
                     return Err(ErrorData::internal_error(
@@ -512,12 +512,14 @@ impl McpEndpoint for ComputerEndpoint {
                         None,
                     ));
                 }
+                // Read before the upstream, so a driver change after it moves
+                // the generation and this call learns nothing from it.
+                let generation = self.inner.learned().generation();
                 let upstream = tokio::select! {
                     upstream = self.upstream() => upstream?,
                     () = context.ct.cancelled() => return Err(cancelled()),
                 };
-                let Some(consent) = consent else { break upstream };
-                let generation = self.inner.learned().generation();
+                let Some(consent) = consent else { break (upstream, generation) };
                 let lookup = DriverLookup {
                     inner: &self.inner,
                     upstream: &upstream,
@@ -534,7 +536,7 @@ impl McpEndpoint for ComputerEndpoint {
                 );
                 match resolution {
                     // Nothing was decided that a new driver could change.
-                    Resolution::Untargeted => break upstream,
+                    Resolution::Untargeted => break (upstream, generation),
                     Resolution::Unresolved(reason) => return Ok(refusal(reason)),
                     Resolution::Targets(targets) => {
                         if let Err(reason) = consent.admit(origin.clone(), targets).await {
@@ -550,7 +552,7 @@ impl McpEndpoint for ComputerEndpoint {
                     () = context.ct.cancelled() => return Err(cancelled()),
                 };
                 if self.inner.learned().generation() == generation {
-                    break relay;
+                    break (relay, generation);
                 }
             };
             // Dropping the request on cancel sends the driver its own
@@ -568,7 +570,9 @@ impl McpEndpoint for ComputerEndpoint {
                     if let (false, Some(structured)) =
                         (result.is_error == Some(true), &result.structured_content)
                     {
-                        self.inner.learned().learn(&tool, &arguments, structured);
+                        self.inner
+                            .learned()
+                            .learn_from(generation, &tool, &arguments, structured);
                     }
                     Ok(CallToolResponse::Complete(result))
                 }

@@ -66,7 +66,7 @@ impl Lookup for Fake {
     }
 
     fn pids_for_app_name<'a>(&'a self, app: &'a str) -> BoxFuture<'a, Result<Vec<i64>, String>> {
-        let running = [(101, "Calculator", CALCULATOR), (102, "Notes", NOTES), (103, "TextEdit", TEXTEDIT), (104, "Google Chrome", CHROME)];
+        let running = [(101, "Calculator", CALCULATOR), (102, "Notes", NOTES), (103, "TextEdit", TEXTEDIT), (104, "Google Chrome", CHROME), (900, "Quartz Sync", "")];
         let wanted = app.to_lowercase();
         let pids = running
             .iter()
@@ -248,6 +248,8 @@ async fn run_steps_names_every_app_its_steps_can_reach() {
         ("run_steps", json!({"steps": [{"click": {"role": "button", "name": "OK"}}]}), Want::Unresolved),
         ("run_steps", json!({"steps": [{"click": {"window": "Untitled", "role": "button", "name": "OK"}}]}), Want::Unresolved),
         ("run_steps", json!({"app": "Xcode", "steps": [{"click": {"role": "button", "name": "OK"}}]}), Want::Unresolved),
+        // A match with no app behind it refuses the call, not just itself.
+        ("run_steps", json!({"app": "Quartz", "steps": [{"click": {"role": "button", "name": "OK"}}]}), Want::Unresolved),
         ("run_steps", json!({"steps": [{"click": {"element_token": "s000000ff:1"}}]}), Want::Unresolved),
         ("run_steps", json!({}), Want::Unresolved),
         // The end-of-batch read names its own window.
@@ -316,6 +318,18 @@ fn learned_ids_come_from_results_and_are_bounded() {
     assert_eq!(learned.get(&LearnedId::Window(7003)), None);
     learned.clear();
     assert_eq!(learned.get(&LearnedId::Window(100_000 + MAX_LEARNED as u64)), None);
+}
+
+#[test]
+fn a_result_from_a_replaced_driver_teaches_nothing() {
+    let mut learned = LearnedIds::default();
+    let sent = learned.generation();
+    learned.clear();
+    let state = json!({"pid": 101, "window_id": 7001, "snapshot_id": "s0000002a"});
+    learned.learn_from(sent, "get_window_state", &Map::new(), &state);
+    assert_eq!(learned.get(&LearnedId::Snapshot("s0000002a".into())), None);
+    learned.learn_from(learned.generation(), "get_window_state", &Map::new(), &state);
+    assert_eq!(learned.get(&LearnedId::Snapshot("s0000002a".into())), Some(Origin::Pid(101)));
 }
 
 #[cfg(target_os = "macos")]

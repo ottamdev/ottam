@@ -9,9 +9,11 @@ use tokio_util::sync::CancellationToken;
 const CALCULATOR: &str = "com.apple.calculator";
 
 /// Answers every ask with one option, or cancels; counts and keeps them.
+/// While `hold` is set, each card stays up until it's notified.
 struct Broker {
     answer: Mutex<Option<&'static str>>,
     asked: Mutex<Vec<HarnessPermissionRequest>>,
+    hold: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl Broker {
@@ -19,7 +21,21 @@ impl Broker {
         Arc::new(Self {
             answer: Mutex::new(answer),
             asked: Mutex::default(),
+            hold: Mutex::default(),
         })
+    }
+
+    /// Keep cards up until the returned notify answers one.
+    fn hold(&self) -> Arc<tokio::sync::Notify> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        *self.hold.lock().unwrap() = Some(notify.clone());
+        notify
+    }
+
+    async fn until_asked(&self, asks: usize) {
+        while self.asks() < asks {
+            tokio::task::yield_now().await;
+        }
     }
 
     fn asks(&self) -> usize {
@@ -31,7 +47,11 @@ impl HarnessPermissionBroker for Broker {
     fn request_permission(&self, request: HarnessPermissionRequest) -> HarnessPermissionFuture<'_> {
         self.asked.lock().unwrap().push(request);
         let answer = *self.answer.lock().unwrap();
+        let hold = self.hold.lock().unwrap().clone();
         Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
             match answer {
                 Some(option_id) => HarnessPermissionOutcome::Selected {
                     option_id: option_id.to_owned(),
@@ -90,6 +110,10 @@ impl Fixture {
     }
 
     async fn admit(&self, apps: &[(&str, &str)], desktop: bool) -> Result<(), String> {
+        self.admit_as(origin(), apps, desktop).await
+    }
+
+    async fn admit_as(&self, origin: CallOrigin, apps: &[(&str, &str)], desktop: bool) -> Result<(), String> {
         let targets = ComputerTargets {
             apps: apps
                 .iter()
@@ -97,7 +121,18 @@ impl Fixture {
                 .collect::<BTreeMap<_, _>>(),
             desktop,
         };
-        self.gate.admit(origin(), targets).await
+        self.gate.admit(origin, targets).await
+    }
+
+    async fn set_rule(&self, bundle_id: &str, rule: Option<ComputerUseAppRuleKind>) {
+        // Rules apply in memory; this store only has to accept the write.
+        let home = tempfile::tempdir().unwrap();
+        let database = Database::open_test_home(home.path().to_owned()).unwrap();
+        assert!(self
+            .rules
+            .set_app_rule(&database, None, bundle_id.into(), rule)
+            .await
+            .is_ok());
     }
 }
 
@@ -287,4 +322,64 @@ async fn ottams_own_rule_cannot_be_set_and_a_revoke_asks_again() {
     let restarted = ComputerUse::default();
     restarted.install(&database).await;
     assert_eq!(restarted.lock().verdict(CALCULATOR), AppVerdict::Allowed);
+}
+
+#[tokio::test]
+async fn a_rule_matches_its_app_in_any_case() {
+    let fixture = Fixture::new(None);
+    fixture.set_rule("com.apple.terminal", Some(ComputerUseAppRuleKind::Allow)).await;
+    assert_eq!(fixture.rules.lock().verdict("com.apple.Terminal"), AppVerdict::Allowed);
+    fixture.set_rule("COM.APPLE.CALCULATOR", Some(ComputerUseAppRuleKind::Deny)).await;
+    let error = fixture.admit(&[(CALCULATOR, "Calculator")], false).await.unwrap_err();
+    assert_eq!(error, "The user doesn't allow controlling Calculator.");
+    assert_eq!(fixture.broker.asks(), 0);
+}
+
+#[tokio::test]
+async fn a_rule_stored_while_a_card_is_up_still_refuses() {
+    const NOTES: &str = "com.apple.Notes";
+    let fixture = Arc::new(Fixture::new(Some(ALLOW_TURN)));
+    fixture.set_rule(CALCULATOR, Some(ComputerUseAppRuleKind::Allow)).await;
+    let answer = fixture.broker.hold();
+    let call = tokio::spawn({
+        let fixture = fixture.clone();
+        async move {
+            fixture
+                .admit(&[(CALCULATOR, "Calculator"), (NOTES, "Notes")], false)
+                .await
+        }
+    });
+    fixture.broker.until_asked(1).await;
+    fixture.set_rule(CALCULATOR, Some(ComputerUseAppRuleKind::Deny)).await;
+    answer.notify_one();
+    let error = call.await.unwrap().unwrap_err();
+    assert_eq!(error, "The user doesn't allow controlling Calculator.");
+}
+
+#[tokio::test]
+async fn a_withdrawn_call_stops_waiting_on_another_call_s_ask() {
+    let fixture = Arc::new(Fixture::new(Some(ALLOW_TURN)));
+    let answer = fixture.broker.hold();
+    let first = tokio::spawn({
+        let fixture = fixture.clone();
+        async move { fixture.admit(&[(CALCULATOR, "Calculator")], false).await }
+    });
+    fixture.broker.until_asked(1).await;
+    let withdrawn = origin();
+    let cancel = withdrawn.cancelled.clone();
+    let second = tokio::spawn({
+        let fixture = fixture.clone();
+        async move {
+            fixture
+                .admit_as(withdrawn, &[(CALCULATOR, "Calculator")], false)
+                .await
+        }
+    });
+    cancel.cancel();
+    // It returns while the first call's card is still up.
+    assert!(second.await.unwrap().is_err());
+    assert!(!first.is_finished());
+    answer.notify_one();
+    first.await.unwrap().unwrap();
+    assert_eq!(fixture.broker.asks(), 1);
 }
