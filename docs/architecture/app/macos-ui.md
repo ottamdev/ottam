@@ -183,7 +183,7 @@ spacing equals the card gap so cards stay apart at rest.
   primary checkout often sits on a long-lived one.
 - A new target's diff and its name in the header change together, when the
   diff lands. A target that fails shows its error, never the last target's
-  diff.
+  diff; a failed refresh keeps its own diff and says so.
 
 ### Review Files
 

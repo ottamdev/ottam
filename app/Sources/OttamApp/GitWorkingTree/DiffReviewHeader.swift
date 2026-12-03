@@ -23,6 +23,14 @@ struct DiffReviewHeader: View {
 
             Spacer(minLength: 0)
 
+            if let error = model.refreshError {
+                Label("Refresh failed", systemImage: "exclamationmark.triangle")
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .help(error)
+            }
+
             if model.hasSnapshot {
                 DiffCountBadge(additions: model.additions, deletions: model.deletions)
                     .fixedSize()

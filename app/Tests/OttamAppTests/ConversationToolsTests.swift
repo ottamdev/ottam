@@ -373,12 +373,31 @@ struct ConversationToolsStoreTests {
         await model.load()
         #expect(model.snapshot == shown)
         #expect(model.errorText == nil)
+        #expect(model.refreshError != nil)
         #expect(!model.isLoading)
 
         // Another target's diff never stands in for the one that failed.
         await model.show(ReviewTarget(shown: .allChanges)).value
         #expect(model.snapshot == nil)
         #expect(model.errorText != nil)
+        #expect(model.refreshError == nil)
+    }
+
+    @Test("only the Reviews shown last keep their diffs, and an older one keeps its target")
+    func reviewEviction() {
+        let store = store()
+        let alpha = resolved("alpha")
+        let kept = store.reviewModel(for: alpha, in: first, isWorktree: false)
+        let dropped = store.reviewModel(for: alpha, in: second, isWorktree: false)
+        store.setReviewTarget(ReviewTarget(shown: .allChanges), in: second)
+        #expect(store.reviewModel(for: alpha, in: first, isWorktree: false) === kept)
+        for index in 2...ConversationToolsStore.recentReviewLimit {
+            _ = store.reviewModel(for: alpha, in: ConversationID("other-\(index)"), isWorktree: false)
+        }
+        #expect(store.reviewModel(for: alpha, in: first, isWorktree: false) === kept)
+        let again = store.reviewModel(for: alpha, in: second, isWorktree: false)
+        #expect(again !== dropped)
+        #expect(again.target == ReviewTarget(shown: .allChanges))
     }
 
     @Test("the target menu checks what shows and names the base, branches and commits")
@@ -402,8 +421,15 @@ struct ConversationToolsStoreTests {
         #expect(items[0].subtitle == "vs main")
         #expect(items.map { $0.state == .on } == [true, false, false, false, false])
         let compare = try #require(items[3].submenu).items
-        #expect(compare.map(\.title) == ["main", "", "origin/main"])
-        #expect(compare.map { $0.state == .on } == [true, false, false])
+        #expect(compare.map(\.title) == ["Default", "", "main", "", "origin/main"])
+        #expect(compare.map { $0.state == .on } == [true, false, false, false, false])
+        #expect(compare[0].subtitle == "main")
+
+        // A chosen branch that is gone leaves the way back to the default.
+        let gone = ReviewTarget(shown: .allChanges, baseRef: "refs/heads/gone")
+        let left = GitBranchesResult(currentBranch: "main", branches: [])
+        let back = try #require(menu.items(target: gone, branches: left, log: nil)[3].submenu?.items)
+        #expect(back.map { $0.representedObject as? ReviewTarget } == [ReviewTarget(shown: .allChanges)])
         let commit = try #require(items[4].submenu?.items.first)
         #expect(commit.subtitle == "0123456")
 

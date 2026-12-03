@@ -318,9 +318,10 @@ struct DiffFileTextTests {
     @Test("a line of wide glyphs is measured, so its scroller gets room before layout finds it")
     func wideGlyphs() throws {
         var file = try file()
-        file.hunks[0].lines[0].content = String(repeating: "漢", count: 80)
+        file.hunks[0].lines[0].content = String(repeating: "漢1", count: 40)
         let text = DiffFileText(file: file, typography: .builtIn)
-        #expect(text.estimatedWidth > 80 * text.metrics.characterWidth * 1.2)
+        #expect(text.estimatedWidth >= text.string.attributedSubstring(from: text.lines[1].range).size().width)
+        #expect(text.estimatedWidth > 80 * text.metrics.characterWidth)
     }
 
     @Test("a file header's button reads the path, status and line counts it shows")

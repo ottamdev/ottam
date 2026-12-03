@@ -70,17 +70,26 @@ final class ReviewTargetMenu: NSObject, NSMenuDelegate {
         let all = item("All changes", shows: target.showing(.allChanges), isOn: target.shown == .allChanges)
         all.subtitle = target.baseName(in: branches).map { "vs \($0)" }
 
-        let baseRef = target.baseRef ?? branches?.baseRef
+        // The checkout's own base, which follows the checkout; a chosen branch
+        // stays chosen, even once it is deleted.
+        let own = ReviewTarget(shown: .allChanges)
+        let ownName = own.baseName(in: branches)
+        var ownItems: [NSMenuItem] = []
+        if ownName != nil || target.baseRef != nil {
+            ownItems = [item("Default", shows: own, isOn: target == own)]
+            ownItems[0].subtitle = ownName
+        }
         let branchItems = [WorktreeBaseBranchKind.local, .remote].map { kind in
             (branches?.branches ?? []).filter { $0.kind == kind }.map { branch in
-                item(
-                    branch.name,
-                    shows: ReviewTarget(shown: .allChanges, baseRef: branch.refName),
-                    isOn: target.shown == .allChanges && branch.refName == baseRef
-                )
+                let chosen = ReviewTarget(shown: .allChanges, baseRef: branch.refName)
+                return item(branch.name, shows: chosen, isOn: target == chosen)
             }
         }
-        let comparable = Array(branchItems.filter { !$0.isEmpty }.joined(separator: [.separator()]))
+        var comparable: [NSMenuItem] = []
+        for group in [ownItems] + branchItems where !group.isEmpty {
+            if !comparable.isEmpty { comparable.append(.separator()) }
+            comparable += group
+        }
 
         var commitItems = (log?.commits ?? []).map { commit in
             let title = commit.subject.cappedTitle()

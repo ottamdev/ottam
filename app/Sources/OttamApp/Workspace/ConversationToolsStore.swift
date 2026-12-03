@@ -151,6 +151,9 @@ final class ConversationToolsStore {
     /// A cache, not state: views observe each `DiffReviewModel` directly, and a
     /// miss fills this during a view update.
     @ObservationIgnored private var reviewModels: [ConversationID: DiffReviewModel] = [:]
+    /// The conversations whose Reviews keep their diffs, last shown last.
+    @ObservationIgnored private var recentReviews: [ConversationID] = []
+    static let recentReviewLimit = 5
     /// The targets the user chose. A conversation without one shows its
     /// default.
     @ObservationIgnored private var reviewTargets: [ConversationID: ReviewTarget]
@@ -331,8 +334,14 @@ final class ConversationToolsStore {
     // MARK: - Review models
 
     /// One review model per conversation, since each has its own target even
-    /// on a checkout it shares.
+    /// on a checkout it shares. Only the last few shown are kept, since each
+    /// holds a whole diff; an older one loads again when it shows.
     func reviewModel(for project: ResolvedProject, in id: ConversationID, isWorktree: Bool) -> DiffReviewModel {
+        if recentReviews.last != id {
+            recentReviews.removeAll { $0 == id }
+            recentReviews.append(id)
+            if recentReviews.count > Self.recentReviewLimit { reviewModels[recentReviews.removeFirst()] = nil }
+        }
         if let model = reviewModels[id], model.projectSummary?.projectSourceID == project.projectSourceID {
             return model
         }
