@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import OttamMarkdownEngine
+import OttamPresentationLogic
 import QuartzCore
 
 struct TranscriptTextMeasurement {
@@ -58,6 +59,57 @@ struct TranscriptTextMeasurement {
                 style.paragraphSpacing = NSMaxRange(line) == NSMaxRange(range) && NSMaxRange(range) < styled.length
                     ? outset + bubbleParagraphSpacing
                     : 0
+                styled.addAttribute(.paragraphStyle, value: style, range: line)
+                location = NSMaxRange(line)
+            }
+        }
+    }
+
+    /// Marks a line comment's lines in a bubble, with a value of its own so
+    /// that comments next to each other keep separate bars.
+    static let lineCommentAttribute = NSAttributedString.Key("ottam.transcript.lineComment")
+
+    /// A quote that opens with a diff location is a line comment
+    /// (`QuoteReply.transcriptBody`). It reads like its composer chip: a small
+    /// place without a code pill, and the note in the message's own color.
+    private static func applyBubbleLineComments(
+        to styled: NSMutableAttributedString,
+        paragraphs: [MarkdownBlockNode],
+        theme: MarkdownTheme
+    ) {
+        let string = styled.string as NSString
+        var comments: [(id: Int, range: NSRange)] = []
+        styled.enumerateAttribute(
+            MarkdownAttribute.blockID, in: NSRange(location: 0, length: styled.length)
+        ) { value, range, _ in
+            guard let id = (value as? NSNumber)?.intValue, paragraphs.indices.contains(id) else { return }
+            let node = paragraphs[id]
+            guard node.kind == .paragraph, node.quoteDepth == 1, let first = node.inline.runs.first,
+                  first.inlinePresentationIntent?.contains(.code) == true,
+                  QuoteReply.isLineLabel(String(node.inline[first.range].characters))
+            else { return }
+            comments.append((id, range))
+        }
+        let placeFont = NSFont(descriptor: theme.inlineCode.fontDescriptor, size: theme.codeChrome.pointSize)
+            ?? theme.inlineCode
+        for (id, range) in comments {
+            styled.addAttribute(lineCommentAttribute, value: NSNumber(value: id), range: range)
+            let place = NSIntersectionRange(string.paragraphRange(for: NSRange(location: range.location, length: 0)), range)
+            for key in [MarkdownAttribute.inlineRole, .kern] { styled.removeAttribute(key, range: place) }
+            styled.addAttributes([
+                .font: placeFont,
+                .foregroundColor: theme.secondaryTextColor,
+            ], range: place)
+            let note = NSRange(location: NSMaxRange(place), length: NSMaxRange(range) - NSMaxRange(place))
+            styled.enumerateAttribute(.link, in: note) { link, range, _ in
+                if link == nil { styled.addAttribute(.foregroundColor, value: theme.textColor, range: range) }
+            }
+            var location = range.location
+            while location < NSMaxRange(range) {
+                let line = NSIntersectionRange(string.paragraphRange(for: NSRange(location: location, length: 0)), range)
+                let style = ((styled.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)?
+                    .mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                style.paragraphSpacing = NSMaxRange(line) == NSMaxRange(range) ? bubbleParagraphSpacing * 2 : 0
                 styled.addAttribute(.paragraphStyle, value: style, range: line)
                 location = NSMaxRange(line)
             }
@@ -280,6 +332,7 @@ struct TranscriptTextMeasurement {
                 styled.addAttribute(.paragraphStyle, value: style, range: range)
             }
             applyBubbleCodeLayout(to: styled, theme: theme)
+            applyBubbleLineComments(to: styled, paragraphs: text.paragraphs, theme: theme)
             return styled
         }
         let paragraph = NSMutableParagraphStyle()
@@ -1205,15 +1258,17 @@ final class TranscriptTextItemView: NSView {
             in: NSRange(location: 0, length: attributed.length)
         ) { value, range, _ in
             guard let depth = (value as? NSNumber)?.intValue, depth > 0 else { return }
-            let rects = rangeRects(range, in: textRect)
-            guard let top = rects.map(\.minY).min(), let bottom = rects.map(\.maxY).max() else { return }
-            for level in 0..<depth {
-                NSRect(
-                    x: textRect.minX + CGFloat(level) * theme.metrics.quoteInset,
-                    y: top,
-                    width: 3,
-                    height: bottom - top
-                ).fill()
+            attributed.enumerateAttribute(TranscriptTextMeasurement.lineCommentAttribute, in: range) { _, range, _ in
+                let rects = rangeRects(range, in: textRect)
+                guard let top = rects.map(\.minY).min(), let bottom = rects.map(\.maxY).max() else { return }
+                for level in 0..<depth {
+                    NSRect(
+                        x: textRect.minX + CGFloat(level) * theme.metrics.quoteInset,
+                        y: top,
+                        width: 3,
+                        height: bottom - top
+                    ).fill()
+                }
             }
         }
     }

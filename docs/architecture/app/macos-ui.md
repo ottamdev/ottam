@@ -207,7 +207,8 @@ spacing equals the card gap so cards stay apart at rest.
   grows its own bar.
 - A line comment is a reply: it is written in a native popover, waits as a
   composer chip, and travels as message text (place, diff snippet, note), so
-  every adapter takes it without a protocol change. Review shows a gutter bar
+  every adapter takes it without a protocol change. The transcript leaves the
+  snippet out (`QuoteReply.transcriptBody`). Review shows a gutter bar
   while the chip waits and its first line still reads as cited
   (`DiffLineComments.swift`). Decided 2026-12-01: no inline threads.
 - Deliberate absence: no loader while the tools pane slides; Review joins

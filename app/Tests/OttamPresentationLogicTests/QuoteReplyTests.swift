@@ -73,6 +73,42 @@ import Testing
         #expect(place("`a.md") == "`` `a.md:L3 ``")
     }
 
+    @Test func theTranscriptShowsALineCommentWithoutItsDiff() throws {
+        func comment(_ note: String, quote: String = "-a\n+b", commit: String? = nil) -> QuoteReply.Comment {
+            .init(quote: quote, comment: note, location: .init(path: "a.md", lines: 3...4, side: .new, commit: commit))
+        }
+        let comments = [
+            comment("why?\nreally"),
+            comment("ok", quote: "+``` x", commit: "3f0f8ad1c2b3"),
+            QuoteReply.Comment(quote: "one", comment: "yes"),
+        ]
+        let sent = try #require(QuoteReply.messageBody(comments: comments, text: "thanks"))
+        #expect(QuoteReply.transcriptBody(sent) == """
+            > `a.md:L3-4`
+            > why?
+            > really
+
+            > `a.md:L3-4` in commit `3f0f8ad1c2b3`
+            > ok
+
+            > one
+
+            yes
+
+            thanks
+            """)
+        // A note with a fence of its own, other diffs, and a comment quoted
+        // inside a longer fence all stay as sent.
+        for body in [
+            try #require(QuoteReply.messageBody(for: comment("see\n```\nx\n```"))),
+            "look:\n```diff\n-a\n```\n\nok",
+            "````\n`a.md:L3`\n```diff\n-a\n```\n\nok\n````",
+            "`a.md:L3`\n```diff\n-a",
+        ] {
+            #expect(QuoteReply.transcriptBody(body) == body)
+        }
+    }
+
     @Test func aCommentSavedBeforeLineCommentsStillDecodes() throws {
         let json = #"{"id": "6F1B1F0A-6C0B-4B43-9B3C-0D8E6E1B7C11", "quote": "one", "comment": "ok"}"#
         let comment = try JSONDecoder().decode(QuoteReply.Comment.self, from: Data(json.utf8))

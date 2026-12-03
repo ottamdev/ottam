@@ -115,6 +115,53 @@ public enum QuoteReply {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
+    /// A sent message as the transcript shows it: each line comment becomes a
+    /// quote of its place and note, without the diff lines the agent was sent.
+    /// Only the note's first paragraph joins the quote, since nothing in the
+    /// text says whether the next one is the note's or the composer's.
+    public static func transcriptBody(_ body: String) -> String {
+        guard body.contains("```diff") else { return body }
+        let lines = body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        var shown: [Substring] = []
+        var index = 0
+        while index < lines.count {
+            if isPlace(lines[index]), index + 1 < lines.count, lines[index + 1].drop(while: { $0 == "`" }) == "diff",
+               let close = fenceEnd(from: index + 1, in: lines) {
+                let note = lines[(close + 1)...].drop(while: \.isEmpty).prefix { !$0.isEmpty }
+                if !note.isEmpty, !note.contains(where: { $0.contains("```") }) {
+                    shown += ([lines[index]] + note).map { "> " + $0 }
+                    index = note.endIndex
+                    continue
+                }
+            }
+            // Text inside any other fence is not a comment, whatever it says.
+            let end = fenceEnd(from: index, in: lines) ?? index
+            shown += lines[index...end]
+            index = end + 1
+        }
+        return shown.joined(separator: "\n")
+    }
+
+    /// Whether text is a diff location's label: a path ending in its lines.
+    public static func isLineLabel(_ text: String) -> Bool {
+        text.range(of: #".:L\d+(-\d+)?$"#, options: .regularExpression) != nil
+    }
+
+    /// Whether a line opens with a label in a code span.
+    private static func isPlace(_ line: Substring) -> Bool {
+        let delimiter = line.prefix { $0 == "`" }
+        let rest = line.dropFirst(delimiter.count)
+        guard !delimiter.isEmpty, let close = rest.range(of: delimiter) else { return false }
+        return isLineLabel(rest[..<close.lowerBound].trimmingCharacters(in: .whitespaces))
+    }
+
+    /// The closing line of the fence that opens at `start`, if one does.
+    private static func fenceEnd(from start: Int, in lines: [Substring]) -> Int? {
+        let delimiter = lines[start].prefix { $0 == "`" }
+        guard delimiter.count >= 3 else { return nil }
+        return lines[(start + 1)...].firstIndex { $0.count >= delimiter.count && $0.allSatisfy { $0 == "`" } }
+    }
+
     /// Where the reply surface sits relative to its selection.
     public enum Pin: Equatable, Sendable {
         /// Next to the selection, which is in view.

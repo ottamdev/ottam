@@ -787,7 +787,9 @@ enum ChatTranscriptAssembler {
                     entries.append(.init(id: "\(messageID)/attachments", content: .card(.attachments(message.attachments))))
                 }
                 if !message.body.isEmpty {
-                    entries.append(.init(id: messageID, content: .markdown(message.body, syntax: .inline, container: .bubble)))
+                    entries.append(.init(id: messageID, content: .markdown(
+                        QuoteReply.transcriptBody(message.body), syntax: .inline, container: .bubble
+                    )))
                 }
             }
             // One row trails every user message, the way one trails every

@@ -98,6 +98,35 @@ struct NativeTranscriptRendererTests {
         #expect(text.source == "just a quote")
     }
 
+    @Test("a line comment in a bubble reads like its composer chip, each with its own bar")
+    func bubbleLineComments() throws {
+        let theme = MarkdownTheme.ottam(.builtIn)
+        let blocks = TranscriptBlockProjector().project([
+            TranscriptItem(id: "comments", content: .markdown(
+                "> `a.md:L3`\n> why?\n\n> `b.md:L4`\n> ok\n\nthanks", syntax: .inline, container: .bubble
+            ))
+        ])
+        guard case .text(let text) = try #require(blocks.first).content else {
+            Issue.record("expected a text block")
+            return
+        }
+        let attributed = TranscriptTextMeasurement.attributedString(for: text, theme: theme)
+        #expect(attributed.string == text.source)
+        #expect(attributed.string == "a.md:L3\nwhy?\nb.md:L4\nok\nthanks")
+        #expect(TranscriptTextMeasurement.inlineCodeRanges(in: attributed).isEmpty, "the place has no code pill")
+        func value(_ key: NSAttributedString.Key, at part: String) -> NSObject? {
+            attributed.attribute(
+                key, at: (attributed.string as NSString).range(of: part).location, effectiveRange: nil
+            ) as? NSObject
+        }
+        #expect(value(.foregroundColor, at: "a.md") == theme.secondaryTextColor)
+        #expect(value(.foregroundColor, at: "why?") == theme.textColor)
+        let key = TranscriptTextMeasurement.lineCommentAttribute
+        #expect(value(key, at: "a.md") == value(key, at: "why?"))
+        #expect(value(key, at: "why?") != value(key, at: "b.md"))
+        #expect(value(key, at: "thanks") == nil)
+    }
+
     @Test("a fence stays inside the bubble as wrapped code, never a card")
     func bubbleFenceUsesParagraphs() throws {
         let theme = MarkdownTheme.ottam(.builtIn)
