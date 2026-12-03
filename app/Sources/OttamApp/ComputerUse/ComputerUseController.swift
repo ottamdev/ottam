@@ -127,13 +127,14 @@ final class ComputerUseController {
     /// Core is up: tell it about the daemon afresh and read its switch.
     func coreBecameReady() {
         daemon.coreBecameReady()
+        // A new core counts revisions from zero. Forgetting the old count
+        // before any change from it can queue lets a change that arrives
+        // first win over the read.
         shownRevision = nil
+        enqueue { $0.revision = nil }
         seeding?.cancel()
         seeding = Task { [weak self, subscribing] in
             await subscribing?.value
-            // A new core counts revisions from zero. Forgetting the old count
-            // before the read lets a change that arrives first win over it.
-            self?.enqueue { $0.revision = nil }
             await self?.read()
         }
     }
@@ -257,6 +258,9 @@ final class ComputerUseController {
         if current != daemonGrants {
             computerUseLogger.info("computer-use grants changed; restarting the daemon")
             daemonGrants = current
+            // A failure from a call already in flight to the old daemon must
+            // not restart its replacement too.
+            staleRestartAt = now()
             await daemon.restart()
         } else if afterFailure, current.allGranted, staleRestartAllowed() {
             computerUseLogger.info("a call failed for a grant Ottam holds; restarting the daemon")

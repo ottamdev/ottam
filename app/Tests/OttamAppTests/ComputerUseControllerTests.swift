@@ -56,6 +56,11 @@ struct ComputerUseControllerTests {
         await rig.controller.settle()
         try await eventually { rig.daemonRig.host.processes.count == 2 && rig.daemonRig.daemon.state.isRunningState }
         try await eventually { await rig.daemonRig.reports.reports.last?.grants == ControllerRig.allGranted }
+        // A failure from a call still in flight to the old daemon.
+        rig.controller.receive(.grantFailure)
+        await rig.controller.settle()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.daemonRig.host.processes.count == 2)
     }
 
     @Test("a failure with a grant still missing does not restart")
