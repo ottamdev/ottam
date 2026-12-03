@@ -383,3 +383,60 @@ async fn a_withdrawn_call_stops_waiting_on_another_call_s_ask() {
     first.await.unwrap().unwrap();
     assert_eq!(fixture.broker.asks(), 1);
 }
+
+#[tokio::test]
+async fn a_revoke_forgets_a_rule_stored_in_another_case() {
+    use crate::storage::repositories::{ComputerUseAppRuleRecord, ComputerUseAppRuleRepository};
+    let home = tempfile::tempdir().unwrap();
+    let database = Database::open_test_home(home.path().to_owned()).unwrap();
+    database
+        .run("test.mixedCaseRule", |connection| {
+            ComputerUseAppRuleRepository::set(
+                connection,
+                &ComputerUseAppRuleRecord {
+                    bundle_id: "com.apple.Terminal".into(),
+                    rule: "allow".into(),
+                    decided_at: 1,
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let rules = ComputerUse::default();
+    rules.install(&database).await;
+    assert_eq!(rules.lock().verdict("com.apple.Terminal"), AppVerdict::Allowed);
+    assert!(rules
+        .set_app_rule(&database, None, "com.apple.terminal".into(), None)
+        .await
+        .is_ok());
+
+    let restarted = ComputerUse::default();
+    restarted.install(&database).await;
+    assert_eq!(restarted.lock().verdict("com.apple.Terminal"), AppVerdict::DeniedByDefault);
+}
+
+#[tokio::test]
+async fn an_allow_removed_while_a_card_is_up_asks_for_its_app() {
+    const NOTES: &str = "com.apple.Notes";
+    let fixture = Arc::new(Fixture::new(Some(ALLOW_TURN)));
+    fixture.set_rule(CALCULATOR, Some(ComputerUseAppRuleKind::Allow)).await;
+    let answer = fixture.broker.hold();
+    let call = tokio::spawn({
+        let fixture = fixture.clone();
+        async move {
+            fixture
+                .admit(&[(CALCULATOR, "Calculator"), (NOTES, "Notes")], false)
+                .await
+        }
+    });
+    fixture.broker.until_asked(1).await;
+    fixture.set_rule(CALCULATOR, None).await;
+    answer.notify_one();
+    fixture.broker.until_asked(2).await;
+    assert!(!call.is_finished(), "it waits on Calculator's own card");
+    answer.notify_one();
+    call.await.unwrap().unwrap();
+    let asked = fixture.broker.asked.lock().unwrap();
+    assert_eq!(asked[0].tool_call["title"], "Claude Code wants to control Notes");
+    assert_eq!(asked[1].tool_call["title"], "Claude Code wants to control Calculator");
+}

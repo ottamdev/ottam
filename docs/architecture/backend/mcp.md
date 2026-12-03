@@ -189,8 +189,10 @@ app, whatever the harness's own permission mode
   stored rule (`computerUse.setAppRule`), then the default deny for
   Terminal, iTerm2, Ghostty and Warp, then an allow held for the current
   run. Rules are kept by lowercased bundle id, because macOS matches bundle
-  ids in any case. A call that waited on a card checks the stored rules
-  again before it runs.
+  ids in any case; storing or revoking one replaces every spelling. A call
+  that waited on a card checks every target again before it runs, so a
+  deny stored meanwhile refuses it and an app whose allow was removed is
+  asked about.
 - **Asking.** Only then is the ask a permission card. Neither "Always allow
   tool actions" nor a delegated child's auto-answer applies to it. The
   card's row names the outcome, and Stop withdraws it with the call.

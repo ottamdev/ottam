@@ -138,40 +138,42 @@ impl ComputerUseGate {
                 name: "the desktop".to_owned(),
             });
         }
-        // Every refusal before any ask: a call that can't run asks nothing.
-        let ask = self.unanswered(&wanted)?;
         let denied = |target: &Target| format!("The user didn't allow controlling {}.", target.name);
-        let mut waited = false;
-        for target in ask {
-            match self.turn_answer(&run, &target.key) {
-                Some(true) => continue,
-                Some(false) => return Err(denied(target)),
-                None => {}
+        // Every refusal before any ask: a call that can't run asks nothing.
+        // A rule can change while a card is up, so after any wait every
+        // target is checked again: a deny stored since refuses, and an app
+        // whose allow was removed needs an answer of its own.
+        loop {
+            let mut waited = false;
+            for target in self.unanswered(&wanted)? {
+                match self.turn_answer(&run, &target.key) {
+                    Some(true) => continue,
+                    Some(false) => return Err(denied(target)),
+                    None => {}
+                }
+                waited = true;
+                let lock = self.ask_lock(&run);
+                // A withdrawn call stops waiting; the ask it waits on goes on
+                // for the calls that still need it.
+                let _asking = tokio::select! {
+                    guard = lock.lock() => guard,
+                    () = origin.cancelled.cancelled() => return Err(denied(target)),
+                };
+                if origin.cancelled.is_cancelled() {
+                    return Err(denied(target));
+                }
+                // Another call may have asked while this one waited.
+                match self.turn_answer(&run, &target.key) {
+                    Some(true) => continue,
+                    Some(false) => return Err(denied(target)),
+                    None => {}
+                }
+                self.ask(&origin, session_id, &run, target).await?;
             }
-            waited = true;
-            let lock = self.ask_lock(&run);
-            // A withdrawn call stops waiting; the ask it waits on goes on
-            // for the calls that still need it.
-            let _asking = tokio::select! {
-                guard = lock.lock() => guard,
-                () = origin.cancelled.cancelled() => return Err(denied(target)),
-            };
-            if origin.cancelled.is_cancelled() {
-                return Err(denied(target));
+            if !waited {
+                return Ok(());
             }
-            // Another call may have asked while this one waited.
-            match self.turn_answer(&run, &target.key) {
-                Some(true) => continue,
-                Some(false) => return Err(denied(target)),
-                None => {}
-            }
-            self.ask(&origin, session_id, &run, target).await?;
         }
-        // A rule can change while a card is up: one stored since still refuses.
-        if waited {
-            self.unanswered(&wanted)?;
-        }
-        Ok(())
     }
 
     /// The targets only an answer can admit, or why a lasting rule refuses
