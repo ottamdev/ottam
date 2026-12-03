@@ -48,6 +48,7 @@ import Testing
         let reply = QuoteReply.Comment(quote: "one", comment: "ok")
         #expect(QuoteReply.messageBody(comments: [comment, reply], text: "thanks")
             == "`Sources/my_app.swift:L12-14`\n```diff\n-let b = 2\n+let b = 3\n```\n\nwhy 3?\n\n> one\n\nok\n\nthanks")
+        #expect(comment.location?.fileLabel == "my_app.swift:L12-14")
         let silent = QuoteReply.Comment(quote: "+a", comment: " ", location: comment.location)
         #expect(QuoteReply.messageBody(for: silent) == nil)
     }

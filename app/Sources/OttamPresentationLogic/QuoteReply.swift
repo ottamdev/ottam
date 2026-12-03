@@ -41,10 +41,15 @@ public enum QuoteReply {
         }
 
         /// `path:L12-14`, or `path:L12` for one line.
-        public var label: String {
+        public var label: String { path + lineSuffix }
+
+        /// `label` without the file's folder.
+        public var fileLabel: String { (path as NSString).lastPathComponent + lineSuffix }
+
+        private var lineSuffix: String {
             lines.count == 1
-                ? "\(path):L\(lines.lowerBound)"
-                : "\(path):L\(lines.lowerBound)-\(lines.upperBound)"
+                ? ":L\(lines.lowerBound)"
+                : ":L\(lines.lowerBound)-\(lines.upperBound)"
         }
     }
 

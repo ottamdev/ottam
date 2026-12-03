@@ -132,7 +132,7 @@ final class DiffFileScrollView: NSScrollView {
         popover.behavior = .semitransient
         popover.delegate = self
         let form = DiffCommentForm(
-            label: citation.location.label,
+            location: citation.location,
             onAdd: { [weak self] note in
                 onComment(.init(quote: citation.snippet, comment: note, location: citation.location))
                 self?.closeCommentPopover()

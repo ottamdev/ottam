@@ -61,42 +61,39 @@ extension DiffFileText {
     }
 }
 
-/// The popover's content: the lines' place and a note on them.
+/// The popover's content: the lines' place and a note on them, laid out like
+/// the transcript's reply card.
 struct DiffCommentForm: View {
-    let label: String
+    let location: QuoteReply.DiffLocation
     let onAdd: (String) -> Void
     let onCancel: () -> Void
 
     @State private var note = ""
     @FocusState private var fieldFocused: Bool
 
-    private var trimmedNote: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(label)
-                .appFont(.codeMeta)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.head)
-            TextField("Comment for the agent", text: $note, axis: .vertical)
-                .appFont(.body)
-                .lineLimit(2...6)
-                .focused($fieldFocused)
-                .onSubmit(add)
-                .onKeyPress(.escape) {
-                    onCancel()
-                    return .handled
-                }
-                .accessibilityIdentifier(AccessibilityID.conversationToolsReviewCommentField)
-            HStack {
-                Spacer()
-                Button("Cancel", action: onCancel)
-                Button("Add to Message", action: add)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(trimmedNote.isEmpty)
-                    .accessibilityIdentifier(AccessibilityID.conversationToolsReviewCommentAdd)
+            HStack(spacing: 8) {
+                Capsule()
+                    .fill(.tertiary)
+                    .frame(width: 2.5, height: 14)
+                // The file's card names its folder.
+                Text(location.fileLabel)
+                    .appFont(.codeMeta)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .help(location.label)
             }
+            QuoteReplyField(
+                prompt: "Comment for the agent",
+                text: $note,
+                focused: $fieldFocused,
+                fieldIdentifier: AccessibilityID.conversationToolsReviewCommentField,
+                addIdentifier: AccessibilityID.conversationToolsReviewCommentAdd,
+                onAdd: add,
+                onCancel: onCancel
+            )
         }
         .padding(14)
         .frame(width: 320)
@@ -108,7 +105,8 @@ struct DiffCommentForm: View {
     }
 
     private func add() {
-        guard !trimmedNote.isEmpty else { return }
-        onAdd(trimmedNote)
+        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty else { return }
+        onAdd(note)
     }
 }
