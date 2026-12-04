@@ -62,6 +62,8 @@ final class WorkspaceWindowSession {
     /// await, so none lands on a closed window's models.
     private(set) var isClosed = false
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
+    /// Counts branch refreshes, so only the latest applies.
+    @ObservationIgnored private var branchRefreshGeneration = 0
     /// Shows the workspace chooser. Supplied by the window's content.
     @ObservationIgnored var openWorkspaceChooser: () -> Void = {}
 
@@ -304,9 +306,11 @@ final class WorkspaceWindowSession {
     /// without notice. A failed read keeps the last one.
     func refreshBranches() {
         guard didResolveLaunchProject else { return }
+        branchRefreshGeneration += 1
+        let generation = branchRefreshGeneration
         runTask { [self] in
             guard let detail = try? await runtime.getWorkspace(workspaceID),
-                  !Task.isCancelled, !isClosed
+                  !Task.isCancelled, !isClosed, generation == branchRefreshGeneration
             else { return }
             workspace.updateBranches(from: detail.projects)
         }
