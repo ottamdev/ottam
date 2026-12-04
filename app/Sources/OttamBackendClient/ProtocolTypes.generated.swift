@@ -4008,6 +4008,17 @@ public struct ComputerUseGrantFailureParams: Codable, Equatable, Sendable {
     public init() {}
 }
 
+public struct ComputerUseControlChangedParams: Codable, Equatable, Sendable {
+    public var conversationID: ConversationID
+    /// Display names; the whole screen reads "the desktop".
+    public var apps: [String]
+
+    public init(conversationID: ConversationID, apps: [String]) {
+        self.conversationID = conversationID
+        self.apps = apps
+    }
+}
+
 public struct ComputerUseSetAppRuleParams: Codable, Equatable, Sendable {
     public var bundleId: String
     public var rule: ComputerUseAppRuleKind?

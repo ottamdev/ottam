@@ -156,10 +156,14 @@ fn driver_env() -> Vec<(String, String)> {
     .collect()
 }
 
+/// Held while an admitted call runs; its apps read as controlled until it
+/// drops.
+pub(crate) type ControlHold = Box<dyn Send>;
+
 /// Whether a call may act on the apps it targets, asking the user when no
 /// rule answers. `Err` is the message the agent sees as a failed call.
 pub(crate) trait ComputerConsent: Send + Sync + 'static {
-    fn admit(&self, origin: CallOrigin, targets: Targets) -> BoxFuture<'_, Result<(), String>>;
+    fn admit(&self, origin: CallOrigin, targets: Targets) -> BoxFuture<'_, Result<ControlHold, String>>;
 }
 
 enum Gate {
@@ -182,6 +186,9 @@ struct Inner {
     /// Ids the driver minted for the apps they belong to, from results.
     learned: Mutex<LearnedIds>,
     state: Mutex<State>,
+    /// One request to the driver at a time, as the driver itself runs them,
+    /// so ending it for a cancelled call costs no other chat's call.
+    relaying: Arc<tokio::sync::Mutex<()>>,
     /// One start at a time; later callers wait for its outcome.
     starting: tokio::sync::Mutex<()>,
     /// Fires at shutdown; no socket is taken after it.
@@ -227,6 +234,7 @@ impl ComputerEndpoint {
                 gate,
                 learned: Mutex::default(),
                 state: Mutex::default(),
+                relaying: Arc::default(),
                 starting: tokio::sync::Mutex::new(()),
                 closed: CancellationToken::new(),
                 next_connection: AtomicU64::new(1),
@@ -398,6 +406,39 @@ impl Inner {
     fn forget_learned(&self) {
         self.learned().clear();
     }
+
+    /// End the driver process of `generation`, if it is still the one.
+    fn end_driver(&self, generation: u64) {
+        let mut state = self.lock();
+        if self.learned().generation() != generation {
+            return;
+        }
+        if let Some(live) = state.live.take() {
+            tracing::info!("a running computer-use call was cancelled; ending its driver session");
+            live.stop.cancel();
+            self.forget_learned();
+        }
+    }
+}
+
+/// A call running in the driver. The driver 0.70.7 drops MCP's cancel
+/// notifications, so a call that acts on an app and is abandoned midway
+/// stops only with the driver process, whose end closes its session with the
+/// daemon.
+struct Relay {
+    inner: Arc<Inner>,
+    generation: u64,
+    end_on_drop: bool,
+    /// Released after the driver ended, so the next call starts a fresh one.
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        if self.end_on_drop {
+            self.inner.end_driver(self.generation);
+        }
+    }
 }
 
 /// Resolution's view of the running driver.
@@ -410,6 +451,7 @@ impl DriverLookup<'_> {
     /// One of the driver's own list tools, its records under `key`.
     async fn records(&self, tool: &'static str, arguments: Map<String, Value>, key: &str) -> Result<Vec<Map<String, Value>>, String> {
         let request = CallToolRequestParams::new(tool).with_arguments(arguments);
+        let _turn = self.inner.relaying.lock().await;
         let failed = || format!("Ottam couldn't list apps to check this call against ({tool} failed).");
         let CallToolResponse::Complete(result) = self
             .upstream
@@ -543,6 +585,7 @@ impl McpEndpoint for ComputerEndpoint {
         request: Option<PaginatedRequestParams>,
     ) -> BoxFuture<'_, Result<ListToolsResult, ErrorData>> {
         Box::pin(async move {
+            let _turn = self.inner.relaying.lock().await;
             let upstream = self.upstream().await?;
             upstream
                 .peer
@@ -584,7 +627,7 @@ impl McpEndpoint for ComputerEndpoint {
             // against one driver is decided again against the next, a few
             // times at most, so a driver that keeps restarting fails the call.
             let mut passes = 0;
-            let (upstream, generation) = loop {
+            let (upstream, generation, mut relay, _control) = loop {
                 passes += 1;
                 if passes > MAX_DECISION_PASSES {
                     return Err(ErrorData::internal_error(
@@ -599,40 +642,59 @@ impl McpEndpoint for ComputerEndpoint {
                     upstream = self.upstream() => upstream?,
                     () = context.ct.cancelled() => return Err(cancelled()),
                 };
-                let Some(consent) = consent else { break (upstream, generation) };
-                let lookup = DriverLookup {
-                    inner: &self.inner,
-                    upstream: &upstream,
-                };
-                let resolution = tokio::select! {
-                    resolution = computer_use_target::resolve(&tool, &arguments, &lookup) => resolution,
-                    () = context.ct.cancelled() => return Err(cancelled()),
-                };
-                tracing::info!(
-                    conversation_id = %origin.caller.conversation_id.0,
-                    tool = %tool,
-                    target = ?resolution,
-                    "computer-use call"
-                );
-                match resolution {
-                    // Nothing was decided that a new driver could change.
-                    Resolution::Untargeted => break (upstream, generation),
-                    Resolution::Unresolved(reason) => return Ok(refusal(reason)),
-                    Resolution::Targets(targets) => {
-                        if let Err(reason) = consent.admit(origin.clone(), targets).await {
-                            if context.ct.is_cancelled() {
-                                return Err(cancelled());
+                let mut acts = true;
+                let mut control = None;
+                if let Some(consent) = consent {
+                    let lookup = DriverLookup {
+                        inner: &self.inner,
+                        upstream: &upstream,
+                    };
+                    let resolution = tokio::select! {
+                        resolution = computer_use_target::resolve(&tool, &arguments, &lookup) => resolution,
+                        () = context.ct.cancelled() => return Err(cancelled()),
+                    };
+                    tracing::info!(
+                        conversation_id = %origin.caller.conversation_id.0,
+                        tool = %tool,
+                        target = ?resolution,
+                        "computer-use call"
+                    );
+                    match resolution {
+                        Resolution::Untargeted => acts = false,
+                        // The driver ended under a lookup.
+                        Resolution::Unresolved(_)
+                            if self.inner.learned().generation() != generation =>
+                        {
+                            continue
+                        }
+                        Resolution::Unresolved(reason) => return Ok(refusal(reason)),
+                        Resolution::Targets(targets) => {
+                            match consent.admit(origin.clone(), targets).await {
+                                Ok(hold) => control = Some(hold),
+                                Err(_) if context.ct.is_cancelled() => return Err(cancelled()),
+                                Err(reason) => return Ok(refusal(reason)),
                             }
-                            return Ok(refusal(reason));
                         }
                     }
                 }
-                let relay = tokio::select! {
+                let turn = tokio::select! {
+                    turn = self.inner.relaying.clone().lock_owned() => turn,
+                    () = context.ct.cancelled() => return Err(cancelled()),
+                };
+                let upstream = tokio::select! {
                     upstream = self.upstream() => upstream?,
                     () = context.ct.cancelled() => return Err(cancelled()),
                 };
-                if self.inner.learned().generation() == generation {
-                    break (relay, generation);
+                let current = self.inner.learned().generation();
+                // An untargeted call decided nothing a new driver could change.
+                if control.is_none() || current == generation {
+                    let relay = Relay {
+                        inner: self.inner.clone(),
+                        generation: current,
+                        end_on_drop: acts,
+                        _turn: turn,
+                    };
+                    break (upstream, generation, relay, control);
                 }
             };
             // Dropping the request on cancel sends the driver its own
@@ -641,6 +703,9 @@ impl McpEndpoint for ComputerEndpoint {
                 response = upstream.peer.call_tool_once(request) => response,
                 () = context.ct.cancelled() => return Err(cancelled()),
             };
+            // The turn is kept until the reply is read, which can ask the
+            // driver once more.
+            relay.end_on_drop = false;
             match response.map_err(upstream_error)? {
                 CallToolResponse::Complete(mut result) => {
                     if let (false, Some(structured)) =

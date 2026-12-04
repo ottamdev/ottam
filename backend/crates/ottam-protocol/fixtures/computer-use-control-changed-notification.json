@@ -1,0 +1,9 @@
+{
+  "method": "computerUse.controlChanged",
+  "params": {
+    "conversationID": "conversation-1",
+    "apps": [
+      "Calculator"
+    ]
+  }
+}

@@ -286,6 +286,34 @@ struct ComputerUseControllerTests {
         #expect(await rig.daemonRig.reports.reports.last?.grants == ControllerRig.allGranted)
     }
 
+    @Test("Revoke forgets the app's rule")
+    func revoke() async throws {
+        let rig = ControllerRig()
+        try await rig.controller.revoke(bundleID: "com.apple.calculator")
+        #expect(await rig.core.ruleSets == [ComputerUseSetAppRuleParams(bundleId: "com.apple.calculator")])
+        #expect(rig.controller.state?.revision == 1)
+    }
+
+    @Test("an app reads as controlled a little past its last call, and not past a new core")
+    func controlledApps() async throws {
+        let rig = ControllerRig()
+        let chat = ConversationID("chat")
+        func change(_ apps: [String]) {
+            rig.controller.receive(.controlChanged(ComputerUseControlChangedParams(conversationID: chat, apps: apps)))
+        }
+        change(["Calculator"])
+        change([])
+        #expect(rig.controller.controlledApps == [chat: ["Calculator"]])
+        change(["TextEdit"])
+        try await Task.sleep(for: ComputerUseController.controlLinger + .milliseconds(300))
+        #expect(rig.controller.controlledApps == [chat: ["TextEdit"]], "a new call cancels the clearing")
+        change([])
+        try await eventually { rig.controller.controlledApps.isEmpty }
+        change(["Calculator"])
+        rig.controller.coreBecameReady()
+        #expect(rig.controller.controlledApps.isEmpty)
+    }
+
     @Test("UI-test runs never start a daemon")
     func suppressed() async throws {
         let rig = ControllerRig(suppressed: true)
@@ -344,6 +372,7 @@ final class ControllerRig {
             core: ComputerUseCore(
                 get: { try await core.get() },
                 set: { await core.set($0) },
+                setAppRule: { await core.setAppRule($0) },
                 subscribe: { _ in }
             ),
             grants: grants,
@@ -392,6 +421,14 @@ actor FakeCore {
         guard held else { return state }
         held = false
         return await withCheckedContinuation { pending = $0 }
+    }
+
+    private(set) var ruleSets: [ComputerUseSetAppRuleParams] = []
+
+    func setAppRule(_ params: ComputerUseSetAppRuleParams) -> ComputerUseState {
+        ruleSets.append(params)
+        state = .state(revision: state.revision + 1, enabled: state.enabled)
+        return state
     }
 
     func set(_ params: ComputerUseSetParams) -> ComputerUseState {

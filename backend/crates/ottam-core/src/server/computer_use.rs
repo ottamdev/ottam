@@ -9,6 +9,7 @@
 //! Core also owns per-app consent (`docs/architecture/backend/mcp.md`
 //! § Computer Use): the lasting rules here, and the gate in [`gate`].
 
+mod control;
 mod gate;
 
 pub(super) use gate::{ComputerUseGate, ConsentRun, ConsentRuns};
@@ -90,6 +91,7 @@ pub(super) struct ComputerUse {
     /// One rule write at a time, so the database and memory apply them in
     /// the same order.
     rule_writes: Arc<tokio::sync::Mutex<()>>,
+    controlled: control::ControlledApps,
 }
 
 impl ComputerUse {

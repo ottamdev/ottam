@@ -254,8 +254,19 @@ final class WorkspaceWindowSession {
         tools.pruneTerminals(keeping: Set(terminalWorkspace.records.map(\.id)))
     }
 
-    /// `project · branch` for the selected conversation's root, or the draft's.
+    /// The apps the selected conversation's running turn controls.
+    private var controlledApps: [String] {
+        guard let id = chatWorkspace.selectedConversationID,
+              let apps = runtime.computerUse.controlledApps[id],
+              chatWorkspace.runningConversationIDs.contains(id)
+        else { return [] }
+        return apps
+    }
+
+    /// `project · branch` for the selected conversation's root, or the
+    /// draft's; the apps its agent controls, while it does.
     var contextSubtitle: String {
+        if let controlling = WorkspaceContextSubtitle.controlling(controlledApps) { return controlling }
         let root: (name: String, sourceID: ProjectSourceID?, worktreeBranch: String?)?
         if chatWorkspace.selectedConversationID != nil {
             root = selectedConversation.map {

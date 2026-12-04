@@ -119,6 +119,8 @@ pub type ComputerUseSetRequest = ProtocolRequest<ComputerUseSetParams>;
 pub type ComputerUseSetResponse = ProtocolResponse<ComputerUseState>;
 pub type ComputerUseStateChangedNotification = ProtocolNotification<ComputerUseState>;
 pub type ComputerUseGrantFailureNotification = ProtocolNotification<ComputerUseGrantFailureParams>;
+pub type ComputerUseControlChangedNotification =
+    ProtocolNotification<ComputerUseControlChangedParams>;
 pub type ComputerUseSetAppRuleRequest = ProtocolRequest<ComputerUseSetAppRuleParams>;
 pub type ComputerUseSetAppRuleResponse = ProtocolResponse<ComputerUseState>;
 pub type AgentUninstallRequest = ProtocolRequest<AgentUninstallParams>;

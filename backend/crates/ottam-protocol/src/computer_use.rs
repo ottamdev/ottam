@@ -1,3 +1,4 @@
+use crate::ids::ConversationID;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -6,6 +7,7 @@ pub const METHOD_COMPUTER_USE_GET: &str = "computerUse.get";
 pub const METHOD_COMPUTER_USE_SET: &str = "computerUse.set";
 pub const METHOD_COMPUTER_USE_STATE_CHANGED: &str = "computerUse.stateChanged";
 pub const METHOD_COMPUTER_USE_GRANT_FAILURE: &str = "computerUse.grantFailure";
+pub const METHOD_COMPUTER_USE_CONTROL_CHANGED: &str = "computerUse.controlChanged";
 pub const METHOD_COMPUTER_USE_SET_APP_RULE: &str = "computerUse.setAppRule";
 
 /// The app reports the computer-use daemon it owns: the absolute path of the
@@ -141,3 +143,14 @@ pub enum ComputerUseGrant {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ComputerUseGrantFailureParams {}
+
+/// The apps a conversation's running computer-use calls act on changed. Each
+/// notification replaces the conversation's last one; none means no call runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComputerUseControlChangedParams {
+    #[serde(rename = "conversationID")]
+    pub conversation_id: ConversationID,
+    /// Display names; the whole screen reads "the desktop".
+    pub apps: Vec<String>,
+}
