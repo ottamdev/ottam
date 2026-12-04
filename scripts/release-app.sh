@@ -151,7 +151,7 @@ cut_release() {
   set_cargo_version "$next"
   cargo update --workspace --offline --manifest-path "$CARGO_MANIFEST" --quiet
   git -C "$ROOT_DIR" add backend/Cargo.toml backend/Cargo.lock
-  git -C "$ROOT_DIR" commit --quiet -m "chore(release): v$next"
+  git -C "$ROOT_DIR" commit --quiet -s -m "chore(release): v$next"
   git -C "$ROOT_DIR" tag -a "v$next" -m "Ottam $next"
   echo "Cut v$next locally. Nothing was pushed."
 }

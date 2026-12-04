@@ -255,6 +255,8 @@ expect_status 0 "Nothing was pushed" release_app "$repo" --cut
 [ "$(release_cargo_version "$repo/backend/Cargo.toml")" = "$expected" ] || fail "cut did not bump Cargo"
 [ -z "$(git -C "$repo" status --porcelain)" ] || fail "cut left the tree dirty"
 [ "$(git -C "$repo" log -1 --format=%s)" = "chore(release): v$expected" ] || fail "wrong cut commit"
+[ "$(git -C "$repo" log -1 --format=%b)" = "Signed-off-by: Test <test@example.invalid>" ] ||
+  fail "cut commit is not signed off"
 
 # A cut leaves exactly what the release step accepts.
 expect_status 69 "Developer ID Application" release_app "$repo"
