@@ -255,6 +255,8 @@ pub fn parse_unified_diff(output: &str) -> Result<(Vec<DiffFile>, i64, i64), Str
     let mut current_hunk: Option<DiffHunk> = None;
     let mut old_line = 0;
     let mut new_line = 0;
+    let mut old_remaining = 0;
+    let mut new_remaining = 0;
     let mut additions = 0;
     let mut deletions = 0;
 
@@ -278,9 +280,12 @@ pub fn parse_unified_diff(output: &str) -> Result<(Vec<DiffFile>, i64, i64), Str
     for raw_line in split_lines(output) {
         let line = raw_line.trim_end_matches('\r');
 
+        // Git marks every hunk line, so this is never content.
         if line.starts_with("diff --git ") {
             flush_file(&mut files, &mut current_file, &mut current_hunk);
             current_file = Some(parse_diff_git_line(line));
+            old_remaining = 0;
+            new_remaining = 0;
             continue;
         }
 
@@ -288,7 +293,65 @@ pub fn parse_unified_diff(output: &str) -> Result<(Vec<DiffFile>, i64, i64), Str
             continue;
         };
 
-        if line.starts_with("new file mode ") {
+        if line.starts_with(r"\ No newline at end of file") {
+            push_hunk_line(
+                &mut current_hunk,
+                DiffLine {
+                    kind: "note".to_string(),
+                    old_line: None,
+                    new_line: None,
+                    content: line.trim_start_matches(r"\ ").to_string(),
+                },
+            );
+        } else if old_remaining > 0 || new_remaining > 0 {
+            // Only the hunk's own line counts tell a deleted `-- note` from a
+            // `--- ` file header.
+            if let Some(content) = line.strip_prefix('+') {
+                push_hunk_line(
+                    &mut current_hunk,
+                    DiffLine {
+                        kind: "addition".to_string(),
+                        old_line: None,
+                        new_line: Some(new_line),
+                        content: content.to_string(),
+                    },
+                );
+                file.additions += 1;
+                additions += 1;
+                new_line += 1;
+                new_remaining -= 1;
+            } else if let Some(content) = line.strip_prefix('-') {
+                push_hunk_line(
+                    &mut current_hunk,
+                    DiffLine {
+                        kind: "deletion".to_string(),
+                        old_line: Some(old_line),
+                        new_line: None,
+                        content: content.to_string(),
+                    },
+                );
+                file.deletions += 1;
+                deletions += 1;
+                old_line += 1;
+                old_remaining -= 1;
+            } else {
+                // `diff.suppressBlankEmpty` leaves blank context lines unmarked.
+                let content = line.strip_prefix(' ').unwrap_or(line).to_string();
+                push_hunk_line(
+                    &mut current_hunk,
+                    DiffLine {
+                        kind: "context".to_string(),
+                        old_line: Some(old_line),
+                        new_line: Some(new_line),
+                        content,
+                    },
+                );
+                old_line += 1;
+                new_line += 1;
+                old_remaining -= 1;
+                new_remaining -= 1;
+            }
+        } else if line.starts_with("new file mode ") {
             file.status = "added".to_string();
             append_metadata_line(&mut current_hunk, line);
         } else if line.starts_with("deleted file mode ") {
@@ -307,61 +370,16 @@ pub fn parse_unified_diff(output: &str) -> Result<(Vec<DiffFile>, i64, i64), Str
         } else if line.starts_with("@@ ") {
             flush_hunk(&mut current_file, &mut current_hunk);
             let (hunk, parsed_old_line, parsed_new_line) = parse_hunk_header(line)?;
+            old_remaining = hunk.old_lines;
+            new_remaining = hunk.new_lines;
             current_hunk = Some(hunk);
             old_line = parsed_old_line;
             new_line = parsed_new_line;
-        } else if current_hunk.is_none() {
+        } else if !matches!(&current_hunk, Some(hunk) if hunk.kind == "diff") {
             append_metadata_line(&mut current_hunk, line);
-        } else if line.starts_with(r"\ No newline at end of file") {
-            push_hunk_line(
-                &mut current_hunk,
-                DiffLine {
-                    kind: "note".to_string(),
-                    old_line: None,
-                    new_line: None,
-                    content: line.trim_start_matches(r"\ ").to_string(),
-                },
-            );
-        } else if line.starts_with('+') && !line.starts_with("+++ ") {
-            push_hunk_line(
-                &mut current_hunk,
-                DiffLine {
-                    kind: "addition".to_string(),
-                    old_line: None,
-                    new_line: Some(new_line),
-                    content: line.trim_start_matches('+').to_string(),
-                },
-            );
-            file.additions += 1;
-            additions += 1;
-            new_line += 1;
-        } else if line.starts_with('-') && !line.starts_with("--- ") {
-            push_hunk_line(
-                &mut current_hunk,
-                DiffLine {
-                    kind: "deletion".to_string(),
-                    old_line: Some(old_line),
-                    new_line: None,
-                    content: line.trim_start_matches('-').to_string(),
-                },
-            );
-            file.deletions += 1;
-            deletions += 1;
-            old_line += 1;
-        } else {
-            let content = line.strip_prefix(' ').unwrap_or(line).to_string();
-            push_hunk_line(
-                &mut current_hunk,
-                DiffLine {
-                    kind: "context".to_string(),
-                    old_line: Some(old_line),
-                    new_line: Some(new_line),
-                    content,
-                },
-            );
-            old_line += 1;
-            new_line += 1;
         }
+        // Anything else follows a complete hunk and belongs to no file, such
+        // as the summary `diff.submodule=log` prints.
     }
 
     flush_file(&mut files, &mut current_file, &mut current_hunk);
@@ -852,9 +870,6 @@ fn run_untracked_diffs(
         }
 
         let diff = run_git_diff_no_index(repo_path, path)?;
-        if !output.is_empty() {
-            output.push('\n');
-        }
         output.push_str(&diff);
         rendered_count += 1;
     }
@@ -1015,6 +1030,138 @@ index 257cc56..571f0d3 100644
             .filter(|line| line.kind == "note")
             .count();
         assert_eq!(note_count, 2);
+    }
+
+    /// `(kind, old line, new line, content)` for each line of a file's last hunk.
+    fn last_hunk_lines(file: &DiffFile) -> Vec<(&str, Option<i64>, Option<i64>, &str)> {
+        file.hunks
+            .last()
+            .unwrap()
+            .lines
+            .iter()
+            .map(|line| {
+                (
+                    line.kind.as_str(),
+                    line.old_line,
+                    line.new_line,
+                    line.content.as_str(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn strips_only_the_diff_marker_from_changed_lines() {
+        let diff = r#"diff --git a/file.txt b/file.txt
+index 83db48f..f735c2d 100644
+--- a/file.txt
++++ b/file.txt
+@@ -1 +1 @@
+-- item
++++count
+"#;
+        let (files, _, _) = parse_unified_diff(diff).unwrap();
+        assert_eq!(
+            last_hunk_lines(&files[0]),
+            [
+                ("deletion", Some(1), None, "- item"),
+                ("addition", None, Some(1), "++count"),
+            ]
+        );
+    }
+
+    #[test]
+    fn hunk_lines_that_look_like_file_headers_are_content() {
+        let diff = r#"diff --git a/query.sql b/query.sql
+index 83db48f..f735c2d 100644
+--- a/query.sql
++++ b/query.sql
+@@ -1,3 +1,3 @@
+--- note
+-old
++++ plus
++new
+ end
+diff --git a/next.txt b/next.txt
+index 83db48f..f735c2d 100644
+--- a/next.txt
++++ b/next.txt
+@@ -1 +1 @@
+-old
++new
+"#;
+        let (files, additions, deletions) = parse_unified_diff(diff).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!((additions, deletions), (3, 3));
+        assert_eq!(
+            last_hunk_lines(&files[0]),
+            [
+                ("deletion", Some(1), None, "-- note"),
+                ("deletion", Some(2), None, "old"),
+                ("addition", None, Some(1), "++ plus"),
+                ("addition", None, Some(2), "new"),
+                ("context", Some(3), Some(3), "end"),
+            ]
+        );
+        assert_eq!(
+            last_hunk_lines(&files[1]),
+            [
+                ("deletion", Some(1), None, "old"),
+                ("addition", None, Some(1), "new"),
+            ]
+        );
+    }
+
+    #[test]
+    fn text_after_a_complete_hunk_is_not_context() {
+        // What `diff.submodule=log` prints between files.
+        let diff = r#"diff --git a/file.txt b/file.txt
+index 83db48f..f735c2d 100644
+--- a/file.txt
++++ b/file.txt
+@@ -1 +1 @@
+-old
+\ No newline at end of file
++new
+\ No newline at end of file
+Submodule sub 1c9a171..e6c7c3b:
+  > second commit
+"#;
+        let (files, _, _) = parse_unified_diff(diff).unwrap();
+        assert_eq!(
+            last_hunk_lines(&files[0]),
+            [
+                ("deletion", Some(1), None, "old"),
+                ("note", None, None, "No newline at end of file"),
+                ("addition", None, Some(1), "new"),
+                ("note", None, None, "No newline at end of file"),
+            ]
+        );
+    }
+
+    #[test]
+    fn untracked_files_have_no_extra_lines() {
+        let repo = TempDir::new().unwrap();
+        init_repo(repo.path());
+        fs::write(repo.path().join("a.txt"), "one\ntwo\n").unwrap();
+        fs::write(repo.path().join("b.txt"), "three\n").unwrap();
+
+        let (diff, _) =
+            run_untracked_diffs(repo.path().to_str().unwrap(), "a.txt\0b.txt\0").unwrap();
+        assert!(!diff.contains("\n\n"), "{diff}");
+        let (files, _, _) = parse_unified_diff(&diff).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            last_hunk_lines(&files[0]),
+            [
+                ("addition", None, Some(1), "one"),
+                ("addition", None, Some(2), "two"),
+            ]
+        );
+        assert_eq!(
+            last_hunk_lines(&files[1]),
+            [("addition", None, Some(1), "three")]
+        );
     }
 
     #[test]

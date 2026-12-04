@@ -55,8 +55,8 @@ struct ComputerUseCore: Sendable {
 /// whenever the app becomes active (the user returning from System Settings),
 /// and when core reports a call that failed for a missing grant. macOS posts
 /// no grant change, and no timer polls for one. The system prompts appear only
-/// when the switch turns on while the app runs, never when a relaunch restores
-/// it.
+/// after the switch turns on while the app runs, never when a relaunch restores
+/// it. The Screen Recording prompt waits until Accessibility is granted.
 ///
 /// The app's own Screen Recording answer goes stale once read, so while a
 /// daemon runs its reading is the one used.
@@ -96,6 +96,8 @@ final class ComputerUseController {
     /// The daemon's last Screen Recording reading while the switch is on, so
     /// a probe that fails is not taken for a change.
     @ObservationIgnored private var daemonScreenRecording: Bool?
+    /// Screen Recording is still to be asked for, once Accessibility is granted.
+    @ObservationIgnored private var screenRecordingRequestWaits = false
     @ObservationIgnored private var staleRestartAt: ContinuousClock.Instant?
     @ObservationIgnored private var subscribing: Task<Void, Never>?
     @ObservationIgnored private var seeding: Task<Void, Never>?
@@ -249,6 +251,7 @@ final class ComputerUseController {
         guard state.enabled else {
             daemonGrants = nil
             daemonScreenRecording = nil
+            screenRecordingRequestWaits = false
             daemon.reporter.setGrants(nil)
             await daemon.setEnabled(false)
             return
@@ -258,12 +261,18 @@ final class ComputerUseController {
         guard turnedOn || !daemon.isEnabled else { return }
         let current = await currentGrants()
         if turnedOn, !current.allGranted {
-            computerUseLogger.info("asking for computer-use grants")
-            grants.requestMissing(current)
+            requestNextGrant(current)
         }
         daemon.reporter.setGrants(current)
         daemonGrants = current
         await daemon.setEnabled(true)
+    }
+
+    private func requestNextGrant(_ current: ComputerUseGrants) {
+        let next: ComputerUseGrantRequest = current.accessibility == .granted ? .screenRecording : .accessibility
+        screenRecordingRequestWaits = next == .accessibility && current.screenRecording != .granted
+        computerUseLogger.info("asking for the \(String(describing: next), privacy: .public) grant")
+        grants.request(next)
     }
 
     /// A new daemon reads the grants as they are now, so its reading becomes
@@ -296,6 +305,11 @@ final class ComputerUseController {
     private func recheckGrants(afterFailure: Bool) async {
         guard !suppressed, daemon.isEnabled else { return }
         let current = await currentGrants()
+        // The switch may have turned off since this was queued.
+        if screenRecordingRequestWaits, current.accessibility == .granted, state?.enabled == true {
+            screenRecordingRequestWaits = false
+            if current.screenRecording != .granted { requestNextGrant(current) }
+        }
         daemon.reporter.setGrants(current)
         if current != daemonGrants {
             computerUseLogger.info("computer-use grants changed; restarting the daemon")

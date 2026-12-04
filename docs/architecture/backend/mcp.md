@@ -165,6 +165,10 @@ A `run_steps` without an observation drops the reason, so after any other
 failed call core asks the driver's `check_permissions` whether Accessibility is
 off.
 
+Core sends the agent MCP progress for as long as a call is open, because a
+call can wait minutes for the user and Claude Code drops an HTTP call that
+sends nothing for 60 s, or no progress for 5 minutes (`with_heartbeat`).
+
 ### Per-App Consent
 
 Core asks before an agent controls an app, at the route and per target
@@ -309,6 +313,8 @@ Switch Handoff](acp.md#engine-switch-handoff).
 ## Current Limits
 
 - Only tools are served; resources and prompts are not relayed.
+- Codex drops any MCP call after 5 minutes and Antigravity after 3, progress or
+  not. A consent card still up then is withdrawn with its call.
 - `signedIn` means core holds tokens; `status` turns `signedOut` only once the
   server refuses them, so the two can disagree until the next call.
 - A shared OpenCode token whose sessions span workspaces reaches the servers

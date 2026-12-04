@@ -9,9 +9,16 @@ import ScreenCaptureKit
 protocol ComputerUseGrantChecking {
     /// Never prompts.
     func check() -> ComputerUseGrants
-    /// Shows the system prompt for each grant `current` lacks. macOS shows the
-    /// Screen Recording one only once; after that only System Settings grants it.
-    func requestMissing(_ current: ComputerUseGrants)
+    /// Shows the system prompt for one grant. macOS drops a request made while
+    /// another's prompt is up, without listing the app in System Settings, so
+    /// ask for the next only once the first is granted. It shows the Screen
+    /// Recording prompt only once; after that only System Settings grants it.
+    func request(_ grant: ComputerUseGrantRequest)
+}
+
+enum ComputerUseGrantRequest {
+    case accessibility
+    case screenRecording
 }
 
 struct SystemComputerUseGrants: ComputerUseGrantChecking {
@@ -22,13 +29,13 @@ struct SystemComputerUseGrants: ComputerUseGrantChecking {
         )
     }
 
-    func requestMissing(_ current: ComputerUseGrants) {
-        if current.accessibility != .granted {
+    func request(_ grant: ComputerUseGrantRequest) {
+        switch grant {
+        case .accessibility:
             // `kAXTrustedCheckOptionPrompt`'s value; the global is not
             // concurrency-safe to read.
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-        }
-        if current.screenRecording != .granted {
+        case .screenRecording:
             _ = CGRequestScreenCaptureAccess()
             // On macOS 26 an app is listed under Screen & System Audio
             // Recording only after a real ScreenCaptureKit attempt; the

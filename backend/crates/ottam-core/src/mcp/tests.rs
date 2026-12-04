@@ -1472,13 +1472,23 @@ mod proxied {
         }
     }
 
-    /// The agent side of a session: counts `list_changed` notifications.
+    /// The agent side of a session: counts `list_changed` notifications and
+    /// keeps the progress it hears.
     #[derive(Clone, Default)]
     struct Agent {
         list_changed: Arc<AtomicUsize>,
+        progress: Arc<Mutex<Vec<f64>>>,
     }
 
     impl ClientHandler for Agent {
+        async fn on_progress(
+            &self,
+            params: rmcp::model::ProgressNotificationParam,
+            _context: NotificationContext<RoleClient>,
+        ) {
+            self.progress.lock().unwrap().push(params.progress);
+        }
+
         async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
             self.list_changed.fetch_add(1, Ordering::SeqCst);
         }
@@ -2132,6 +2142,111 @@ mod proxied {
         let error = answered.expect_err("the fixture refuses the tool");
         assert!(error.contains("no tool named get_desktop_state"), "{error}");
         assert_eq!(consent.admits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        harness.service.shutdown().await;
+        harness.finish().await;
+    }
+
+    /// A call waiting on the user keeps telling a `2026-07-28` agent it is
+    /// alive: Claude Code drops one that stays silent. Cancelling it then
+    /// still withdraws what it asked, and an answer still lets it through.
+    #[tokio::test]
+    async fn a_call_waiting_on_the_user_keeps_its_agent_waiting() {
+        #[derive(Default)]
+        struct AskingConsent {
+            asking: tokio::sync::Notify,
+            answer: tokio::sync::Notify,
+            withdrawn: tokio::sync::Notify,
+        }
+        impl crate::mcp::ComputerConsent for AskingConsent {
+            fn admit(
+                &self,
+                origin: crate::mcp::CallOrigin,
+                _targets: crate::mcp::ComputerTargets,
+            ) -> futures::future::BoxFuture<'_, Result<crate::mcp::ControlHold, String>> {
+                Box::pin(async move {
+                    self.asking.notify_one();
+                    tokio::select! {
+                        () = self.answer.notified() => Ok(Box::new(()) as crate::mcp::ControlHold),
+                        () = origin.cancelled.cancelled() => {
+                            self.withdrawn.notify_one();
+                            Err("withdrawn".into())
+                        }
+                    }
+                })
+            }
+        }
+        async fn hears_progress(chat: &Chat) {
+            chat.agent.progress.lock().unwrap().clear();
+            for _ in 0..200 {
+                let heard = chat.agent.progress.lock().unwrap().clone();
+                if heard.len() >= 3 {
+                    assert!(heard.windows(2).all(|pair| pair[0] < pair[1]), "{heard:?}");
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("the agent heard no progress");
+        }
+        let harness = Harness::new().await;
+        let consent = Arc::new(AskingConsent::default());
+        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        harness
+            .service
+            .serve_computer(reported, fixture_binary(), grant_failures().0, consent.clone());
+        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
+        harness.until_computer_offered(true).await;
+        let chat = harness
+            .chat_with(
+                "computer",
+                "alpha",
+                "session-1",
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                },
+            )
+            .await;
+
+        // Claude Code cancels by dropping the request, mid-stream by now.
+        let (_grant, _, authorization) = harness
+            .entries(&harness.adapter, "alpha", "stopped")
+            .await
+            .expect("entries");
+        let mut stopped = reqwest::Client::new()
+            .post(harness.proxy.sessions().server_url("computer"))
+            .header("Accept", "application/json, text/event-stream")
+            .header("Authorization", authorization)
+            .header("MCP-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", "tools/call")
+            .header("Mcp-Name", "get_desktop_state")
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "get_desktop_state",
+                "_meta": {
+                    "progressToken": 1,
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            }}))
+            .send()
+            .await
+            .expect("answers before the call ends");
+        let event = stopped.chunk().await.expect("reads").expect("an event");
+        let event = String::from_utf8_lossy(&event);
+        assert!(event.contains("notifications/progress"), "{event}");
+        consent.asking.notified().await;
+        drop(stopped);
+        tokio::time::timeout(Duration::from_secs(5), consent.withdrawn.notified())
+            .await
+            .expect("the ask is withdrawn with its call");
+
+        let (answered, ()) = tokio::join!(chat.call("get_desktop_state", json!({})), async {
+            hears_progress(&chat).await;
+            consent.answer.notify_one();
+        });
+        // The fixture has no such tool: its own answer shows the call was
+        // relayed.
+        let error = answered.expect_err("the fixture refuses the tool");
+        assert!(error.contains("no tool named get_desktop_state"), "{error}");
         harness.service.shutdown().await;
         harness.finish().await;
     }

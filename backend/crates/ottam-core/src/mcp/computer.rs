@@ -22,14 +22,17 @@ use futures::future::BoxFuture;
 use ottam_protocol::McpServerID;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig,
+    PaginatedRequestParams, ProgressNotificationParam, ProgressToken, ServerCapabilities,
+    ServerConfig,
 };
 use rmcp::service::RequestContext;
-use rmcp::{ErrorData, RoleServer};
+use rmcp::{ErrorData, Peer, RoleServer};
 use serde_json::{Map, Value};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -525,6 +528,41 @@ fn refusal(reason: String) -> CallToolResponse {
     CallToolResult::error(vec![ContentBlock::text(reason)]).into()
 }
 
+/// How often an open call tells the agent it is still running.
+#[cfg(not(test))]
+const HEARTBEAT: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const HEARTBEAT: Duration = Duration::from_millis(50);
+
+/// Run `call`, sending the agent MCP progress until it ends. Claude Code
+/// drops a call that stays silent, and one can wait minutes for the user.
+async fn with_heartbeat<T>(
+    peer: Peer<RoleServer>,
+    token: Option<ProgressToken>,
+    call: impl Future<Output = T>,
+) -> T {
+    let Some(token) = token else {
+        return call.await;
+    };
+    let beats = async {
+        let mut progress = 0.0;
+        loop {
+            tokio::time::sleep(HEARTBEAT).await;
+            progress += 1.0;
+            let beat = ProgressNotificationParam::new(token.clone(), progress);
+            if peer.notify_progress(beat).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::pin!(call);
+    tokio::select! {
+        answer = &mut call => answer,
+        // The agent is gone; the call ends by its own cancellation.
+        () = beats => call.await,
+    }
+}
+
 async fn stop(live: Option<Live>) {
     if let Some(live) = live {
         live.stop.cancel();
@@ -563,7 +601,11 @@ impl McpEndpoint for ComputerEndpoint {
         mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> BoxFuture<'_, Result<CallToolResponse, ErrorData>> {
-        Box::pin(async move {
+        let token = context
+            .meta
+            .get_progress_token()
+            .or_else(|| request.meta.as_ref()?.get_progress_token());
+        Box::pin(with_heartbeat(context.peer.clone(), token, async move {
             let cancelled = || ErrorData::internal_error("The call was cancelled", None);
             // The agent's `_meta` describes its own session with core: it
             // names the chat to ask, and goes no further.
@@ -693,7 +735,7 @@ impl McpEndpoint for ComputerEndpoint {
                     None,
                 )),
             }
-        })
+        }))
     }
 }
 
