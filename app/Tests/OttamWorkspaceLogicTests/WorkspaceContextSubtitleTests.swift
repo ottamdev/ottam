@@ -34,31 +34,6 @@ struct WorkspaceContextSubtitleTests {
         #expect(subtitle == "main")
     }
 
-    @Test("a loaded diff's branch wins over the project summary")
-    func loadedBranchWins() {
-        let alpha = project("alpha", branch: "main")
-        let subtitle = WorkspaceContextSubtitle.resolve(
-            rootName: "alpha",
-            sourceID: alpha.source.projectSourceID,
-            projects: [alpha],
-            loadedBranches: [alpha.source.projectSourceID: "feature ↑2"]
-        )
-        #expect(subtitle == "feature ↑2")
-    }
-
-    @Test("a loaded diff for another source does not leak in")
-    func loadedBranchScopedBySource() {
-        let alpha = project("alpha", branch: "main")
-        let beta = project("beta", branch: "develop")
-        let subtitle = WorkspaceContextSubtitle.resolve(
-            rootName: "alpha",
-            sourceID: alpha.source.projectSourceID,
-            projects: [alpha, beta],
-            loadedBranches: [beta.source.projectSourceID: "other"]
-        )
-        #expect(subtitle == "alpha · main")
-    }
-
     @Test("an unknown or blank branch leaves only what names the root")
     func missingBranch() {
         let alpha = project("alpha", branch: "  ")

@@ -84,7 +84,10 @@ final class WorkspaceWindowSession {
             guard let self else { return }
             terminalWorkspace.adoptWorktreeRoots(conversations.map(\.workingRoot), backend: diffModel)
         }
-        chatWorkspace.didEndRun = { [weak self] in self?.refreshReview(afterRunIn: $0) }
+        chatWorkspace.didEndRun = { [weak self] in
+            self?.refreshReview(afterRunIn: $0)
+            self?.refreshBranches()
+        }
         chatWorkspace.openSubagentThread = { [weak self] conversationID, thread in
             self?.tools.showSubagent(thread, in: conversationID)
         }
@@ -284,17 +287,29 @@ final class WorkspaceWindowSession {
             root = (chatWorkspace.draftWorkingRootName, sourceID, nil)
         }
 
-        var loadedBranches: [ProjectSourceID: String] = [:]
-        if diffModel.hasSnapshot, let sourceID = diffModel.projectSummary?.projectSourceID {
-            loadedBranches[sourceID] = diffModel.branchTitle
-        }
         return WorkspaceContextSubtitle.resolve(
             rootName: root?.name,
             sourceID: root?.sourceID,
             projects: workspace.projects,
-            loadedBranches: loadedBranches,
             worktreeBranch: root?.worktreeBranch
         )
+    }
+
+    var isReviewShown: Bool {
+        guard isToolsPaneShown, let conversationID = chatWorkspace.selectedConversationID else { return false }
+        return tools.state(for: conversationID).selected == .review
+    }
+
+    /// Rereads the branch each project is on, which changes outside the app
+    /// without notice. A failed read keeps the last one.
+    func refreshBranches() {
+        guard didResolveLaunchProject else { return }
+        runTask { [self] in
+            guard let detail = try? await runtime.getWorkspace(workspaceID),
+                  !Task.isCancelled, !isClosed
+            else { return }
+            workspace.updateBranches(from: detail.projects)
+        }
     }
 
     /// The project Remove Selected Project acts on: the selected
@@ -513,6 +528,7 @@ final class WorkspaceWindowSession {
         guard let window = notification.object as? NSWindow,
               runtime.windows.contains(window, for: workspaceID)
         else { return }
+        refreshBranches()
         runTask { [self] in
             await chatWorkspace.focusBackendHandlers(backend: diffModel)
         }

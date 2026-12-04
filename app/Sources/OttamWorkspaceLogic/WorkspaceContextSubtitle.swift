@@ -17,21 +17,17 @@ public enum WorkspaceContextSubtitle {
     ///     Workspace files.
     ///   - projects: the Workspace's projects; their summaries carry the branch
     ///     each source was on when last seen.
-    ///   - loadedBranches: branches read from loaded diffs, keyed by source.
-    ///     Fresher than the project summary, so they win.
     ///   - worktreeBranch: the branch Core made when the root is a
     ///     conversation's worktree, which no project summary carries.
     public static func resolve(
         rootName: String?,
         sourceID: ProjectSourceID?,
         projects: [WorkspaceProjectSummary],
-        loadedBranches: [ProjectSourceID: String] = [:],
         worktreeBranch: String? = nil
     ) -> String {
         guard let rootName = nonEmpty(rootName), let sourceID else { return "" }
         let isWorktree = worktreeBranch != nil
-        let branch = nonEmpty(loadedBranches[sourceID])
-            ?? nonEmpty(worktreeBranch)
+        let branch = nonEmpty(worktreeBranch)
             ?? nonEmpty(projects.first { $0.source.projectSourceID == sourceID }?.source.currentBranch)
         let isImpliedRoot = !isWorktree
             && WorkspaceShape.of(projects: projects) == .single

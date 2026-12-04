@@ -309,6 +309,28 @@ struct WorkspaceWindowSessionTests {
         )
     }
 
+    @Test("the subtitle follows the checkout's branch, and a worktree keeps its own")
+    func subtitleFollowsBranch() {
+        var alpha = project("alpha")
+        alpha.source.currentBranch = "main"
+        let chat = conversation("chat", in: alpha)
+        var isolated = conversation("isolated", in: alpha)
+        isolated.workingRoot.sourceID = ProjectSourceID("source-worktree")
+        isolated.workingRoot.worktree = WorktreeSummary(branch: "ottam/fix", baseCommit: "abc")
+        let session = session()
+        session.workspace.apply(detail: detail(session, projects: [alpha]))
+        session.chatWorkspace.apply(conversations: [chat, isolated])
+        session.chatWorkspace.selectedConversationID = chat.conversationID
+        #expect(session.contextSubtitle == "main")
+
+        alpha.source.currentBranch = "feature"
+        session.workspace.updateBranches(from: [alpha])
+        #expect(session.contextSubtitle == "feature")
+
+        session.chatWorkspace.selectedConversationID = isolated.conversationID
+        #expect(session.contextSubtitle == "alpha · ottam/fix · Worktree")
+    }
+
     // The core here never launches, so a reload ends in an error.
     @Test("a run ending reloads the Review on screen when it ran in the same checkout")
     func runEndReloadsReview() async throws {
