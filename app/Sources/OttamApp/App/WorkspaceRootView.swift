@@ -258,6 +258,11 @@ struct WorkspaceRootView: View {
         .onChange(of: chatWorkspace.selectedConversationID) { _, conversationID in
             session.restored.conversationID = conversationID?.rawValue ?? ""
             session.tools.cancelFocus()
+            session.refreshBranches()
+        }
+        .onChange(of: session.isReviewShown) { _, isShown in
+            // Review loads the live branch; the subtitle must agree with it.
+            if isShown { session.refreshBranches() }
         }
         .onChange(of: chatWorkspace.didCompleteInitialLoad) { _, completed in
             if completed {

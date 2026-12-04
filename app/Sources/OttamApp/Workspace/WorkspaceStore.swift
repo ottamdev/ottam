@@ -54,6 +54,17 @@ final class WorkspaceStore {
         }
     }
 
+    /// Takes only the branch each project is on from `latest`.
+    func updateBranches(from latest: [WorkspaceProjectSummary]) {
+        var updated = projects
+        for index in updated.indices {
+            let sourceID = updated[index].source.projectSourceID
+            guard let source = latest.first(where: { $0.source.projectSourceID == sourceID })?.source else { continue }
+            updated[index].source.currentBranch = source.currentBranch
+        }
+        if updated != projects { projects = updated }
+    }
+
     func beginOpeningProject(path: String) {
         projectOpenPath = path
         isOpeningProject = true
