@@ -102,11 +102,16 @@ import Testing
 
             thanks
             """)
+        // A code span that opens a line is not a fence.
+        let spans = try #require(QuoteReply.messageBody(comments: [comment("```x``` why?"), comment("ok")], text: ""))
+        #expect(!QuoteReply.transcriptBody(spans).contains("diff"))
         // Other diffs, a comment quoted inside a longer fence, and a fence
         // that never closes all stay as sent.
         for body in [
             "look:\n```diff\n-a\n```\n\nok",
             "````\n`a.md:L3`\n```diff\n-a\n```\n\nok\n````",
+            "~~~markdown\n`a.md:L3`\n```diff\n-a\n```\n\nok\n~~~",
+            "~~~\n`a.md:L3`\n```diff\n-a\n```\n\nok",
             "`a.md:L3`\n```diff\n-a",
         ] {
             #expect(QuoteReply.transcriptBody(body) == body)

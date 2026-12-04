@@ -726,11 +726,12 @@ private struct ChatRoundedComposer: View {
 
     private func submitDraft() {
         let sent = attachments
-        let sentComments = comments.map(\.id)
         // Only the landing autofocuses, and only its send swaps the composer.
         let handsOffFocus = autoFocus && isEditorFocused
         model.handOffComposerFocus(handsOffFocus)
         Task {
+            // Read with the text, so exactly the comments it carries are cleared.
+            let sentComments = comments.map(\.id)
             if isSelected, await model.submit(messageText, attachments: sent, backend: backend) {
                 draft = ""
                 model.unstageComments(sentComments, in: contextID)

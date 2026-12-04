@@ -150,11 +150,22 @@ public enum QuoteReply {
         return isLineLabel(rest[..<close.lowerBound].trimmingCharacters(in: .whitespaces))
     }
 
-    /// The closing line of the fence that opens at `start`, if one does.
+    /// The last line of the fence that opens at `start`, if one does: the line
+    /// that closes it, or the text's last when none does.
     private static func fenceEnd(from start: Int, in lines: [Substring]) -> Int? {
-        let delimiter = lines[start].prefix { $0 == "`" }
-        guard delimiter.count >= 3 else { return nil }
-        return lines[(start + 1)...].firstIndex { $0.count >= delimiter.count && $0.allSatisfy { $0 == "`" } }
+        guard let open = fence(lines[start]), open.mark.first == "~" || !open.info.contains("`") else { return nil }
+        return lines[(start + 1)...].firstIndex {
+            guard let close = fence($0) else { return false }
+            return close.mark.hasPrefix(open.mark) && close.info.allSatisfy(\.isWhitespace)
+        } ?? lines.endIndex - 1
+    }
+
+    /// A line's backtick or tilde fence and what follows it.
+    private static func fence(_ line: Substring) -> (mark: Substring, info: Substring)? {
+        let text = line.drop { $0 == " " }
+        guard line.count - text.count < 4, let first = text.first, first == "`" || first == "~" else { return nil }
+        let mark = text.prefix { $0 == first }
+        return mark.count >= 3 ? (mark, text.dropFirst(mark.count)) : nil
     }
 
     /// Where the reply surface sits relative to its selection.
