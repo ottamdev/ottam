@@ -258,8 +258,7 @@ struct ComputerUseControllerTests {
         try await Task.sleep(for: ComputerUseController.controlLinger + .milliseconds(300))
         #expect(rig.controller.controlledApps == [chat: ["TextEdit"]], "a new call cancels the clearing")
         change([])
-        try await Task.sleep(for: ComputerUseController.controlLinger + .milliseconds(300))
-        #expect(rig.controller.controlledApps.isEmpty)
+        try await eventually { rig.controller.controlledApps.isEmpty }
         change(["Calculator"])
         rig.controller.coreBecameReady()
         #expect(rig.controller.controlledApps.isEmpty)
