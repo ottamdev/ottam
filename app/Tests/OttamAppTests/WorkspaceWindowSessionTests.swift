@@ -4,8 +4,10 @@ import SwiftUI
 import Testing
 @testable import OttamApp
 
+/// Serialized: many of these lay out a whole Workspace window, and all at once
+/// they hold up every other suite's main-actor turns for seconds.
 @MainActor
-@Suite("Workspace window session")
+@Suite("Workspace window session", .serialized)
 struct WorkspaceWindowSessionTests {
     private func session(_ id: String = "session-tests") -> WorkspaceWindowSession {
         let client = OttamCoreProcessClient(executableURL: URL(fileURLWithPath: "/nonexistent/core"))
@@ -733,14 +735,8 @@ struct WorkspaceWindowSessionTests {
         }
     }
 
-    /// The cases run in parallel, which delays their main-actor turns enough
-    /// that overlapping slides once stuck the pane collapsed while shown.
-    @Test(
-        "rapid animated toggles settle on the conversation's latest state",
-        .enabled(if: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "Reduce Motion snaps toggles"),
-        arguments: [2, 3, 4, 5, 6, 7]
-    )
-    func rapidToolsToggles(count: Int) async throws {
+    /// Run by `WorkspaceToolsToggleTests`.
+    fileprivate func rapidToolsToggles(count: Int) async throws {
         try await withScratchWorkspace { id in
             let session = session(id)
             let controller = WorkspaceWindowController(session: session, registry: session.runtime.windows)
@@ -1073,5 +1069,21 @@ struct WorkspaceWindowSessionTests {
         #expect(state == WorkspaceRestorationState(
             projectID: "project", chatRoot: "workspace", conversationID: "conversation", collapsedSections: "chats"
         ))
+    }
+}
+
+/// Outside the serialized suite on purpose: the cases run in parallel, which
+/// delays their main-actor turns enough that overlapping slides once stuck the
+/// pane collapsed while shown.
+@MainActor
+@Suite("Workspace tools toggles")
+struct WorkspaceToolsToggleTests {
+    @Test(
+        "rapid animated toggles settle on the conversation's latest state",
+        .enabled(if: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "Reduce Motion snaps toggles"),
+        arguments: [2, 3, 4, 5, 6, 7]
+    )
+    func rapidToolsToggles(count: Int) async throws {
+        try await WorkspaceWindowSessionTests().rapidToolsToggles(count: count)
     }
 }
