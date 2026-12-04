@@ -116,8 +116,10 @@ directory `core.sock` falls back to when that path is too long. The driver's own
 Core persists the computer-use switch and the agent-cursor toggle; the app
 follows them, and holds Accessibility and Screen Recording itself (2026-12-01).
 Only the app can check its own grants, while the switch must survive a
-relaunch and reach any client. The app prompts only when the switch turns on
+relaunch and reach any client. The app prompts only after the switch turns on
 while it runs, and passes `--no-permissions-gate` so the driver never prompts.
+macOS drops a grant request made while another's prompt is up, so the app asks
+for Screen Recording only once Accessibility is granted (2026-12-03).
 macOS posts no grant change, and it caches TCC answers per process. So the app
 re-checks when it becomes active, and a changed grant restarts the daemon. The app's own Screen Recording check
 stays at its first answer, so while a daemon runs, its `check_permissions`

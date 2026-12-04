@@ -22,8 +22,58 @@ struct ComputerUseControllerTests {
         rig.controller.receive(.stateChanged(.state(revision: 0, enabled: false)))
         rig.controller.receive(.stateChanged(.state(revision: 1, enabled: true)))
         await rig.controller.settle()
-        #expect(rig.grants.requests == [ControllerRig.missingScreen])
+        #expect(rig.grants.requests == [.screenRecording])
         try await eventually { rig.daemonRig.daemon.state.isRunningState }
+    }
+
+    @Test("with both grants missing, Screen Recording is asked for once Accessibility is granted")
+    func screenRecordingWaitsForAccessibility() async throws {
+        let rig = ControllerRig(grants: ControllerRig.missingBoth)
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: false)))
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: true)))
+        // Back in Ottam with the Accessibility prompt still up.
+        rig.controller.appBecameActive()
+        await rig.controller.settle()
+        #expect(rig.grants.requests == [.accessibility])
+        rig.grants.current = ControllerRig.missingScreen
+        rig.controller.appBecameActive()
+        rig.controller.appBecameActive()
+        await rig.controller.settle()
+        #expect(rig.grants.requests == [.accessibility, .screenRecording])
+    }
+
+    @Test("turning it off, or a relaunch, leaves no Screen Recording request waiting")
+    func waitingRequestEndsWithSwitch() async throws {
+        let rig = ControllerRig(grants: ControllerRig.missingBoth)
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: false)))
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: true)))
+        rig.controller.receive(.stateChanged(.state(revision: 2, enabled: false)))
+        await rig.controller.settle()
+        rig.grants.current = ControllerRig.missingScreen
+        rig.controller.appBecameActive()
+        await rig.controller.settle()
+        #expect(rig.grants.requests == [.accessibility])
+
+        let relaunched = ControllerRig(grants: ControllerRig.missingBoth)
+        relaunched.controller.receive(.stateChanged(.state(revision: 0, enabled: true)))
+        await relaunched.controller.settle()
+        relaunched.grants.current = ControllerRig.missingScreen
+        relaunched.controller.appBecameActive()
+        await relaunched.controller.settle()
+        #expect(relaunched.grants.requests.isEmpty)
+    }
+
+    @Test("a re-check queued before the switch turns off asks for nothing")
+    func queuedRecheckAfterTurningOff() async throws {
+        let rig = ControllerRig(grants: ControllerRig.missingBoth)
+        rig.controller.receive(.stateChanged(.state(revision: 0, enabled: false)))
+        rig.controller.receive(.stateChanged(.state(revision: 1, enabled: true)))
+        await rig.controller.settle()
+        rig.grants.current = ControllerRig.missingScreen
+        rig.controller.appBecameActive()
+        rig.controller.receive(.stateChanged(.state(revision: 2, enabled: false)))
+        await rig.controller.settle()
+        #expect(rig.grants.requests == [.accessibility])
     }
 
     @Test("turning it off stops the daemon and forgets the grants")
@@ -115,7 +165,7 @@ struct ComputerUseControllerTests {
         await rig.controller.settle()
         #expect(await rig.core.sets == [ComputerUseSetParams(enabled: true)])
         #expect(rig.controller.state?.enabled == true)
-        #expect(rig.grants.requests == [ControllerRig.missingScreen])
+        #expect(rig.grants.requests == [.screenRecording])
         try await eventually { rig.daemonRig.daemon.state.isRunningState }
     }
 
@@ -272,6 +322,7 @@ private extension ComputerUseState {
 
 @MainActor
 final class ControllerRig {
+    nonisolated static let missingBoth = ComputerUseGrants(accessibility: .notGranted, screenRecording: .notGranted)
     nonisolated static let missingScreen = ComputerUseGrants(accessibility: .granted, screenRecording: .notGranted)
     nonisolated static let allGranted = ComputerUseGrants(accessibility: .granted, screenRecording: .granted)
 
@@ -304,14 +355,14 @@ final class ControllerRig {
 
 final class FakeGrants: ComputerUseGrantChecking {
     var current: ComputerUseGrants
-    private(set) var requests: [ComputerUseGrants] = []
+    private(set) var requests: [ComputerUseGrantRequest] = []
 
     init(current: ComputerUseGrants) {
         self.current = current
     }
 
     func check() -> ComputerUseGrants { current }
-    func requestMissing(_ current: ComputerUseGrants) { requests.append(current) }
+    func request(_ grant: ComputerUseGrantRequest) { requests.append(grant) }
 }
 
 actor FakeCore {
