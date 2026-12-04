@@ -668,14 +668,14 @@ private struct ChatRoundedComposer: View {
     }
 
     private func stopSelectedRun() {
-        guard let runID = model.selectedCanonicalLiveRun?.runID,
+        guard let run = model.selectedCanonicalLiveRun,
               stoppingRunID == nil
         else { return }
         disarmEscapeStop()
-        stoppingRunID = runID
+        stoppingRunID = run.runID
         Task { @MainActor in
-            await model.cancelSelectedRun(backend: backend)
-            if stoppingRunID == runID { stoppingRunID = nil }
+            await model.cancelRun(in: run.conversationID, backend: backend)
+            if stoppingRunID == run.runID { stoppingRunID = nil }
         }
     }
 

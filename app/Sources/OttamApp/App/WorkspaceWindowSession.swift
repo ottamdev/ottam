@@ -255,7 +255,7 @@ final class WorkspaceWindowSession {
     }
 
     /// The apps the selected conversation's running turn controls.
-    private var controlledApps: [String] {
+    var controlledApps: [String] {
         guard let id = chatWorkspace.selectedConversationID,
               let apps = runtime.computerUse.controlledApps[id],
               chatWorkspace.runningConversationIDs.contains(id)
@@ -263,10 +263,13 @@ final class WorkspaceWindowSession {
         return apps
     }
 
-    /// `project · branch` for the selected conversation's root, or the
-    /// draft's; the apps its agent controls, while it does.
+    /// Stops the turn controlling apps, as the composer's Stop does.
+    func stopControl(in id: ConversationID) {
+        Task { await chatWorkspace.cancelRun(in: id, backend: diffModel) }
+    }
+
+    /// `project · branch` for the selected conversation's root, or the draft's.
     var contextSubtitle: String {
-        if let controlling = WorkspaceContextSubtitle.controlling(controlledApps) { return controlling }
         let root: (name: String, sourceID: ProjectSourceID?, worktreeBranch: String?)?
         if chatWorkspace.selectedConversationID != nil {
             root = selectedConversation.map {

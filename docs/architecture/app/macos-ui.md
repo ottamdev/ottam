@@ -85,9 +85,11 @@ hold UI state only; durable domain authority stays behind the Core protocol
   subtitle reads `<project> · <branch> · Worktree`
   (`OttamWorkspaceLogic/WorkspaceContextSubtitle.swift`), which keeps rows
   uncluttered.
-- While the selected conversation's agent controls other apps, the subtitle
-  reads `Controlling <app>` instead. It stays a few seconds past the last
-  call, so it doesn't blink between clicks, and clears when the turn ends.
+- While the selected conversation's agent controls other apps, the toolbar
+  shows a tinted icon, whose menu names them and stops the turn. It stays a few
+  seconds past the last call, so it doesn't blink between clicks, and leaves
+  when the turn ends. Decided 2026-12-03: naming them in the subtitle was too
+  easy to miss.
 
 ## Attention
 
