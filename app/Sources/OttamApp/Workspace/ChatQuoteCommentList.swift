@@ -19,24 +19,27 @@ struct ChatQuoteCommentList: View {
 
     private func row(_ comment: QuoteReply.Comment) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Capsule()
-                .fill(.tertiary)
-                .frame(width: 2.5)
-            VStack(alignment: .leading, spacing: 2) {
-                if let location = comment.location {
-                    // A long path loses its start, not its file and lines.
-                    Text(location.label)
-                        .appFont(.codeMeta)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                        .help(location.label)
-                } else {
-                    Text(QuoteReply.headerText(for: comment.quote))
-                        .appFont(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: 4) {
+                // Centered: the bar has no baseline to align.
+                HStack(spacing: 8) {
+                    Capsule()
+                        .fill(.tertiary)
+                        .frame(width: 2.5, height: 14)
+                    if let location = comment.location {
+                        // A long path loses its start, not its file and lines.
+                        Text(location.label)
+                            .appFont(.codeMeta)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                            .help(location.label)
+                    } else {
+                        Text(QuoteReply.headerText(for: comment.quote))
+                            .appFont(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
                 Text(comment.comment)
                     .appFont(.callout)

@@ -98,12 +98,12 @@ struct NativeTranscriptRendererTests {
         #expect(text.source == "just a quote")
     }
 
-    @Test("a line comment in a bubble reads like its composer chip, each with its own bar")
+    @Test("a bubble quotes a line comment's place, not its note")
     func bubbleLineComments() throws {
         let theme = MarkdownTheme.ottam(.builtIn)
         let blocks = TranscriptBlockProjector().project([
             TranscriptItem(id: "comments", content: .markdown(
-                "> `a.md:L3`\n> why?\n\n> `b.md:L4`\n> ok\n\nthanks", syntax: .inline, container: .bubble
+                "> `a.md:L3`\n\nwhy?\n\n> `b.md:L4`\n\nok", syntax: .inline, container: .bubble
             ))
         ])
         guard case .text(let text) = try #require(blocks.first).content else {
@@ -112,7 +112,7 @@ struct NativeTranscriptRendererTests {
         }
         let attributed = TranscriptTextMeasurement.attributedString(for: text, theme: theme)
         #expect(attributed.string == text.source)
-        #expect(attributed.string == "a.md:L3\nwhy?\nb.md:L4\nok\nthanks")
+        #expect(attributed.string == "a.md:L3\nwhy?\nb.md:L4\nok")
         #expect(TranscriptTextMeasurement.inlineCodeRanges(in: attributed).isEmpty, "the place has no code pill")
         func value(_ key: NSAttributedString.Key, at part: String) -> NSObject? {
             attributed.attribute(
@@ -121,10 +121,13 @@ struct NativeTranscriptRendererTests {
         }
         #expect(value(.foregroundColor, at: "a.md") == theme.secondaryTextColor)
         #expect(value(.foregroundColor, at: "why?") == theme.textColor)
-        let key = TranscriptTextMeasurement.lineCommentAttribute
-        #expect(value(key, at: "a.md") == value(key, at: "why?"))
-        #expect(value(key, at: "why?") != value(key, at: "b.md"))
-        #expect(value(key, at: "thanks") == nil)
+        #expect(value(MarkdownAttribute.quoteDepth, at: "a.md") == NSNumber(value: 1))
+        #expect(value(MarkdownAttribute.quoteDepth, at: "why?") == nil)
+        func spacingBefore(_ part: String) -> CGFloat? {
+            (value(.paragraphStyle, at: part) as? NSParagraphStyle)?.paragraphSpacingBefore
+        }
+        #expect(spacingBefore("b.md") == TranscriptTextMeasurement.bubbleParagraphSpacing)
+        #expect(spacingBefore("ok") == 0)
     }
 
     @Test("a fence stays inside the bubble as wrapped code, never a card")

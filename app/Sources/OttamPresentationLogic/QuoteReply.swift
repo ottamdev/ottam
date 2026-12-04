@@ -115,10 +115,8 @@ public enum QuoteReply {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
-    /// A sent message as the transcript shows it: each line comment becomes a
-    /// quote of its place and note, without the diff lines the agent was sent.
-    /// Only the note's first paragraph joins the quote, since nothing in the
-    /// text says whether the next one is the note's or the composer's.
+    /// A sent message as the transcript shows it: each line comment quotes
+    /// its place above the note, without the diff lines the agent was sent.
     public static func transcriptBody(_ body: String) -> String {
         guard body.contains("```diff") else { return body }
         let lines = body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -126,13 +124,10 @@ public enum QuoteReply {
         var index = 0
         while index < lines.count {
             if isPlace(lines[index]), index + 1 < lines.count, lines[index + 1].drop(while: { $0 == "`" }) == "diff",
-               let close = fenceEnd(from: index + 1, in: lines) {
-                let note = lines[(close + 1)...].drop(while: \.isEmpty).prefix { !$0.isEmpty }
-                if !note.isEmpty, !note.contains(where: { $0.contains("```") }) {
-                    shown += ([lines[index]] + note).map { "> " + $0 }
-                    index = note.endIndex
-                    continue
-                }
+               let close = fenceEnd(from: index + 1, in: lines), close + 2 < lines.count, lines[close + 1].isEmpty {
+                shown.append("> " + lines[index])
+                index = close + 1
+                continue
             }
             // Text inside any other fence is not a comment, whatever it says.
             let end = fenceEnd(from: index, in: lines) ?? index

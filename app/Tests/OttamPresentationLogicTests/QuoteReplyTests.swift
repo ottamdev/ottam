@@ -78,18 +78,23 @@ import Testing
             .init(quote: quote, comment: note, location: .init(path: "a.md", lines: 3...4, side: .new, commit: commit))
         }
         let comments = [
-            comment("why?\nreally"),
+            comment("why?\n\n```\nx\n```"),
             comment("ok", quote: "+``` x", commit: "3f0f8ad1c2b3"),
             QuoteReply.Comment(quote: "one", comment: "yes"),
         ]
         let sent = try #require(QuoteReply.messageBody(comments: comments, text: "thanks"))
         #expect(QuoteReply.transcriptBody(sent) == """
             > `a.md:L3-4`
-            > why?
-            > really
+
+            why?
+
+            ```
+            x
+            ```
 
             > `a.md:L3-4` in commit `3f0f8ad1c2b3`
-            > ok
+
+            ok
 
             > one
 
@@ -97,10 +102,9 @@ import Testing
 
             thanks
             """)
-        // A note with a fence of its own, other diffs, and a comment quoted
-        // inside a longer fence all stay as sent.
+        // Other diffs, a comment quoted inside a longer fence, and a fence
+        // that never closes all stay as sent.
         for body in [
-            try #require(QuoteReply.messageBody(for: comment("see\n```\nx\n```"))),
             "look:\n```diff\n-a\n```\n\nok",
             "````\n`a.md:L3`\n```diff\n-a\n```\n\nok\n````",
             "`a.md:L3`\n```diff\n-a",
