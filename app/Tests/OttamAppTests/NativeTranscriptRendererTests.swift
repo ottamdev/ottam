@@ -598,6 +598,14 @@ struct NativeTranscriptRendererTests {
 
     @Test("a retained fade surface refreshes for a reflowed artifact without restarting")
     func retainedFadeSurfaceFollowsReflow() throws {
+        final class LayoutProbe: NSView {
+            var layoutCount = 0
+            override func layout() {
+                super.layout()
+                layoutCount += 1
+            }
+        }
+
         let projector = TranscriptBlockProjector()
         let initialBlock = try #require(projector.project([
             TranscriptItem(
@@ -646,15 +654,44 @@ struct NativeTranscriptRendererTests {
         let item = TranscriptTextCollectionItem()
         item.loadView()
         item.view.frame = NSRect(x: 0, y: 0, width: 240, height: initialArtifact.measuredHeight)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 200),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        let content = try #require(window.contentView)
+        let probe = LayoutProbe()
+        content.addSubview(item.view)
+        content.addSubview(probe)
+        // Constraints make AppKit lay out the window before a forced draw, as
+        // in the app's.
+        probe.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            probe.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            probe.topAnchor.constraint(equalTo: content.topAnchor),
+        ])
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
         item.apply(TranscriptTextPresentation(
             itemID: initialBlock.itemID,
             artifact: initialArtifact,
             fadeBatches: [batch],
             selectedRange: NSRange(location: 0, length: 0)
         ))
+        CATransaction.flush()
         let overlayIdentities = item.debugFadeOverlayIdentities
         let refreshCount = item.debugFadeSurfaceRefreshCount
+        let textView = try #require(item.view.subviews.first { $0 is TranscriptTextItemView })
+        let overlay = try #require(textView.subviews.first {
+            overlayIdentities.contains(ObjectIdentifier($0))
+        })
+        let surfaces = [try #require(textView.layer), try #require(overlay.layer)]
+        #expect(surfaces.map { $0.needsDisplay() } == [false, false])
 
+        probe.needsLayout = true
+        probe.layoutCount = 0
         item.view.frame.size.height = nextArtifact.measuredHeight
         item.apply(TranscriptTextPresentation(
             itemID: nextBlock.itemID,
@@ -665,6 +702,15 @@ struct NativeTranscriptRendererTests {
 
         #expect(item.debugFadeOverlayIdentities == overlayIdentities)
         #expect(item.debugFadeSurfaceRefreshCount == refreshCount + 1)
+        // Streaming applies inside a SwiftUI update, which can't lay out the
+        // window. The text and its fade are drawn together in the next pass.
+        #expect(probe.layoutCount == 0)
+        #expect(surfaces.map { $0.needsDisplay() } == [true, true])
+        // Only the opacity animates; the new frame applies at once.
+        #expect(overlay.frame == textView.bounds)
+        #expect(Set(surfaces[1].animationKeys() ?? []).isDisjoint(with: ["bounds", "position"]))
+        CATransaction.flush()
+        #expect(surfaces.map { $0.needsDisplay() } == [false, false])
     }
 
     @Test("inline-code background follows the streamed glyph fade")
