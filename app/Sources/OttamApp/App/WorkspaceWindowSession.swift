@@ -263,11 +263,9 @@ final class WorkspaceWindowSession {
         return apps
     }
 
-    /// Stops the turn controlling apps, as the composer's Stop does, unless
-    /// the selection has since moved to another conversation.
+    /// Stops the turn controlling apps, as the composer's Stop does.
     func stopControl(in id: ConversationID) {
-        guard chatWorkspace.selectedConversationID == id else { return }
-        Task { await chatWorkspace.cancelSelectedRun(backend: diffModel) }
+        Task { await chatWorkspace.cancelRun(in: id, backend: diffModel) }
     }
 
     /// `project · branch` for the selected conversation's root, or the draft's.

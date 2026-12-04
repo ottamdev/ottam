@@ -3595,21 +3595,23 @@ final class ChatWorkspaceModel {
         apply(conversations: list.conversations)
     }
 
-    func cancelSelectedRun(backend: DiffReviewModel) async {
+    /// Takes the conversation Stop was pressed in, because the selection can
+    /// move before this runs or while Core cancels.
+    func cancelRun(in conversationID: ConversationID, backend: DiffReviewModel) async {
         guard let workspaceID,
-              let run = selectedLiveRun
+              let run = canonicalLiveRun(in: conversationID)
         else { return }
         do {
-            let result = try await backend.cancelConversationRun(
+            _ = try await backend.cancelConversationRun(
                 workspaceID: workspaceID,
-                conversationID: run.conversationID,
+                conversationID: conversationID,
                 runID: run.runID
             )
             liveRuns.removeValue(forKey: run.runID)
-            _ = result
-            await loadDetail(run.conversationID, backend: backend)
+            await loadDetailIfSelected(conversationID, backend: backend)
             resolvePermissions(runID: run.runID, outcome: .cancelled)
         } catch {
+            guard selectedConversationID == conversationID else { return }
             errorText = error.localizedDescription
         }
     }
