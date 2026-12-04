@@ -1,4 +1,5 @@
 import Foundation
+import OttamPresentationLogic
 
 struct TranscriptSelectionPosition: Equatable, Sendable {
     let blockID: TranscriptBlockID
@@ -279,7 +280,7 @@ final class TranscriptSelectionController {
                        range.length == blocks[blockIndex].selectionTextLength {
                         switch text.node?.kind {
                         case .codeBlock(let hint, _)?:
-                            return Self.fencedSource(substring, hint: hint)
+                            return MarkdownFence.fenced(substring, hint: hint)
                         case .table(let header, let rows, let alignments)?:
                             // Likewise a whole table copies as a pipe table;
                             // a partial range stays the tab-separated cells.
@@ -297,19 +298,6 @@ final class TranscriptSelectionController {
             index = selectedEnd + 1
         }
         return fragments.isEmpty ? nil : fragments.joined(separator: "\n\n")
-    }
-
-    /// Re-fences code with a delimiter longer than any backtick run inside it,
-    /// so the result parses back to the same block.
-    static func fencedSource(_ code: String, hint: String?) -> String {
-        var longestRun = 0
-        var run = 0
-        for character in code {
-            run = character == "`" ? run + 1 : 0
-            longestRun = max(longestRun, run)
-        }
-        let delimiter = String(repeating: "`", count: max(3, longestRun + 1))
-        return "\(delimiter)\(hint ?? "")\n\(code)\n\(delimiter)"
     }
 
     private func orderedEndpoints(

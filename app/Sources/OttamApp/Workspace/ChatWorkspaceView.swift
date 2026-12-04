@@ -230,8 +230,6 @@ private struct ChatRoundedComposer: View {
 
     @Binding var draft: String
     @Binding var attachments: [ConversationAttachment]
-    /// Quote replies that go out ahead of the draft. The landing has none.
-    var quotes: Binding<[QuoteReply.Comment]> = .constant([])
     @Bindable var model: ChatWorkspaceModel
     @Bindable var backend: DiffReviewModel
     let placeholder: String
@@ -254,16 +252,25 @@ private struct ChatRoundedComposer: View {
     @Environment(OttamAppRuntime.self) private var runtime: OttamAppRuntime?
     @Environment(\.openWindow) private var openWindow
 
+    /// Quote replies and line comments that go out ahead of the draft. The
+    /// landing has none.
+    private var comments: [QuoteReply.Comment] { model.stagedComments(in: contextID) }
+
+    /// Whether the model still targets this composer's conversation. A send
+    /// runs a turn after its gesture, and the model sends to the selection, so
+    /// comments could otherwise follow a switch into another conversation.
+    private var isSelected: Bool { contextID == nil || contextID == model.selectedConversationID }
+
     private var canSend: Bool {
         guard model.canSubmit, pendingIngests == 0 else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !attachments.isEmpty
-            || !quotes.wrappedValue.isEmpty
+            || !comments.isEmpty
     }
 
-    /// The draft with any staged quote replies ahead of it.
+    /// The draft with any staged comments ahead of it.
     private var messageText: String {
-        QuoteReply.messageBody(comments: quotes.wrappedValue, text: draft) ?? ""
+        QuoteReply.messageBody(comments: comments, text: draft) ?? ""
     }
 
     // The canonical run, not `selectedLiveRun`: that one re-composes the whole
@@ -331,9 +338,9 @@ private struct ChatRoundedComposer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !quotes.wrappedValue.isEmpty {
-                ChatQuoteCommentList(comments: quotes.wrappedValue) { comment in
-                    quotes.wrappedValue.removeAll { $0.id == comment.id }
+            if !comments.isEmpty {
+                ChatQuoteCommentList(comments: comments) { comment in
+                    model.unstageComments([comment.id], in: contextID)
                 }
                     .padding(.horizontal, Self.editorHorizontalPadding)
                     .padding(.top, 12)
@@ -379,7 +386,7 @@ private struct ChatRoundedComposer: View {
                 }
                 .padding(.horizontal, Self.editorHorizontalPadding)
                 // The rows above bring their own bottom padding when present.
-                .padding(.top, attachments.isEmpty && quotes.wrappedValue.isEmpty ? 14 : 0)
+                .padding(.top, attachments.isEmpty && comments.isEmpty ? 14 : 0)
 
             HStack(spacing: 8) {
                 // While launch data streams in, the controls render as static
@@ -607,7 +614,7 @@ private struct ChatRoundedComposer: View {
             draft = "/" + command.name + " "
         case .command(let command):
             draft = "/" + command.name
-            if attachments.isEmpty, quotes.wrappedValue.isEmpty { send() }
+            if attachments.isEmpty, comments.isEmpty { send() }
         }
         isEditorFocused = true
     }
@@ -685,13 +692,14 @@ private struct ChatRoundedComposer: View {
             // caller as a failed press. Accessibility clients see that failure
             // even though the message was queued.
             Task { @MainActor in
-                guard model.enqueue(
+                let queued = comments
+                guard isSelected, model.enqueue(
                     draft,
-                    quotes: quotes.wrappedValue,
+                    quotes: queued,
                     attachments: attachments
                 ) else { return }
                 draft = ""
-                quotes.wrappedValue.removeAll()
+                model.unstageComments(queued.map(\.id), in: contextID)
                 // The queued message owns these now — cleared from the composer,
                 // but deliberately not discarded, since it still has to send
                 // them.
@@ -718,14 +726,15 @@ private struct ChatRoundedComposer: View {
 
     private func submitDraft() {
         let sent = attachments
-        let sentQuotes = quotes.wrappedValue.map(\.id)
         // Only the landing autofocuses, and only its send swaps the composer.
         let handsOffFocus = autoFocus && isEditorFocused
         model.handOffComposerFocus(handsOffFocus)
         Task {
-            if await model.submit(messageText, attachments: sent, backend: backend) {
+            // Read with the text, so exactly the comments it carries are cleared.
+            let sentComments = comments.map(\.id)
+            if isSelected, await model.submit(messageText, attachments: sent, backend: backend) {
                 draft = ""
-                quotes.wrappedValue.removeAll { sentQuotes.contains($0.id) }
+                model.unstageComments(sentComments, in: contextID)
                 attachments.removeAll { sent.contains($0) }
             }
             // The thread, if it came, mounted during submit's awaits; a send
@@ -2259,8 +2268,8 @@ private struct ChatQueuedMessagesButton: View {
                                 systemImage: "quote.opening",
                                 count: message.quoteCount,
                                 label: message.quoteCount == 1
-                                    ? "1 quoted reply"
-                                    : "\(message.quoteCount) quoted replies"
+                                    ? "1 comment"
+                                    : "\(message.quoteCount) comments"
                             )
                         }
                         if message.imageCount > 0 {
@@ -2398,8 +2407,6 @@ private struct ChatCenterPane: View {
     // Attachments are per-composer, exactly like the draft: the landing and
     // the thread each own theirs, so one never renders the other's cards.
     @State private var attachments: [ConversationAttachment] = []
-    /// Quote replies staged from the transcript, sent with the next message.
-    @State private var quotes: [QuoteReply.Comment] = []
 
     var body: some View {
         // The thread title lives in the toolbar strip (see ChatWorkbench's overlay),
@@ -2447,13 +2454,11 @@ private struct ChatCenterPane: View {
                     model: model,
                     backend: backend,
                     contentWidth: ChatLayout.contentWidth,
-                    onSelectStarter: { draft = $0 },
-                    onQuoteReply: { quotes.append($0) }
+                    onSelectStarter: { draft = $0 }
                 ) {
                     ChatComposer(
                         draft: $draft,
                         attachments: $attachments,
-                        quotes: $quotes,
                         model: model,
                         backend: backend,
                         contextID: model.selectedConversationID
@@ -2474,7 +2479,6 @@ private struct ChatCenterPane: View {
     private func abandonDraft() {
         let abandoned = attachments
         draft = ""
-        quotes.removeAll()
         attachments.removeAll()
         guard !abandoned.isEmpty else { return }
         Task {
@@ -2580,7 +2584,6 @@ private struct ChatLooseThread<Composer: View>: View {
     @Bindable var backend: DiffReviewModel
     let contentWidth: CGFloat
     let onSelectStarter: (String) -> Void
-    let onQuoteReply: (QuoteReply.Comment) -> Void
     let composer: Composer
     /// Mirrors the engine's follow state (`onFollowsBottomChange`): true while
     /// the transcript is glued to the bottom of the stream.
@@ -2605,14 +2608,12 @@ private struct ChatLooseThread<Composer: View>: View {
         backend: DiffReviewModel,
         contentWidth: CGFloat,
         onSelectStarter: @escaping (String) -> Void,
-        onQuoteReply: @escaping (QuoteReply.Comment) -> Void,
         @ViewBuilder composer: () -> Composer
     ) {
         self.model = model
         self.backend = backend
         self.contentWidth = contentWidth
         self.onSelectStarter = onSelectStarter
-        self.onQuoteReply = onQuoteReply
         self.composer = composer()
     }
 
@@ -2647,7 +2648,10 @@ private struct ChatLooseThread<Composer: View>: View {
                     quoteReply: TranscriptQuoteReplyConfiguration(
                         agentName: model.selectedEngine?.displayName ?? "agent",
                         onAdd: { quote, comment in
-                            onQuoteReply(QuoteReply.Comment(quote: quote, comment: comment))
+                            guard let conversationID = model.selectedConversationID else { return }
+                            model.stageComment(
+                                QuoteReply.Comment(quote: quote, comment: comment), in: conversationID
+                            )
                             model.focusComposer()
                         }
                     ),
@@ -3023,7 +3027,6 @@ private struct ChatComposerColumn<Content: View>: View {
 private struct ChatComposer: View {
     @Binding var draft: String
     @Binding var attachments: [ConversationAttachment]
-    @Binding var quotes: [QuoteReply.Comment]
     @Bindable var model: ChatWorkspaceModel
     @Bindable var backend: DiffReviewModel
     let contextID: ConversationID?
@@ -3032,7 +3035,6 @@ private struct ChatComposer: View {
         ChatRoundedComposer(
             draft: $draft,
             attachments: $attachments,
-            quotes: $quotes,
             model: model,
             backend: backend,
             placeholder: model.selectedDetail == nil && !model.isLoadingDetail

@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import OttamMarkdownEngine
+import OttamPresentationLogic
 import QuartzCore
 
 struct TranscriptTextMeasurement {
@@ -61,6 +62,47 @@ struct TranscriptTextMeasurement {
                 styled.addAttribute(.paragraphStyle, value: style, range: line)
                 location = NSMaxRange(line)
             }
+        }
+    }
+
+    /// Sets a quote further from the comment above it than from its own, so a
+    /// message with several reads as pairs. A quote that is only a diff
+    /// location is a line comment's place (`QuoteReply.transcriptBody`) and
+    /// reads like its composer chip: small code without a pill.
+    private static func applyBubbleQuotes(
+        to styled: NSMutableAttributedString,
+        paragraphs: [MarkdownBlockNode],
+        theme: MarkdownTheme
+    ) {
+        let string = styled.string as NSString
+        let full = NSRange(location: 0, length: styled.length)
+        var quotes: [NSRange] = []
+        styled.enumerateAttribute(MarkdownAttribute.quoteDepth, in: full) { value, range, _ in
+            if value != nil, range.location > 0 { quotes.append(range) }
+        }
+        for quote in quotes {
+            let line = string.paragraphRange(for: NSRange(location: quote.location, length: 0))
+            let style = ((styled.attribute(.paragraphStyle, at: quote.location, effectiveRange: nil) as? NSParagraphStyle)?
+                .mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            style.paragraphSpacingBefore = bubbleParagraphSpacing
+            styled.addAttribute(.paragraphStyle, value: style, range: line)
+        }
+
+        var places: [NSRange] = []
+        styled.enumerateAttribute(MarkdownAttribute.blockID, in: full) { value, range, _ in
+            guard let id = (value as? NSNumber)?.intValue, paragraphs.indices.contains(id) else { return }
+            let node = paragraphs[id]
+            guard node.kind == .paragraph, node.quoteDepth == 1, let first = node.inline.runs.first,
+                  first.inlinePresentationIntent?.contains(.code) == true,
+                  QuoteReply.isLineLabel(String(node.inline[first.range].characters))
+            else { return }
+            places.append(range)
+        }
+        let placeFont = NSFont(descriptor: theme.inlineCode.fontDescriptor, size: theme.codeChrome.pointSize)
+            ?? theme.inlineCode
+        for place in places {
+            for key in [MarkdownAttribute.inlineRole, .kern] { styled.removeAttribute(key, range: place) }
+            styled.addAttributes([.font: placeFont, .foregroundColor: theme.secondaryTextColor], range: place)
         }
     }
 
@@ -280,6 +322,7 @@ struct TranscriptTextMeasurement {
                 styled.addAttribute(.paragraphStyle, value: style, range: range)
             }
             applyBubbleCodeLayout(to: styled, theme: theme)
+            applyBubbleQuotes(to: styled, paragraphs: text.paragraphs, theme: theme)
             return styled
         }
         let paragraph = NSMutableParagraphStyle()

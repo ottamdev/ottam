@@ -6,6 +6,7 @@ import OttamCore
 /// provides the opaque editor surface over the AppKit background extension.
 struct DiffReviewView: View {
     @Bindable var model: DiffReviewModel
+    let comments: DiffCommentStage
     let selectTarget: (ReviewTarget) -> Void
     @State private var collapsedFiles: Set<String> = []
     @State private var pinnedHeaderPaths: Set<String> = []
@@ -79,8 +80,13 @@ struct DiffReviewView: View {
                         let collapsed = canExpand && collapsedFiles.contains(file.path)
                         Section {
                             if canExpand && !collapsed {
-                                FileBodyCard(model: model, file: file, finder: finder)
-                                    .padding(.bottom, 12)
+                                FileBodyCard(
+                                    model: model,
+                                    file: file,
+                                    finder: finder,
+                                    comments: comments.reviewing(model.snapshotTarget)
+                                )
+                                .padding(.bottom, 12)
                             }
                         } header: {
                             StickyFileHeader(
@@ -214,6 +220,7 @@ private struct FileBodyCard: View {
     let model: DiffReviewModel
     let file: CoreDiffFile
     let finder: DiffFindController
+    let comments: DiffCommentStage
 
     private let shape = UnevenRoundedRectangle(
         bottomLeadingRadius: 8,
@@ -222,7 +229,7 @@ private struct FileBodyCard: View {
     )
 
     var body: some View {
-        FileDiffBody(highlighter: model.highlighter, file: file, finder: finder)
+        FileDiffBody(highlighter: model.highlighter, file: file, finder: finder, comments: comments)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ReviewColors.editorBackground)
             .clipShape(shape)
@@ -243,6 +250,7 @@ struct FileDiffBody: View {
     let highlighter: DiffHighlightStore
     let file: CoreDiffFile
     let finder: DiffFindController
+    let comments: DiffCommentStage
     /// Plugging in a mouse can switch scrollers to legacy, which take room
     /// below the text.
     @State private var scrollerStyle = NSScroller.preferredScrollerStyle
@@ -252,7 +260,9 @@ struct FileDiffBody: View {
             text: highlighter.text(for: file, typography: typography),
             path: file.path,
             finder: finder,
-            scrollerStyle: scrollerStyle
+            scrollerStyle: scrollerStyle,
+            comments: comments.comments(on: file.path),
+            onComment: comments.add
         )
         .onReceive(NotificationCenter.default.publisher(
             for: NSScroller.preferredScrollerStyleDidChangeNotification

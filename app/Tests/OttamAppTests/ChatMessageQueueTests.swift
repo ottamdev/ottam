@@ -209,6 +209,27 @@ struct ChatMessageQueueTests {
         #expect(message?.previewText == "also check this")
     }
 
+    @Test("a queued message keeps its line comments across a relaunch")
+    func lineCommentsRoundTrip() throws {
+        let store = defaults()
+        let comment = QuoteReply.Comment(
+            quote: "+let a = 1", comment: "rename", location: .init(path: "A.swift", lines: 1...2, side: .new)
+        )
+        let routing = SubmissionRouting(engine: TranscriptFixture.engine(), modelID: nil, modeID: nil, thoughtLevelID: nil)
+        var queue = ChatMessageQueue()
+        queue.append(
+            try #require(QueuedMessage.fromComposer(draft: "", quotes: [comment], routing: routing)),
+            to: Self.conversation
+        )
+        queue.persist(to: store, workspaceID: Self.workspace)
+
+        let message = try #require(
+            ChatMessageQueue.restored(from: store, workspaceID: Self.workspace)[Self.conversation].first
+        )
+        #expect(message.quotes == [comment])
+        #expect(message.body == "`A.swift:L1-2`\n```diff\n+let a = 1\n```\n\nrename")
+    }
+
     @Test("previewText avoids raw blockquote markdown and handles attachment-only messages")
     func previewTextDerivation() {
         let quote = QuoteReply.Comment(quote: "long quoted passage", comment: "looks wrong")

@@ -167,7 +167,9 @@ spacing equals the card gap so cards stay apart at rest.
   the key-view walk loop forever when a field gains focus.
 - Reply adds, never sends: replies wait above the composer as removable chips
   (`ChatQuoteCommentList`) and the next message carries them as Markdown block
-  quotes ahead of the draft (`OttamPresentationLogic/QuoteReply.swift`). User
+  quotes ahead of the draft (`OttamPresentationLogic/QuoteReply.swift`).
+  They are kept per conversation in `ChatWorkspaceModel`, so the tools pane
+  can add to them and a switch keeps them; they do not outlast a relaunch. User
   bubbles render inline Markdown; block quotes and fenced code are the block
   forms they keep. A fence draws as wrapped code on a tile inside the bubble,
   never as a code card: the bubble already frames it.
@@ -203,6 +205,12 @@ spacing equals the card gap so cards stay apart at rest.
   Copy takes code only, never numbers or separator labels.
 - Find is one bar above the file list, searching the focused file; no card
   grows its own bar.
+- A line comment is a reply: it is written in a native popover, waits as a
+  composer chip, and travels as message text (place, diff snippet, note), so
+  every adapter takes it without a protocol change. The transcript leaves the
+  snippet out (`QuoteReply.transcriptBody`). Review shows a gutter bar
+  while the chip waits and its first line still reads as cited
+  (`DiffLineComments.swift`). Decided 2026-12-01: no inline threads.
 - Deliberate absence: no loader while the tools pane slides; Review joins
   the pane with it.
 

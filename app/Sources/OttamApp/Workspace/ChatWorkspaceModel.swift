@@ -583,6 +583,10 @@ final class ChatWorkspaceModel {
     /// Messages waiting for a working run to finish. Observed, so the composer's
     /// queue pill tracks it without a manual publish.
     private(set) var messageQueue = ChatMessageQueue()
+    /// Quote replies and line comments waiting in each conversation's composer
+    /// for its next message. Here, not in the composer, so the tools pane can
+    /// add to them and they outlast a switch to another conversation.
+    private var stagedCommentsByConversation: [ConversationID: [QuoteReply.Comment]] = [:]
     /// Conversations whose head is already on the wire, so a second terminal
     /// event for the same run cannot send it twice.
     @ObservationIgnored private var drainingConversationIDs: Set<ConversationID> = []
@@ -2536,6 +2540,7 @@ final class ChatWorkspaceModel {
             transcriptCache.forgetAll()
             transcriptStore = ChatTranscriptStore()
             messageQueue = ChatMessageQueue.restored(from: defaults, workspaceID: workspaceID)
+            stagedCommentsByConversation = [:]
         }
         self.workspaceFiles = workspaceFiles
         // A worktree read as detached while its project was away. When the
@@ -3018,6 +3023,7 @@ final class ChatWorkspaceModel {
             lastEventSequenceByRun.removeValue(forKey: runID)
         }
         conversations.removeAll { $0.conversationID == conversationID }
+        stagedCommentsByConversation[conversationID] = nil
         didDeleteConversation(conversationID)
         transcriptCache.forget(conversationID)
         if transcriptStore.conversationID == conversationID {
@@ -3276,6 +3282,22 @@ final class ChatWorkspaceModel {
             Self.logger.error("failed to submit Chat run: \(error.localizedDescription, privacy: .private)")
             return false
         }
+    }
+
+    // MARK: - Staged comments
+
+    func stagedComments(in conversationID: ConversationID?) -> [QuoteReply.Comment] {
+        conversationID.flatMap { stagedCommentsByConversation[$0] } ?? []
+    }
+
+    func stageComment(_ comment: QuoteReply.Comment, in conversationID: ConversationID) {
+        stagedCommentsByConversation[conversationID, default: []].append(comment)
+    }
+
+    /// Drops comments the reader removed or a message took.
+    func unstageComments(_ ids: [QuoteReply.Comment.ID], in conversationID: ConversationID?) {
+        guard let conversationID, !ids.isEmpty else { return }
+        stagedCommentsByConversation[conversationID]?.removeAll { ids.contains($0.id) }
     }
 
     // MARK: - Queued messages

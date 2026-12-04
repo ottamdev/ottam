@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import OttamBackendClient
 import OttamCore
+import OttamPresentationLogic
 import SwiftUI
 import Testing
 @testable import OttamApp
@@ -322,6 +324,115 @@ struct DiffFileTextTests {
         let text = DiffFileText(file: file, typography: .builtIn)
         #expect(text.estimatedWidth >= text.string.attributedSubstring(from: text.lines[1].range).size().width)
         #expect(text.estimatedWidth > 80 * text.metrics.characterWidth)
+    }
+
+    @Test("a comment cites its lines' place and text, and its bar finds them again")
+    func citation() throws {
+        let text = DiffFileText(file: try file(), typography: .builtIn)
+        // A removed and an added line, across the gap to the next hunk.
+        let mixed = try #require(text.citation(of: 2...6, in: "A.swift"))
+        #expect(mixed.location == .init(path: "A.swift", lines: 4...11, side: .new))
+        #expect(mixed.snippet == "-let b = 2\n+let b = 3\n+let c = 4\n…\n \treturn a")
+        // Only removed lines count in the old file.
+        let removed = try #require(text.citation(of: 2...2, in: "A.swift"))
+        #expect(removed.location == .init(path: "A.swift", lines: 4...4, side: .old))
+        // Gaps at either end are left out; a gap alone is nothing to comment on.
+        #expect(text.citation(of: 5...6, in: "A.swift")?.snippet == " \treturn a")
+        #expect(text.citation(of: 5...5, in: "A.swift") == nil)
+
+        func comment(_ citation: (location: QuoteReply.DiffLocation, snippet: String)) -> QuoteReply.Comment {
+            .init(quote: citation.snippet, comment: "why?", location: citation.location)
+        }
+        #expect(text.lineIndices(of: comment(mixed)) == 2...6)
+        #expect(text.lineIndices(of: comment(removed)) == 2...2)
+        let moved = QuoteReply.Comment(quote: "+gone", comment: "why?", location: mixed.location)
+        #expect(text.lineIndices(of: moved) == nil)
+        // The line it began on now reads like a later one it quoted.
+        let shifted = QuoteReply.Comment(quote: "+gone\n+let b = 3", comment: "why?", location: mixed.location)
+        #expect(text.lineIndices(of: shifted) == nil)
+    }
+
+    private func mouse(_ type: NSEvent.EventType, line: Int, in file: DiffFileScrollView) throws -> NSEvent {
+        let lineHeight = try #require(file.textView.diffText?.metrics.lineHeight)
+        let point = file.textView.convert(NSPoint(x: 0, y: (CGFloat(line) + 0.5) * lineHeight), to: nil)
+        return try #require(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: file.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+    }
+
+    @Test("a drag over line numbers marks them and opens the note popover; closing it unmarks them")
+    func gutterDrag() throws {
+        let (window, _, file) = try nestedFile(lines: 10)
+        defer { window.close() }
+        let gutter = try #require(file.verticalRulerView as? DiffGutterView)
+
+        // Without a composer to send to, the numbers take no clicks.
+        gutter.mouseDown(with: try mouse(.leftMouseDown, line: 1, in: file))
+        #expect(file.textView.markedLines == nil)
+
+        file.onComment = { _ in }
+        gutter.mouseDown(with: try mouse(.leftMouseDown, line: 4, in: file))
+        gutter.mouseDragged(with: try mouse(.leftMouseDragged, line: 2, in: file))
+        #expect(file.textView.markedLines == 2...4)
+        gutter.mouseUp(with: try mouse(.leftMouseUp, line: 2, in: file))
+        #expect(file.isCommenting)
+        #expect(file.textView.markedLines == 2...4)
+        file.closeCommentPopover()
+        #expect(!file.isCommenting)
+        #expect(file.textView.markedLines == nil)
+
+        // A refresh that shortens the file mid-drag ends the drag.
+        gutter.mouseDown(with: try mouse(.leftMouseDown, line: 9, in: file))
+        file.show(DiffFileText(file: try self.file(), typography: .builtIn), path: "A.swift", finder: DiffFindController())
+        gutter.mouseUp(with: try mouse(.leftMouseUp, line: 2, in: file))
+        #expect(!file.isCommenting)
+    }
+
+    @Test("a selection's lines take a comment from the menu item's action")
+    func selectionComment() throws {
+        let (window, _, file) = try nestedFile(lines: 10)
+        defer { window.close() }
+        file.onComment = { _ in }
+        let text = try #require(file.textView.diffText)
+        let item = NSMenuItem(title: "", action: #selector(DiffTextView.commentOnLines(_:)), keyEquivalent: "")
+        #expect(!file.textView.validateUserInterfaceItem(item))
+        // Up to the newline that ends line 3, so line 4 is not in it.
+        let start = text.lines[1].range.location + 5
+        file.textView.setSelectedRange(NSRange(location: start, length: text.lines[4].range.location - start))
+        #expect(file.textView.validateUserInterfaceItem(item))
+        file.textView.commentOnLines(nil)
+        #expect(file.textView.markedLines == 1...3)
+        file.closeCommentPopover()
+    }
+
+    @Test("a conversation's staged comments put bars beside their lines until they are removed")
+    func stagedBars() throws {
+        let (window, _, file) = try nestedFile(lines: 10)
+        defer { window.close() }
+        let chat = ChatWorkspaceModel(transcriptCache: ConversationTranscriptCache(policy: .init()))
+        let stage = DiffCommentStage(chat: chat, conversationID: ConversationID("a"))
+        let gutter = try #require(file.verticalRulerView as? DiffGutterView)
+        let citation = try #require(file.textView.diffText?.citation(of: 2...4, in: "A.swift"))
+        let comment = QuoteReply.Comment(quote: citation.snippet, comment: "why?", location: citation.location)
+        stage.add(comment)
+        #expect(chat.stagedComments(in: ConversationID("b")).isEmpty)
+        #expect(stage.comments(on: "B.swift").isEmpty)
+
+        file.showComments(stage.comments(on: "A.swift"))
+        #expect(gutter.commentedLines == [2...4])
+        #expect(gutter.accessibilityValue() as? String == "Comments on lines 3 to 5")
+        chat.unstageComments([comment.id], in: ConversationID("a"))
+        file.showComments(stage.comments(on: "A.swift"))
+        #expect(gutter.commentedLines.isEmpty)
+
+        // A comment on a commit names it, and shows only while that commit does.
+        let sha = "3f0f8ad1c2b3d4e5f60718293a4b5c6d7e8f9012"
+        let commit = stage.reviewing(ReviewTarget(shown: .commit(sha: sha, subject: "Fix")))
+        commit.add(comment)
+        #expect(commit.comments(on: "A.swift").map(\.location?.commit) == [sha])
+        #expect(stage.comments(on: "A.swift").isEmpty)
+        #expect(commit.reviewing(.uncommitted).comments(on: "A.swift").isEmpty)
     }
 
     @Test("a file header's button reads the path, status and line counts it shows")

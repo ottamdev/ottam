@@ -98,6 +98,38 @@ struct NativeTranscriptRendererTests {
         #expect(text.source == "just a quote")
     }
 
+    @Test("a bubble quotes a line comment's place, not its note")
+    func bubbleLineComments() throws {
+        let theme = MarkdownTheme.ottam(.builtIn)
+        let blocks = TranscriptBlockProjector().project([
+            TranscriptItem(id: "comments", content: .markdown(
+                "> `a.md:L3`\n\nwhy?\n\n> `b.md:L4`\n\nok", syntax: .inline, container: .bubble
+            ))
+        ])
+        guard case .text(let text) = try #require(blocks.first).content else {
+            Issue.record("expected a text block")
+            return
+        }
+        let attributed = TranscriptTextMeasurement.attributedString(for: text, theme: theme)
+        #expect(attributed.string == text.source)
+        #expect(attributed.string == "a.md:L3\nwhy?\nb.md:L4\nok")
+        #expect(TranscriptTextMeasurement.inlineCodeRanges(in: attributed).isEmpty, "the place has no code pill")
+        func value(_ key: NSAttributedString.Key, at part: String) -> NSObject? {
+            attributed.attribute(
+                key, at: (attributed.string as NSString).range(of: part).location, effectiveRange: nil
+            ) as? NSObject
+        }
+        #expect(value(.foregroundColor, at: "a.md") == theme.secondaryTextColor)
+        #expect(value(.foregroundColor, at: "why?") == theme.textColor)
+        #expect(value(MarkdownAttribute.quoteDepth, at: "a.md") == NSNumber(value: 1))
+        #expect(value(MarkdownAttribute.quoteDepth, at: "why?") == nil)
+        func spacingBefore(_ part: String) -> CGFloat? {
+            (value(.paragraphStyle, at: part) as? NSParagraphStyle)?.paragraphSpacingBefore
+        }
+        #expect(spacingBefore("b.md") == TranscriptTextMeasurement.bubbleParagraphSpacing)
+        #expect(spacingBefore("ok") == 0)
+    }
+
     @Test("a fence stays inside the bubble as wrapped code, never a card")
     func bubbleFenceUsesParagraphs() throws {
         let theme = MarkdownTheme.ottam(.builtIn)
@@ -1242,9 +1274,6 @@ struct NativeTranscriptRendererTests {
         )
         #expect(selection.copiedText(blocks: blocks, sourcePlan: plan, indexByID: indices)
             == "x = 1")
-
-        #expect(TranscriptSelectionController.fencedSource("a ``` b", hint: nil)
-            == "````\na ``` b\n````")
 
         // A message that is only a fence copies its code, not the source.
         let codeOnlyPlan = [

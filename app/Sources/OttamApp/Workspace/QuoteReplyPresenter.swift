@@ -229,13 +229,7 @@ struct QuoteReplyContent: View {
         removal: .identity
     )
 
-    private static let addButtonSize: CGFloat = 24
-
     @FocusState private var fieldFocused: Bool
-
-    private var canAdd: Bool {
-        !state.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 
     private var alignment: Alignment {
         state.side == .above ? .bottomLeading : .topLeading
@@ -334,39 +328,13 @@ struct QuoteReplyContent: View {
                     .accessibilityIdentifier(AccessibilityID.chatQuoteReplyReveal)
                 }
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Reply to \(state.agentName)", text: Bindable(state).comment, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .appFont(.body)
-                    .lineLimit(1...5)
-                    // The button's height, so one line centers on it; more
-                    // lines grow up and leave the button at the bottom.
-                    .frame(minHeight: Self.addButtonSize)
-                    .focused($fieldFocused)
-                    .onSubmit(onAdd)
-                    .onKeyPress(.escape) {
-                        onDismiss()
-                        return .handled
-                    }
-                    .accessibilityIdentifier(AccessibilityID.chatQuoteReplyField)
-                // The composer's send button, scaled to the card's one-line
-                // field. It adds rather than sends: the composer sends.
-                Button(action: onAdd) {
-                    ZStack {
-                        Circle()
-                            .fill(canAdd ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-                            .frame(width: Self.addButtonSize, height: Self.addButtonSize)
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color(nsColor: .windowBackgroundColor))
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(!canAdd)
-                .help("Add to Message")
-                .accessibilityLabel("Add to Message")
-                .accessibilityIdentifier(AccessibilityID.chatQuoteReplyAdd)
-            }
+            QuoteReplyField(
+                prompt: "Reply to \(state.agentName)",
+                text: Bindable(state).comment,
+                focused: $fieldFocused,
+                onAdd: onAdd,
+                onCancel: onDismiss
+            )
         }
         .padding(14)
         .frame(width: QuoteReplyPresenter.cardWidth, alignment: .leading)
