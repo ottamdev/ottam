@@ -1,4 +1,3 @@
-import Foundation
 import OttamBackendClient
 
 /// The window subtitle under the route title: where the visible work runs and
@@ -40,11 +39,6 @@ public enum WorkspaceContextSubtitle {
         return [isImpliedRoot ? nil : rootName, branch, isWorktree ? "Worktree" : nil]
             .compactMap { $0 }
             .joined(separator: " · ")
-    }
-
-    /// What the subtitle reads instead while an agent controls `apps`.
-    public static func controlling(_ apps: [String]) -> String? {
-        apps.isEmpty ? nil : "Controlling \(apps.formatted(.list(type: .and)))"
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

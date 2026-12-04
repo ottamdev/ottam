@@ -11,6 +11,7 @@ extension NSToolbarItem.Identifier {
     static let toolsTabs = NSToolbarItem.Identifier("toolsTabs")
     static let addTool = NSToolbarItem.Identifier("addTool")
     static let agents = NSToolbarItem.Identifier("agents")
+    static let appControl = NSToolbarItem.Identifier("appControl")
 }
 
 /// One workspace window. AppKit owns the window and toolbar; SwiftUI renders
@@ -64,6 +65,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         )
         observeTitle()
         observeAgentGroup()
+        observeAppControl()
         observeRestorableState()
         observeToolbarValidation()
     }
@@ -207,6 +209,74 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         session.openConversation(ConversationID(raw))
     }
 
+    /// The app control pill joins the toolbar while the selected
+    /// conversation's agent controls other apps, and leaves it otherwise.
+    private func observeAppControl() {
+        withObservationTracking {
+            guard !session.isClosed else { return }
+            applyAppControl(session.controlledApps, in: session.chatWorkspace.selectedConversationID)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.observeAppControl()
+            }
+        }
+    }
+
+    private var controlledApps: [String] = []
+    /// The conversation the pill's Stop acts on.
+    private var controllingConversation: ConversationID?
+
+    private func applyAppControl(_ apps: [String], in conversation: ConversationID?) {
+        guard let toolbar = window?.toolbar,
+              apps != controlledApps || conversation != controllingConversation
+        else { return }
+        controlledApps = apps
+        controllingConversation = conversation
+        let index = toolbar.items.firstIndex { $0.itemIdentifier == .appControl }
+        if apps.isEmpty {
+            if let index { toolbar.removeItem(at: index) }
+        } else if let index, let item = toolbar.items[index] as? NSMenuToolbarItem {
+            configureAppControlItem(item)
+        } else {
+            let before = toolbar.items.lastIndex {
+                [.agents, .sidebarTrackingSeparator].contains($0.itemIdentifier)
+            }
+            toolbar.insertItem(withItemIdentifier: .appControl, at: before.map { $0 + 1 } ?? 0)
+        }
+    }
+
+    private func appControlItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem {
+        let item = NSMenuToolbarItem(itemIdentifier: identifier)
+        item.isBordered = true
+        item.style = .prominent
+        item.showsIndicator = false
+        item.visibilityPriority = .high
+        item.paletteLabel = "App Control"
+        item.image = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: nil)
+        configureAppControlItem(item)
+        return item
+    }
+
+    /// The pill shows only its icon. The apps' names are in its label, which
+    /// VoiceOver reads, its tooltip, and its menu.
+    private func configureAppControlItem(_ item: NSMenuToolbarItem) {
+        let names = controlledApps.formatted(.list(type: .and))
+        item.label = "Controlling \(names)"
+        item.toolTip = item.label
+        let menu = NSMenu()
+        menu.addItem(.sectionHeader(title: names))
+        let stop = NSMenuItem(title: "Stop", action: #selector(stopAppControl(_:)), keyEquivalent: "")
+        stop.target = self
+        stop.representedObject = controllingConversation?.rawValue
+        menu.addItem(stop)
+        item.menu = menu
+    }
+
+    @objc private func stopAppControl(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        session.stopControl(in: ConversationID(raw))
+    }
+
     /// AppKit validates toolbar items after each event. State that changes
     /// without one, such as a first send creating its conversation or an
     /// Accessibility action, revalidates here.
@@ -250,7 +320,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [.toolsTabs, .addTool, .agents]
+        toolbarDefaultItemIdentifiers(toolbar) + [.toolsTabs, .addTool, .agents, .appControl]
     }
 
     func toolbar(
@@ -269,6 +339,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             addToolItem(itemIdentifier)
         case .agents:
             agentsItem(itemIdentifier)
+        case .appControl:
+            appControlItem(itemIdentifier)
         default:
             nil
         }
