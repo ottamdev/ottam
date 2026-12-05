@@ -3,14 +3,14 @@ import OttamBackendClient
 
 /// Saved new-chat preference for which base a worktree starts from.
 /// Only the abstract role (`current` vs. `default`) persists across sessions;
-/// one-off named branch picks never persist.
+/// a one-off named branch pick is saved only with the unsent message it is for.
 public enum WorktreeBasePreference: String, Equatable, Sendable {
     case current
     case defaultBranch = "default"
 }
 
 /// Active base-branch selection for the current draft worktree.
-public enum WorktreeBaseSelection: Equatable, Sendable {
+public enum WorktreeBaseSelection: Codable, Equatable, Sendable {
     case current
     case defaultBranch
     /// An explicit branch ref (`refs/heads/…` or `refs/remotes/…`) picked for

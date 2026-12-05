@@ -432,21 +432,33 @@ final class ChatWorkspaceModel {
                 if case .branch = draftWorktreeBaseSelection {
                     draftWorktreeBaseSelection = restoredWorktreeBasePreference()
                 }
+                noteNewChatSetup()
             }
         }
     }
     /// The composer's Worktree checkbox. Always starts off for a new chat so
     /// worktree creation is an explicit choice rather than a sticky default.
     var draftCreatesWorktree = false {
-        // A send error was about the draft as it was.
-        didSet { if draftCreatesWorktree != oldValue { errorText = nil } }
+        didSet {
+            guard draftCreatesWorktree != oldValue else { return }
+            // A send error was about the draft as it was.
+            errorText = nil
+            noteNewChatSetup()
+        }
     }
-    /// Active base-branch selection for the current draft worktree. Only
-    /// `.current` vs. `.defaultBranch` persists in `UserDefaults`; one-off
-    /// `.branch(ref)` picks stay scoped to the current draft.
+    /// Active base-branch selection for the current draft worktree. The saved
+    /// preference is only `.current` vs. `.defaultBranch`; a one-off
+    /// `.branch(ref)` pick lasts as long as the draft it was made for.
     var draftWorktreeBaseSelection: WorktreeBaseSelection = .current {
-        didSet { if draftWorktreeBaseSelection != oldValue { errorText = nil } }
+        didSet {
+            guard draftWorktreeBaseSelection != oldValue else { return }
+            errorText = nil
+            noteNewChatSetup()
+        }
     }
+    /// Set by `restoreNewChatSetup`: until then the three above are defaults
+    /// settling, which must not replace what an unsent message was saved with.
+    @ObservationIgnored private var tracksNewChatSetup = false
     private(set) var draftWorktreeBranches: WorktreeBaseBranchesResult?
     private(set) var draftWorktreeBranchesSourceID: ProjectSourceID?
     private(set) var draftWorktreeBranchesLoading = false
@@ -583,10 +595,9 @@ final class ChatWorkspaceModel {
     /// Messages waiting for a working run to finish. Observed, so the composer's
     /// queue pill tracks it without a manual publish.
     private(set) var messageQueue = ChatMessageQueue()
-    /// Quote replies and line comments waiting in each conversation's composer
-    /// for its next message. Here, not in the composer, so the tools pane can
-    /// add to them and they outlast a switch to another conversation.
-    private var stagedCommentsByConversation: [ConversationID: [QuoteReply.Comment]] = [:]
+    /// Each composer's unsent message. Here, not in the composer, so the tools
+    /// pane can add comments and it outlasts a switch to another conversation.
+    @ObservationIgnored private let drafts: ChatDraftStore
     /// Conversations whose head is already on the wire, so a second terminal
     /// event for the same run cannot send it twice.
     @ObservationIgnored private var drainingConversationIDs: Set<ConversationID> = []
@@ -1306,6 +1317,7 @@ final class ChatWorkspaceModel {
 
     init(defaults: UserDefaults = .standard, transcriptCache: ConversationTranscriptCache? = nil) {
         self.defaults = defaults
+        drafts = ChatDraftStore(defaults: defaults)
         self.transcriptCache = transcriptCache ?? ConversationTranscriptCache()
         draftEngineID = defaults.string(forKey: Self.selectedEngineStorageKey).map(EngineID.init)
         draftWorktreeBaseSelection = restoredWorktreeBasePreference()
@@ -2537,10 +2549,10 @@ final class ChatWorkspaceModel {
         let changedWorkspace = self.workspaceID != workspaceID
         self.workspaceID = workspaceID
         if changedWorkspace {
+            tracksNewChatSetup = false
             transcriptCache.forgetAll()
             transcriptStore = ChatTranscriptStore()
             messageQueue = ChatMessageQueue.restored(from: defaults, workspaceID: workspaceID)
-            stagedCommentsByConversation = [:]
         }
         self.workspaceFiles = workspaceFiles
         // A worktree read as detached while its project was away. When the
@@ -2635,6 +2647,7 @@ final class ChatWorkspaceModel {
     /// awaits, so one still in flight releases what it took instead of keeping it.
     func uninstallBackendHandlers(backend: DiffReviewModel) async {
         backendHandlersRetired = true
+        drafts.save()
         configureTask?.cancel()
         configureTask = nil
         namedAgentsObserver?.cancel()
@@ -2829,7 +2842,8 @@ final class ChatWorkspaceModel {
         showDraftTranscript()
         cancelDetailLoad()
         draftGeneration &+= 1
-        resetDraftWorktreeForNewChat()
+        // An unsent message keeps the worktree it was written for.
+        if draft(for: nil).isEmpty { resetDraftWorktreeForNewChat() }
         selectedConversationID = nil
         selectedDetail = nil
         selectReadyLandingEngineIfNeeded()
@@ -3023,7 +3037,7 @@ final class ChatWorkspaceModel {
             lastEventSequenceByRun.removeValue(forKey: runID)
         }
         conversations.removeAll { $0.conversationID == conversationID }
-        stagedCommentsByConversation[conversationID] = nil
+        let unsentAttachments = drafts.discard(conversationID, workspaceID: workspaceID)
         didDeleteConversation(conversationID)
         transcriptCache.forget(conversationID)
         if transcriptStore.conversationID == conversationID {
@@ -3034,6 +3048,9 @@ final class ChatWorkspaceModel {
             selectedDetail = nil
             isLoadingDetail = false
             await reconcilePermissionRegistration(backend: backend, focused: true)
+        }
+        for attachment in unsentAttachments {
+            await discardAttachment(attachment, backend: backend)
         }
     }
 
@@ -3070,40 +3087,29 @@ final class ChatWorkspaceModel {
         _ payload: ChatAttachmentPayload,
         sourceKind: ConversationAttachmentSourceKind,
         originPath: String? = nil,
+        workspaceID: WorkspaceID?,
         backend: DiffReviewModel
-    ) async -> ConversationAttachment? {
-        guard let workspaceID else {
-            markUnavailable()
-            return nil
-        }
-        do {
-            let handoff = try ChatAttachmentIntake.writeTemporaryFile(payload)
-            defer { try? FileManager.default.removeItem(at: handoff) }
-            let created = try await backend.createConversationAttachment(
-                workspaceID: workspaceID,
-                sourcePath: handoff.path,
-                mimeType: payload.mimeType,
-                width: payload.pixelWidth,
-                height: payload.pixelHeight,
-                sourceKind: sourceKind,
-                originPath: originPath,
-                idempotencyKey: UUID().uuidString
-            )
-            errorText = nil
-            Self.logger.notice(
-                """
-                attachment stored: id=\(created.attachment.attachmentID.rawValue, privacy: .public) \
-                path=\(created.attachment.path, privacy: .public)
-                """
-            )
-            return created.attachment
-        } catch {
-            errorText = error.localizedDescription
-            Self.logger.error(
-                "failed to attach image: \(error.localizedDescription, privacy: .public)"
-            )
-            return nil
-        }
+    ) async throws -> ConversationAttachment {
+        guard let workspaceID else { throw ChatSubmitError.noWorkspace }
+        let handoff = try ChatAttachmentIntake.writeTemporaryFile(payload)
+        defer { try? FileManager.default.removeItem(at: handoff) }
+        let created = try await backend.createConversationAttachment(
+            workspaceID: workspaceID,
+            sourcePath: handoff.path,
+            mimeType: payload.mimeType,
+            width: payload.pixelWidth,
+            height: payload.pixelHeight,
+            sourceKind: sourceKind,
+            originPath: originPath,
+            idempotencyKey: UUID().uuidString
+        )
+        Self.logger.notice(
+            """
+            attachment stored: id=\(created.attachment.attachmentID.rawValue, privacy: .public) \
+            path=\(created.attachment.path, privacy: .public)
+            """
+        )
+        return created.attachment
     }
 
     /// Drop an attachment the user removed from the composer. A failure here is
@@ -3127,23 +3133,16 @@ final class ChatWorkspaceModel {
         }
     }
 
+    /// `settled` hears whether core took the message, ahead of the refreshes
+    /// that follow. Once taken it is core's even if its run fails to start: it
+    /// waits in the queue, whose retry replays the post instead of repeating it.
     func submit(
         _ draft: String,
         attachments: [ConversationAttachment] = [],
-        backend: DiffReviewModel
+        backend: DiffReviewModel,
+        settled: (_ accepted: Bool) -> Void = { _ in }
     ) async -> Bool {
-        await submit(draft, attachmentIDs: attachments.map(\.attachmentID), backend: backend)
-    }
-
-    /// The identifier-only entry point. A queued message kept its attachment IDs
-    /// rather than the attachment instances, and Send Now sends it down exactly
-    /// the path a typed message takes — which with a run still working means it
-    /// steers.
-    func submit(
-        _ draft: String,
-        attachmentIDs: [ConversationAttachmentID],
-        backend: DiffReviewModel
-    ) async -> Bool {
+        let attachmentIDs = attachments.map(\.attachmentID)
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         // An image on its own is a complete Message; Core accepts an empty body
         // when attachments are claimed.
@@ -3159,6 +3158,8 @@ final class ChatWorkspaceModel {
         }
         isSubmitting = true
         errorText = nil
+        let messageID = UUID()
+        var awaitingRun: (message: QueuedMessage, conversationID: ConversationID)?
         do {
             // A follow-up the agent started on its own has no turn to steer
             // into: the message posts and starts a run, which takes over.
@@ -3169,8 +3170,9 @@ final class ChatWorkspaceModel {
                     runID: activeRun.runID,
                     message: message,
                     attachmentIDs: attachmentIDs,
-                    idempotencyKey: UUID().uuidString
+                    idempotencyKey: messageID.uuidString
                 )
+                settled(true)
                 if steered.run.runID != activeRun.runID {
                     liveRuns.removeValue(forKey: activeRun.runID)
                     // The awaited loadDetail below re-derives this run's text
@@ -3214,7 +3216,7 @@ final class ChatWorkspaceModel {
                     conversationID: selectedConversationID,
                     message: message,
                     attachmentIDs: attachmentIDs,
-                    idempotencyKey: UUID().uuidString
+                    idempotencyKey: messageID.uuidString
                 )
                 conversationID = selectedConversationID
                 runInputID = posted.input.runInputID
@@ -3225,7 +3227,7 @@ final class ChatWorkspaceModel {
                     title: nil,
                     message: ConversationInitialMessage(
                         body: message,
-                        idempotencyKey: UUID().uuidString,
+                        idempotencyKey: messageID.uuidString,
                         attachmentIDs: attachmentIDs
                     ),
                     createWorktree: createWorktree,
@@ -3239,7 +3241,19 @@ final class ChatWorkspaceModel {
                 runInputID = initialInput.runInputID
             }
 
+            settled(true)
+            awaitingRun = (
+                QueuedMessage(
+                    id: messageID, body: message, attachmentIDs: attachmentIDs, engineID: engineID,
+                    modelID: modelID, modeID: modeID, thoughtLevelID: thoughtLevelID
+                ),
+                conversationID
+            )
             showTranscript(of: conversationID)
+            if targetConversationID == nil {
+                drafts.moveNewChat(to: conversationID, workspaceID: workspaceID)
+                noteNewChatSetup()
+            }
             selectedConversationID = conversationID
             pendingStartConversationID = conversationID
             let run = try await backend.startConversationRun(
@@ -3251,6 +3265,7 @@ final class ChatWorkspaceModel {
                 thoughtLevelID: thoughtLevelID,
                 runInputID: runInputID
             )
+            awaitingRun = nil
             pendingStartConversationID = nil
             notePicksCarried(
                 by: run.run.runID, engineID: run.run.engineID, conversationID: conversationID,
@@ -3271,6 +3286,11 @@ final class ChatWorkspaceModel {
             return true
         } catch {
             pendingStartConversationID = nil
+            settled(false)
+            if let awaitingRun, self.workspaceID == workspaceID {
+                messageQueue.restore(awaitingRun.message, toHeadOf: awaitingRun.conversationID)
+                persistQueue()
+            }
             isSubmitting = false
             if let (conversationID, needs) = clearedSignIns {
                 mcpSignIn?.restoreNeeds(needs, for: conversationID)
@@ -3278,26 +3298,66 @@ final class ChatWorkspaceModel {
             errorText = error.localizedDescription
             if let selectedConversationID {
                 await loadDetail(selectedConversationID, backend: backend)
+                // The reload cleared it, and it is why the message is still here.
+                if self.selectedConversationID == selectedConversationID {
+                    errorText = error.localizedDescription
+                }
             }
             Self.logger.error("failed to submit Chat run: \(error.localizedDescription, privacy: .private)")
             return false
         }
     }
 
-    // MARK: - Staged comments
+    // MARK: - Drafts
 
-    func stagedComments(in conversationID: ConversationID?) -> [QuoteReply.Comment] {
-        conversationID.flatMap { stagedCommentsByConversation[$0] } ?? []
+    /// The unsent message of a conversation, or of New Chat for nil.
+    func draft(for conversationID: ConversationID?) -> ChatDraft {
+        drafts.draft(workspaceID: workspaceID, conversationID: conversationID)
+    }
+
+    /// What the composer on screen edits.
+    var selectedDraft: ChatDraft { draft(for: selectedConversationID) }
+
+    func stagedComments(in conversationID: ConversationID) -> [QuoteReply.Comment] {
+        draft(for: conversationID).comments
     }
 
     func stageComment(_ comment: QuoteReply.Comment, in conversationID: ConversationID) {
-        stagedCommentsByConversation[conversationID, default: []].append(comment)
+        draft(for: conversationID).comments.append(comment)
     }
 
-    /// Drops comments the reader removed or a message took.
-    func unstageComments(_ ids: [QuoteReply.Comment.ID], in conversationID: ConversationID?) {
-        guard let conversationID, !ids.isEmpty else { return }
-        stagedCommentsByConversation[conversationID]?.removeAll { ids.contains($0.id) }
+    /// Puts back where New Chat's unsent message was to run, over what the
+    /// window restored, and keeps that saved with it from here on.
+    func restoreNewChatSetup() {
+        let draft = draft(for: nil)
+        if !draft.isEmpty, let setup = draft.setup {
+            selectDraftWorkingRoot(setup.workingRoot)
+            draftCreatesWorktree = setup.createsWorktree
+            // A branch pick belongs to its project, which may be gone.
+            if draftWorkingRoot == setup.workingRoot { draftWorktreeBaseSelection = setup.worktreeBase }
+        }
+        tracksNewChatSetup = true
+        noteNewChatSetup()
+    }
+
+    private func noteNewChatSetup() {
+        guard tracksNewChatSetup else { return }
+        draft(for: nil).setup = ChatDraft.Setup(
+            workingRoot: draftWorkingRoot,
+            createsWorktree: draftCreatesWorktree,
+            worktreeBase: draftWorktreeBaseSelection
+        )
+    }
+
+    /// Forgets the drafts of chats deleted elsewhere. `drafted` is from before
+    /// core was asked for `list`, so a chat created meanwhile is not taken for
+    /// a deleted one. Core's sweep reclaims their images.
+    private func forgetDrafts(
+        of drafted: Set<ConversationID>, missingFrom list: [ConversationSummary], workspaceID: WorkspaceID
+    ) {
+        for conversationID in drafted.subtracting(list.map(\.conversationID)) {
+            drafts.discard(conversationID, workspaceID: workspaceID)
+        }
     }
 
     // MARK: - Queued messages
@@ -3551,6 +3611,8 @@ final class ChatWorkspaceModel {
             attachmentIDs: message.attachmentIDs,
             idempotencyKey: message.id.uuidString
         )
+        // A replay of a post whose run did start: only the answer was lost.
+        guard posted.input.status == .pending else { return true }
         await settleAlwaysAllowToolActions()
         pendingStartConversationID = conversationID
         defer { pendingStartConversationID = nil }
@@ -4025,11 +4087,13 @@ final class ChatWorkspaceModel {
         guard !backendHandlersRetired else { return }
         listChangedGeneration += 1
         let generation = listChangedGeneration
+        let drafted = drafts.savedConversationIDs(in: workspaceID)
         guard let list = try? await backend.listConversations(workspaceID: workspaceID),
               !backendHandlersRetired,
               self.workspaceID == workspaceID,
               generation == listChangedGeneration
         else { return }
+        forgetDrafts(of: drafted, missingFrom: list.conversations, workspaceID: workspaceID)
         worktreeRootsNeedRelist = false
         let fresh = list.conversations.map { conversation in
             var updated = conversation
@@ -4320,8 +4384,10 @@ final class ChatWorkspaceModel {
             if let uninstalled { uninstalledEngineIDs = uninstalled }
             applyListedEngines(engines, onLoad: true, prepare: backend.prepareInBackground)
 
+            let drafted = drafts.savedConversationIDs(in: workspaceID)
             let conversations = try await backend.listConversations(workspaceID: workspaceID).conversations
             guard self.workspaceID == workspaceID, !Task.isCancelled else { return }
+            forgetDrafts(of: drafted, missingFrom: conversations, workspaceID: workspaceID)
             apply(conversations: conversations)
             if let selectedConversationID {
                 await loadDetail(selectedConversationID, backend: backend)

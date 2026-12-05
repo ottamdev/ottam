@@ -64,11 +64,6 @@ private struct ChatEmptyLanding: View {
     @Bindable var model: ChatWorkspaceModel
     @Bindable var backend: DiffReviewModel
     let addProject: () -> Void
-    @State private var draft = ""
-    // Attachments are per-composer, exactly like the draft: the landing and
-    // the thread each own theirs, so one never renders the other's cards.
-    @State private var attachments: [ConversationAttachment] = []
-    @State private var attachmentWorkspaceID: WorkspaceID?
 
     var body: some View {
         // A ScrollView (not a bare VStack) so the shell's top scroll-edge treatment has a
@@ -92,11 +87,8 @@ private struct ChatEmptyLanding: View {
                                 .fixedSize(horizontal: false, vertical: true)
 
                             ChatLandingComposer(
-                                draft: $draft,
-                                attachments: $attachments,
                                 model: model,
                                 backend: backend,
-                                resetGeneration: model.draftGeneration,
                                 addProject: addProject
                             )
                             .frame(maxWidth: 760)
@@ -124,37 +116,6 @@ private struct ChatEmptyLanding: View {
                 .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
             .toolbarScrollEdge()
-        }
-        .onDisappear {
-            abandonDraft()
-        }
-        .onChange(of: model.draftGeneration) {
-            abandonDraft()
-        }
-        .onChange(of: attachments.map(\.attachmentID)) { oldIDs, newIDs in
-            if oldIDs.isEmpty, !newIDs.isEmpty {
-                attachmentWorkspaceID = model.workspaceID
-            } else if newIDs.isEmpty {
-                attachmentWorkspaceID = nil
-            }
-        }
-    }
-
-    private func abandonDraft() {
-        let abandoned = attachments
-        let workspaceID = attachmentWorkspaceID ?? model.workspaceID
-        draft = ""
-        attachments.removeAll()
-        attachmentWorkspaceID = nil
-        guard !abandoned.isEmpty else { return }
-        Task {
-            for attachment in abandoned {
-                await model.discardAttachment(
-                    attachment,
-                    workspaceID: workspaceID,
-                    backend: backend
-                )
-            }
         }
     }
 }
@@ -228,22 +189,15 @@ private struct ChatRoundedComposer: View {
     /// Leading/trailing inset of the editor (and attachment row) inside the card.
     static let editorHorizontalPadding: CGFloat = 16
 
-    @Binding var draft: String
-    @Binding var attachments: [ConversationAttachment]
+    @Bindable var draft: ChatDraft
     @Bindable var model: ChatWorkspaceModel
     @Bindable var backend: DiffReviewModel
     let placeholder: String
     var autoFocus: Bool = false
-    var contextID: ConversationID?
-    var resetGeneration = 0
     @State private var isEditorFocused = false
     @State private var quickLook = ChatAttachmentQuickLook()
     @State private var editorHeight: CGFloat = 18
     @State private var isDropTargeted = false
-    @State private var pendingIngests = 0
-    @State private var ingestQueue: [PendingAttachmentIngest] = []
-    @State private var ingestTask: Task<Void, Never>?
-    @State private var ingestGeneration = UUID()
     @State private var escapeStopConfirmation = ChatEscapeStopConfirmation()
     @State private var escapeResetTask: Task<Void, Never>?
     @State private var stoppingRunID: ConversationRunID?
@@ -252,25 +206,16 @@ private struct ChatRoundedComposer: View {
     @Environment(OttamAppRuntime.self) private var runtime: OttamAppRuntime?
     @Environment(\.openWindow) private var openWindow
 
-    /// Quote replies and line comments that go out ahead of the draft. The
-    /// landing has none.
-    private var comments: [QuoteReply.Comment] { model.stagedComments(in: contextID) }
+    private var attachments: [ConversationAttachment] { draft.attachments }
+    private var comments: [QuoteReply.Comment] { draft.comments }
 
     /// Whether the model still targets this composer's conversation. A send
     /// runs a turn after its gesture, and the model sends to the selection, so
-    /// comments could otherwise follow a switch into another conversation.
-    private var isSelected: Bool { contextID == nil || contextID == model.selectedConversationID }
+    /// the draft could otherwise follow a switch into another conversation.
+    private var isSelected: Bool { draft.conversationID == model.selectedConversationID }
 
     private var canSend: Bool {
-        guard model.canSubmit, pendingIngests == 0 else { return false }
-        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !attachments.isEmpty
-            || !comments.isEmpty
-    }
-
-    /// The draft with any staged comments ahead of it.
-    private var messageText: String {
-        QuoteReply.messageBody(comments: comments, text: draft) ?? ""
+        model.canSubmit && draft.pendingIngests == 0 && !draft.contents.isEmpty
     }
 
     // The canonical run, not `selectedLiveRun`: that one re-composes the whole
@@ -338,9 +283,26 @@ private struct ChatRoundedComposer: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let notice = draft.attachmentNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Label(notice, systemImage: "exclamationmark.triangle")
+                        .appFont(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Dismiss", systemImage: "xmark") { draft.attachmentNotice = nil }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Dismiss")
+                }
+                    .padding(.horizontal, Self.editorHorizontalPadding)
+                    .padding(.top, 12)
+                    .padding(.bottom, attachments.isEmpty && comments.isEmpty ? 8 : 0)
+            }
             if !comments.isEmpty {
                 ChatQuoteCommentList(comments: comments) { comment in
-                    model.unstageComments([comment.id], in: contextID)
+                    draft.comments.removeAll { $0.id == comment.id }
                 }
                     .padding(.horizontal, Self.editorHorizontalPadding)
                     .padding(.top, 12)
@@ -356,7 +318,8 @@ private struct ChatRoundedComposer: View {
             }
 
             MarkdownTextView(
-                markdown: $draft,
+                markdown: $draft.text,
+                documentID: ObjectIdentifier(draft),
                 isFocused: $isEditorFocused,
                 measuredHeight: $editorHeight,
                 placeholder: effectivePlaceholder,
@@ -386,7 +349,7 @@ private struct ChatRoundedComposer: View {
                 }
                 .padding(.horizontal, Self.editorHorizontalPadding)
                 // The rows above bring their own bottom padding when present.
-                .padding(.top, attachments.isEmpty && comments.isEmpty ? 14 : 0)
+                .padding(.top, attachments.isEmpty && comments.isEmpty && draft.attachmentNotice == nil ? 14 : 0)
 
             HStack(spacing: 8) {
                 // While launch data streams in, the controls render as static
@@ -525,16 +488,11 @@ private struct ChatRoundedComposer: View {
             .alignmentGuide(.top) { $0[.bottom] + 8 }
         }
         .onAppear(perform: refreshCommandPicker)
-        .onChange(of: draft) { refreshCommandPicker() }
+        .onChange(of: ObjectIdentifier(draft), initial: true) { draft.dropExpiredAttachments() }
+        .onChange(of: draft.text) { refreshCommandPicker() }
         .onChange(of: model.selectedCommands) { refreshCommandPicker() }
         .onChange(of: model.effectiveModeID) { refreshCommandPicker() }
         .onChange(of: model.availableModes) { refreshCommandPicker() }
-        .onChange(of: contextID) {
-            cancelPendingIngests()
-        }
-        .onChange(of: resetGeneration) {
-            cancelPendingIngests()
-        }
         .onChange(of: model.composerFocusRequest) {
             isEditorFocused = true
         }
@@ -543,7 +501,6 @@ private struct ChatRoundedComposer: View {
             stoppingRunID = nil
         }
         .onDisappear {
-            cancelPendingIngests()
             disarmEscapeStop()
             model.isCommandPickerOpen = false
         }
@@ -558,7 +515,7 @@ private struct ChatRoundedComposer: View {
 
     private func refreshCommandPicker() {
         commandPicker.update(
-            draft: draft,
+            draft: draft.text,
             modes: model.availableModes,
             currentModeID: model.effectiveModeID,
             commands: model.selectedCommands
@@ -582,9 +539,9 @@ private struct ChatRoundedComposer: View {
         case .complete:
             guard let item = commandPicker.highlighted else { return true }
             if case .command(let command) = item, command.isSkill {
-                draft = command.name + " "
+                draft.text = command.name + " "
             } else if case .command(let command) = item {
-                draft = "/" + command.name + (command.inputHint == nil ? "" : " ")
+                draft.text = "/" + command.name + (command.inputHint == nil ? "" : " ")
             } else {
                 pickCommand(item)
             }
@@ -607,13 +564,13 @@ private struct ChatRoundedComposer: View {
         case .mode(let mode, _):
             model.selectMode(mode.id)
             Task { await model.applyPendingMode(backend: backend) }
-            draft = ""
+            draft.text = ""
         case .command(let command) where command.isSkill:
-            draft = command.name + " "
+            draft.text = command.name + " "
         case .command(let command) where command.inputHint != nil:
-            draft = "/" + command.name + " "
+            draft.text = "/" + command.name + " "
         case .command(let command):
-            draft = "/" + command.name
+            draft.text = "/" + command.name
             if attachments.isEmpty, comments.isEmpty { send() }
         }
         isEditorFocused = true
@@ -621,8 +578,9 @@ private struct ChatRoundedComposer: View {
 
     /// The argument hint after `/name ` while nothing is typed after it.
     private var commandInputHint: String? {
-        guard draft.hasPrefix("/"), draft.hasSuffix(" "), let commands = model.selectedCommands else { return nil }
-        let name = String(draft.dropFirst().dropLast())
+        let text = draft.text
+        guard text.hasPrefix("/"), text.hasSuffix(" "), let commands = model.selectedCommands else { return nil }
+        let name = String(text.dropFirst().dropLast())
         return commands.first { $0.name == name }?.inputHint
     }
 
@@ -683,7 +641,7 @@ private struct ChatRoundedComposer: View {
     /// is client state, so it needs nothing from the adapter and every engine
     /// can accept a message at any time.
     private func send() {
-        guard canSend else { return }
+        guard canSend, draft.dropExpiredAttachments() else { return }
         if hasLiveRun, !followUpIsLive {
             // Deferred a turn, like the submit path beside it. Queueing empties
             // the draft, and an empty draft under a live run is the Stop
@@ -692,18 +650,15 @@ private struct ChatRoundedComposer: View {
             // caller as a failed press. Accessibility clients see that failure
             // even though the message was queued.
             Task { @MainActor in
-                let queued = comments
-                guard isSelected, model.enqueue(
-                    draft,
-                    quotes: queued,
-                    attachments: attachments
-                ) else { return }
-                draft = ""
-                model.unstageComments(queued.map(\.id), in: contextID)
-                // The queued message owns these now — cleared from the composer,
-                // but deliberately not discarded, since it still has to send
-                // them.
-                attachments.removeAll()
+                guard isSelected, let queued = draft.beginSend() else { return }
+                // The queued message owns the images now — cleared from the
+                // composer, but deliberately not discarded, since it still has
+                // to send them.
+                draft.endSend(accepted: model.enqueue(
+                    queued.text,
+                    quotes: queued.comments,
+                    attachments: queued.attachments
+                ))
             }
             return
         }
@@ -716,7 +671,7 @@ private struct ChatRoundedComposer: View {
     /// text view consumes the keystroke either way, so anything this declines to
     /// handle is a message the reader watched disappear into nothing.
     private func steer() {
-        guard canSend else { return }
+        guard canSend, draft.dropExpiredAttachments() else { return }
         // An engine that cannot steer keeps the queue on Return; declining here
         // is what stops Command-Return from silently queueing instead, which
         // would put the message somewhere the reader did not ask for.
@@ -725,17 +680,19 @@ private struct ChatRoundedComposer: View {
     }
 
     private func submitDraft() {
-        let sent = attachments
         // Only the landing autofocuses, and only its send swaps the composer.
         let handsOffFocus = autoFocus && isEditorFocused
         model.handOffComposerFocus(handsOffFocus)
         Task {
-            // Read with the text, so exactly the comments it carries are cleared.
-            let sentComments = comments.map(\.id)
-            if isSelected, await model.submit(messageText, attachments: sent, backend: backend) {
-                draft = ""
-                model.unstageComments(sentComments, in: contextID)
-                attachments.removeAll { sent.contains($0) }
+            if isSelected, let sent = draft.beginSend() {
+                _ = await model.submit(
+                    QuoteReply.messageBody(comments: sent.comments, text: sent.text) ?? "",
+                    attachments: sent.attachments,
+                    backend: backend,
+                    settled: draft.endSend
+                )
+                // Refused before it was tried, so nothing settled it.
+                draft.endSend(accepted: false)
             }
             // The thread, if it came, mounted during submit's awaits; a send
             // that failed, or kept the landing up, leaves nothing to hand to.
@@ -744,24 +701,13 @@ private struct ChatRoundedComposer: View {
     }
 
     private func remove(_ attachment: ConversationAttachment) {
-        attachments.removeAll { $0.attachmentID == attachment.attachmentID }
+        draft.attachments.removeAll { $0.attachmentID == attachment.attachmentID }
         Task {
             await model.discardAttachment(attachment, backend: backend)
         }
     }
 
     // MARK: - Attachment intake
-
-    /// Cards already on screen plus images still being normalized or uploaded.
-    /// Counting only the former would let a ten-image drop start ten uploads
-    /// that `claim` then rejects as a batch, losing the whole message.
-    private var claimedSlots: Int {
-        attachments.count + pendingIngests
-    }
-
-    private var hasAttachmentRoom: Bool {
-        claimedSlots < ChatAttachmentIntake.maximumAttachmentsPerMessage
-    }
 
     /// Claims a paste that carries an image. Returning false lets the paste
     /// continue into the text field unchanged.
@@ -772,7 +718,7 @@ private struct ChatRoundedComposer: View {
     private func attachFromPasteboard(_ pasteboard: NSPasteboard) -> Bool {
         let prefersText = ChatAttachmentIntake.pasteboardPrefersText(pasteboard)
         let source = prefersText ? nil : ChatAttachmentIntake.imageSource(from: pasteboard)
-        Self.attachmentLogger.notice(
+        ChatDraft.attachmentLogger.notice(
             """
             attachFromPasteboard: canAttachImages=\(model.canAttachImages, privacy: .public) \
             disabledReason=\(model.attachDisabledReason ?? "-", privacy: .public) \
@@ -780,7 +726,7 @@ private struct ChatRoundedComposer: View {
             capabilities=\(model.selectedEngine?.capabilities.map(\.rawValue).joined(separator: ",") ?? "-", privacy: .public) \
             prefersText=\(prefersText, privacy: .public) \
             source=\(source.map { if case .file = $0 { "file" } else { "data" } } ?? "none", privacy: .public) \
-            slots=\(claimedSlots, privacy: .public)
+            slots=\(attachments.count + draft.pendingIngests, privacy: .public)
             """
         )
         guard let source else { return false }
@@ -792,18 +738,14 @@ private struct ChatRoundedComposer: View {
             }
             return false
         }
-        guard hasAttachmentRoom else {
+        guard draft.hasAttachmentRoom else {
             model.reportAttachmentProblem(Self.tooManyAttachments)
             return true
         }
-        ingest(source, sourceKind: .pasted, originPath: nil)
+        draft.reserveIngest()
+        draft.ingest(source, sourceKind: .pasted, originPath: nil, model: model, backend: backend)
         return true
     }
-
-    fileprivate static let attachmentLogger = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "dev.ottam.Ottam",
-        category: "ChatAttachments"
-    )
 
     @MainActor
     private func acceptDrop(_ providers: [NSItemProvider]) async {
@@ -811,28 +753,24 @@ private struct ChatRoundedComposer: View {
             model.reportAttachmentProblem(model.attachDisabledReason)
             return
         }
-        let generation = ingestGeneration
         for provider in providers {
-            guard ingestGeneration == generation, !Task.isCancelled else { return }
-            guard hasAttachmentRoom else {
+            guard draft.hasAttachmentRoom else {
                 model.reportAttachmentProblem(Self.tooManyAttachments)
                 return
             }
             // Reserve the slot before the item provider performs asynchronous
             // loading, so Return cannot submit while a drop is materializing.
-            pendingIngests += 1
+            draft.reserveIngest()
             guard let dropped = await loadDroppedImage(from: provider) else {
-                if ingestGeneration == generation {
-                    pendingIngests -= 1
-                }
+                draft.releaseIngest()
                 continue
             }
-            guard ingestGeneration == generation, !Task.isCancelled else { return }
-            enqueue(
+            draft.ingest(
                 dropped.source,
                 sourceKind: dropped.originPath == nil ? .pasted : .dropped,
                 originPath: dropped.originPath,
-                slotAlreadyReserved: true
+                model: model,
+                backend: backend
             )
         }
     }
@@ -846,136 +784,13 @@ private struct ChatRoundedComposer: View {
         panel.prompt = "Attach"
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
-            guard hasAttachmentRoom else {
+            guard draft.hasAttachmentRoom else {
                 model.reportAttachmentProblem(Self.tooManyAttachments)
                 return
             }
-            ingest(.file(url), sourceKind: .picked, originPath: url.path)
+            draft.reserveIngest()
+            draft.ingest(.file(url), sourceKind: .picked, originPath: url.path, model: model, backend: backend)
         }
-    }
-
-    private func ingest(
-        _ source: ChatAttachmentIntake.ChatAttachmentSource,
-        sourceKind: ConversationAttachmentSourceKind,
-        originPath: String?
-    ) {
-        enqueue(source, sourceKind: sourceKind, originPath: originPath)
-    }
-
-    /// Normalize and upload through one FIFO. This preserves the order of a
-    /// multi-file picker/drop and makes the aggregate byte check deterministic.
-    private func enqueue(
-        _ source: ChatAttachmentIntake.ChatAttachmentSource,
-        sourceKind: ConversationAttachmentSourceKind,
-        originPath: String?,
-        slotAlreadyReserved: Bool = false
-    ) {
-        if !slotAlreadyReserved {
-            pendingIngests += 1
-        }
-        ingestQueue.append(
-            PendingAttachmentIngest(
-                source: source,
-                sourceKind: sourceKind,
-                originPath: originPath,
-                workspaceID: model.workspaceID,
-                draftGeneration: model.draftGeneration
-            )
-        )
-        guard ingestTask == nil else { return }
-        let generation = ingestGeneration
-        ingestTask = Task {
-            await processIngestQueue(generation: generation)
-        }
-    }
-
-    @MainActor
-    private func processIngestQueue(generation: UUID) async {
-        defer {
-            if ingestGeneration == generation {
-                ingestTask = nil
-            }
-        }
-        while ingestGeneration == generation, !Task.isCancelled, !ingestQueue.isEmpty {
-            let request = ingestQueue.removeFirst()
-            await ingest(request, generation: generation)
-            if ingestGeneration == generation {
-                pendingIngests -= 1
-            }
-        }
-    }
-
-    @MainActor
-    private func ingest(_ request: PendingAttachmentIngest, generation: UUID) async {
-        let payload: ChatAttachmentPayload
-        do {
-            // Off the main actor: decode, downscale, re-encode.
-            payload = try await Task.detached(priority: .userInitiated) {
-                try ChatAttachmentIntake.payload(for: request.source)
-            }.value
-            guard ingestGeneration == generation,
-                  request.workspaceID == model.workspaceID,
-                  request.draftGeneration == model.draftGeneration,
-                  !Task.isCancelled
-            else { return }
-            Self.attachmentLogger.notice(
-                """
-                normalized attachment: mime=\(payload.mimeType, privacy: .public) \
-                bytes=\(payload.data.count, privacy: .public) \
-                pixels=\(payload.pixelWidth, privacy: .public)x\(payload.pixelHeight, privacy: .public)
-                """
-            )
-        } catch {
-            guard ingestGeneration == generation,
-                  request.workspaceID == model.workspaceID,
-                  request.draftGeneration == model.draftGeneration,
-                  !Task.isCancelled
-            else { return }
-            Self.attachmentLogger.error(
-                "attachment normalize failed: \(error.localizedDescription, privacy: .public)"
-            )
-            model.reportAttachmentProblem(error.localizedDescription)
-            return
-        }
-        // Checked after normalizing, because the payload's size is what
-        // `claim` will weigh — not the source file's.
-        let total = attachments.reduce(0) { $0 + Int($1.byteCount) }
-        guard total + payload.data.count
-            <= ChatAttachmentIntake.maximumByteCountPerMessage else {
-            model.reportAttachmentProblem(Self.attachmentsTooHeavy)
-            return
-        }
-        guard let attachment = await model.ingestAttachment(
-            payload,
-            sourceKind: request.sourceKind,
-            originPath: request.originPath,
-            backend: backend
-        ) else { return }
-        guard ingestGeneration == generation,
-              request.workspaceID == model.workspaceID,
-              request.draftGeneration == model.draftGeneration,
-              !Task.isCancelled
-        else {
-            await model.discardAttachment(
-                attachment,
-                workspaceID: request.workspaceID,
-                backend: backend
-            )
-            return
-        }
-        attachments.append(attachment)
-    }
-
-    private func cancelPendingIngests() {
-        ingestGeneration = UUID()
-        ingestTask?.cancel()
-        ingestTask = nil
-        ingestQueue.removeAll()
-        pendingIngests = 0
-    }
-
-    private static var attachmentsTooHeavy: String {
-        "These images total more than one message can carry. Remove one and try again."
     }
 
     private static var tooManyAttachments: String {
@@ -1093,32 +908,19 @@ private func loadDroppedImage(
     return (.data(data), nil)
 }
 
-private struct PendingAttachmentIngest {
-    let source: ChatAttachmentIntake.ChatAttachmentSource
-    let sourceKind: ConversationAttachmentSourceKind
-    let originPath: String?
-    let workspaceID: WorkspaceID?
-    let draftGeneration: Int
-}
-
 private struct ChatLandingComposer: View {
-    @Binding var draft: String
-    @Binding var attachments: [ConversationAttachment]
     @Bindable var model: ChatWorkspaceModel
     @Bindable var backend: DiffReviewModel
-    let resetGeneration: Int
     let addProject: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
             ChatRoundedComposer(
-                draft: $draft,
-                attachments: $attachments,
+                draft: model.selectedDraft,
                 model: model,
                 backend: backend,
                 placeholder: "What do you want to work on?",
-                autoFocus: true,
-                resetGeneration: resetGeneration
+                autoFocus: true
             )
             // The root chooser is dropped rather than disabled where the
             // Workspace has a single implied root: a control offering one
@@ -2403,10 +2205,6 @@ enum ChatLayout {
 private struct ChatCenterPane: View {
     @Bindable var model: ChatWorkspaceModel
     @Bindable var backend: DiffReviewModel
-    @State private var draft = ""
-    // Attachments are per-composer, exactly like the draft: the landing and
-    // the thread each own theirs, so one never renders the other's cards.
-    @State private var attachments: [ConversationAttachment] = []
 
     var body: some View {
         // The thread title lives in the toolbar strip (see ChatWorkbench's overlay),
@@ -2454,38 +2252,14 @@ private struct ChatCenterPane: View {
                     model: model,
                     backend: backend,
                     contentWidth: ChatLayout.contentWidth,
-                    onSelectStarter: { draft = $0 }
+                    onSelectStarter: { model.selectedDraft.text = $0 }
                 ) {
-                    ChatComposer(
-                        draft: $draft,
-                        attachments: $attachments,
-                        model: model,
-                        backend: backend,
-                        contextID: model.selectedConversationID
-                    )
+                    ChatComposer(model: model, backend: backend)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .toolbarScrollEdge()
-        .onChange(of: model.selectedConversationID) {
-            abandonDraft()
-        }
-        .onDisappear {
-            abandonDraft()
-        }
-    }
-
-    private func abandonDraft() {
-        let abandoned = attachments
-        draft = ""
-        attachments.removeAll()
-        guard !abandoned.isEmpty else { return }
-        Task {
-            for attachment in abandoned {
-                await model.discardAttachment(attachment, backend: backend)
-            }
-        }
     }
 }
 
@@ -3025,21 +2799,16 @@ private struct ChatComposerColumn<Content: View>: View {
 }
 
 private struct ChatComposer: View {
-    @Binding var draft: String
-    @Binding var attachments: [ConversationAttachment]
     @Bindable var model: ChatWorkspaceModel
     @Bindable var backend: DiffReviewModel
-    let contextID: ConversationID?
 
     var body: some View {
         ChatRoundedComposer(
-            draft: $draft,
-            attachments: $attachments,
+            draft: model.selectedDraft,
             model: model,
             backend: backend,
             placeholder: model.selectedDetail == nil && !model.isLoadingDetail
-                ? "What do you want to work on?" : "Continue the conversation…",
-            contextID: contextID
+                ? "What do you want to work on?" : "Continue the conversation…"
         )
         .shadow(color: .black.opacity(0.14), radius: 12, x: 0, y: 6)
     }

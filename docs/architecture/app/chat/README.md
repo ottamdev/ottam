@@ -15,15 +15,19 @@ Ownership on the Swift side:
 
 | Area | Owner |
 | --- | --- |
-| Draft text, attachment selection, mode picks | composer (`ChatWorkspaceModel`) |
+| Unsent text, images, quotes and line comments | `ChatDraft`, one per chat and one for New Chat (app state, `UserDefaults`) |
+| Mode picks | `ChatWorkspaceModel` |
 | Merging transcript revisions, display-clock publication | `ChatTranscriptStore` |
 | Everything after publication | [renderer](transcript/markdown-renderer.md) |
 | Per-conversation sessions and eviction | `ConversationTranscriptCache` |
 | Queued messages | `ChatMessageQueue` (app state, `UserDefaults`) |
 | Reader state (open groups, reading place) | `ChatConversationUIState` |
 
-Submission clears composer state only after the submission boundary accepts
-the input; what the composer shows as attached is exactly what is submitted.
+A send takes the message out of the composer and puts it back if core refuses
+it. Once core has the message it never returns as a draft: if its run fails to
+start it waits in the queue, whose retry replays the post by idempotency key.
+New Chat's draft keeps its working root and worktree choice. What the composer
+shows as attached is exactly what is submitted.
 
 Core sends each transcript item with a capped preview, and nothing may render
 a cut body as if it were whole. `ChatTranscriptStore.loadBodies` reads
