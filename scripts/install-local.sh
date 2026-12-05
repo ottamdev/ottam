@@ -92,9 +92,9 @@ main() {
 
   log="$ROOT_DIR/.build/install-local-last.log"
   mkdir -p "$(dirname "$log")"
-  echo "Replacing $dest (log: $log)"
+  echo "Replacing $dest once Ottam quits; Ctrl+C cancels until then (log: $log)"
   # The helper owns the staging folder from here: if this terminal is inside
-  # Ottam, this script dies when the app quits. Ctrl+C no longer cancels.
+  # Ottam, this script dies when the app quits. The helper handles Ctrl+C.
   stage=""
   trap '' INT
   local status=0

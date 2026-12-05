@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install-local.sh in a throwaway repository and install folder, with a fake
-# build, codesign, osascript, and open. The "running app" is a sleep process
+# build, codesign, swift, and open. The "running app" is a sleep process
 # named after the fake install path, so no real Ottam is found or touched.
 set -euo pipefail
 
@@ -8,7 +8,15 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/ottam-install-local-test.XXXXXX")"
 test_root="$(cd "$test_root" && pwd -P)"
 app_pid=""
-trap '[ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true; rm -rf "$test_root"' EXIT
+trap 'stop_apps; rm -rf "$test_root"' EXIT
+
+# Stops every fake process this test started.
+stop_apps() {
+  local pid
+  for pid in $app_pid $(cat "$test_root/relaunched" 2>/dev/null || true); do
+    kill "$pid" 2>/dev/null || true
+  done
+}
 
 fail() {
   echo "FAILED: $*" >&2
@@ -40,27 +48,35 @@ case "$*" in
 esac
 STUB
 
-# osascript: quits the pid it is given, as the real one asks the app to.
-# FAKE_QUIT=refused leaves it running, =locked then makes the install folder
-# read-only so the swap fails, and =terminal kills the installer's process
-# group, as quitting does when its terminal is inside Ottam.
-cat > "$stubs/osascript" <<STUB
+# swift: quits the pid it is given, as quit_app.swift asks the app to.
+# FAKE_QUIT=unsent fails to ask, =refused leaves the app running, =locked also
+# makes the install folder read-only so the swap fails, and =terminal kills the
+# installer's process group, as quitting does when its terminal is inside Ottam.
+cat > "$stubs/swift" <<STUB
 #!/bin/bash
-echo "\${@: -1}" >> "$test_root/quit-pids"
+[[ "\$1" == */quit_app.swift ]] || exit 64
+[ "\${FAKE_QUIT:-}" != unsent ] || exit 1
+echo "\$2" >> "$test_root/quit-pids"
 [ "\${FAKE_QUIT:-}" != refused ] || exit 0
 [ "\${FAKE_QUIT:-}" != locked ] || chmod a-w "$apps"
 [ "\${FAKE_QUIT:-}" != terminal ] || kill -KILL -- "-\$(cat "$test_root/group")"
-kill "\${@: -1}"
+kill "\$2"
 STUB
 
-# open: records the app's version and the environment it would inherit.
-# The new build fails to open when the checkout holds a "wont-open" file.
+# open: starts the app, and records its version and the environment it would
+# inherit. The new build fails to open when the test holds a "wont-open" file,
+# and exits at once when it holds a "crashes" file.
 cat > "$stubs/open" <<STUB
 #!/bin/bash
+[ "\$#" = 1 ] || exit 64
 cat "\$1/Version" >> "$test_root/opened"
 env > "$test_root/open-environment"
-[ "\$#" = 1 ] || exit 64
-[ ! -e "$test_root/wont-open" ] || [ "\$(cat "\$1/Version")" != new ]
+if [ "\$(cat "\$1/Version")" = new ]; then
+  [ ! -e "$test_root/wont-open" ] || exit 1
+  [ ! -e "$test_root/crashes" ] || exit 0
+fi
+(exec -a "\$1/Contents/MacOS/Ottam" sleep 120) > /dev/null 2>&1 < /dev/null &
+echo "\$!" >> "$test_root/relaunched"
 STUB
 
 cat > "$checkout/scripts/build-app.sh" <<STUB
@@ -77,7 +93,10 @@ STUB
 chmod +x "$stubs"/* "$checkout/scripts/build-app.sh"
 
 cp "$repo_root/scripts/install-local.sh" "$checkout/scripts/"
-cp "$repo_root/scripts/lib/swap_installed_app.py" "$checkout/scripts/lib/"
+# The real helper with its waits cut to a second.
+sed -E 's/^(ORPHAN_GRACE|HELPER_TIMEOUT|SETTLE_TIME) = [0-9]+/\1 = 1/' \
+  "$repo_root/scripts/lib/swap_installed_app.py" > "$checkout/scripts/lib/swap_installed_app.py"
+[ "$(grep -c ' = 1 ' "$checkout/scripts/lib/swap_installed_app.py")" = 3 ] || fail "the helper's waits moved"
 echo .build/ > "$checkout/.gitignore"
 git -C "$checkout" init --quiet --initial-branch=main
 git -C "$checkout" add .
@@ -88,8 +107,8 @@ git -C "$checkout" -c user.name=Test -c user.email=test@example.com -c commit.gp
 
 # Installs an old app signed by $1 and starts it.
 reset() {
-  [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
-  rm -rf "$apps" "$test_root"/{built,opened,open-environment,quit-pids,wont-open}
+  stop_apps
+  rm -rf "$apps" "$test_root"/{built,opened,open-environment,quit-pids,relaunched,wont-open,crashes}
   mkdir -p "$app"
   echo old > "$app/Version"
   printf '%s' "${1-$development}" > "$app/Signer"
@@ -119,8 +138,32 @@ assert_untouched() {
   assert_clean
 }
 
+# Starts the installer in a process group of its own, as a terminal would.
+start_in_terminal() {
+  set -m
+  env PATH="$stubs:$PATH" OTTAM_INSTALL_DIR="$apps" "$@" \
+    /bin/bash -c 'echo "$$" > "$1"; exec "$2"' _ "$test_root/group" "$checkout/scripts/install-local.sh" \
+    > "$test_root/output.log" 2>&1 < /dev/null &
+  installer="$!"
+  set +m
+}
+
+# Waits up to 10 seconds for a command to succeed.
+eventually() {
+  local _
+  for _ in {1..100}; do
+    ! "$@" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  fail "timed out waiting for: $*"
+}
+
+assert_clean_quietly() {
+  [ "$(ls -A "$apps")" = Ottam.app ]
+}
+
 assert_clean() {
-  [ "$(ls -A "$apps")" = Ottam.app ] || fail "left files behind: $(ls -A "$apps")"
+  assert_clean_quietly || fail "left files behind: $(ls -A "$apps")"
 }
 
 # --- cases
@@ -138,20 +181,30 @@ assert_clean
 
 # From a terminal inside Ottam: quitting kills the script, not the install.
 reset
-set -m
-env PATH="$stubs:$PATH" OTTAM_INSTALL_DIR="$apps" FAKE_QUIT=terminal \
-  /bin/bash -c 'echo "$$" > "$1"; exec "$2"' _ "$test_root/group" "$checkout/scripts/install-local.sh" \
-  > "$test_root/output.log" 2>&1 < /dev/null &
-installer="$!"
-set +m
+start_in_terminal FAKE_QUIT=terminal
 ! wait "$installer" 2>/dev/null || fail "the installer outlived its terminal; the detached swap is untested"
-for _ in {1..100}; do
-  [ ! -e "$test_root/opened" ] || [ "$(ls -A "$apps")" != Ottam.app ] || break
-  sleep 0.1
-done
-[ "$(cat "$app/Version")" = new ] || fail "the swap died with its terminal"
-[ "$(cat "$test_root/opened" 2>/dev/null)" = new ] || fail "the relaunch died with its terminal"
-assert_clean
+eventually test -e "$test_root/opened"
+eventually assert_clean_quietly
+[ "$(cat "$app/Version") $(cat "$test_root/opened")" = "new new" ] || fail "the install died with its terminal"
+
+# While Ottam asks about working agents, Ctrl+C cancels the install, and so
+# does losing the terminal. Either way the app keeps running.
+reset
+start_in_terminal FAKE_QUIT=refused
+eventually test -e "$test_root/quit-pids"
+sleep 0.5
+kill -INT -- "-$(cat "$test_root/group")"
+! wait "$installer" 2>/dev/null || fail "a cancelled install succeeded"
+grep -Fq "Cancelled; nothing was installed" "$test_root/output.log" || fail "didn't say it was cancelled"
+rm "$test_root/quit-pids"
+assert_untouched
+start_in_terminal FAKE_QUIT=refused
+eventually test -e "$test_root/quit-pids"
+kill -KILL -- "-$(cat "$test_root/group")"
+wait "$installer" 2>/dev/null || true
+eventually assert_clean_quietly
+rm "$test_root/quit-pids"
+assert_untouched
 
 # Nothing that fails before the swap touches the running app.
 reset
@@ -162,6 +215,8 @@ assert_untouched
 run 1 "" FAKE_INVALID=1
 assert_untouched
 run 1 "Refusing an ad-hoc signature" FAKE_SIGNER=
+assert_untouched
+run 1 "Couldn't ask Ottam to quit" FAKE_QUIT=unsent
 assert_untouched
 
 # A signer that would reset macOS permissions asks first, before the quit.
@@ -180,20 +235,22 @@ run 1 "the old one is still installed" FAKE_QUIT=locked
 chmod u+w "$apps"
 rm -rf "$apps"/.Ottam.app.installing.*
 [ "$(cat "$app/Version") $(cat "$test_root/opened")" = "old old" ] || fail "a failed swap lost the old app"
+for failure in wont-open crashes; do
+  reset
+  touch "$test_root/$failure"
+  run 1 "the old one is back"
+  [ "$(cat "$app/Version")" = old ] || fail "a new app that $failure stayed installed"
+  [ "$(tail -n 1 "$test_root/opened")" = old ] || fail "the old app wasn't reopened"
+  assert_clean
+done
+# ottam-core outliving the app holds its lock, so the swap doesn't go ahead.
 reset
-touch "$test_root/wont-open"
-run 1 "the old one is back"
-[ "$(cat "$app/Version")" = old ] || fail "an app that won't open stayed installed"
-[ "$(tail -n 1 "$test_root/opened")" = old ] || fail "the old app wasn't reopened"
-assert_clean
-
-# A quit the user cancels installs nothing.
-reset
-mkdir -p "$apps/stage/Ottam.app"
-! FAKE_QUIT=refused PATH="$stubs:$PATH" /usr/bin/python3 "$checkout/scripts/lib/swap_installed_app.py" \
-  "$apps/stage/Ottam.app" "$app" 0.5 > "$test_root/output.log" 2>&1 || fail "installed over a running app"
-grep -Fq "Ottam didn't quit" "$test_root/output.log" || fail "didn't say why nothing was installed"
-[ "$(cat "$app/Version")" = old ] || fail "replaced an app that didn't quit"
+(exec -a "$app/Contents/MacOS/ottam-core" sleep 120) &
+core_pid="$!"
+disown "$core_pid"
+echo "$core_pid" > "$test_root/relaunched"
+run 1 "Ottam is still running (pid $core_pid)"
+[ "$(cat "$app/Version") $(cat "$test_root/opened")" = "old old" ] || fail "swapped under a running core"
 assert_clean
 
 # A first install has nothing to quit and opens nothing.
