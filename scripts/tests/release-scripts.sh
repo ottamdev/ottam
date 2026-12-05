@@ -79,6 +79,22 @@ printf '[package]\nversion = "9.9.9"\n\n[workspace.package]\nedition = "2021"\nv
 [ "$(release_cargo_version "$test_root/Cargo.toml")" = 26.11.3 ] ||
   fail "read the wrong Cargo version"
 
+# Edge builds sort after the release they follow and before the next one, and
+# never count as releases.
+expect_newer() {
+  release_version_is_newer "$1" "$2" || fail "expected $1 newer than $2"
+  ! release_version_is_newer "$2" "$1" || fail "expected $2 not newer than $1"
+}
+release_edge_version_is_valid 26.11.0.343 || fail "an edge build version was rejected"
+for version in "" 26.11.0 26.11.0.0 26.11.0.01 26.13.0.5 26.11.0.5.6 26.11.0-5; do
+  ! release_edge_version_is_valid "$version" || fail "expected invalid edge version: $version"
+done
+expect_newer 26.11.0.343 26.11.0
+expect_newer 26.11.0.1000 26.11.0.999
+expect_newer 26.11.1 26.11.0.1000
+expect_newer 27.1.0 26.12.4.1000
+expect_next 26.11.1 2026-11-30 v26.11.0 edge v26.11.5.343
+
 # --- build-app.sh flags: accepted flags reach the missing-products check (66)
 
 builder="$test_root/builder"
@@ -96,6 +112,7 @@ build_app() {
 }
 
 expect_status 66 "Missing build products" build_app --release --version 26.1.0 --no-sign
+expect_status 66 "Missing build products" build_app --release --version 26.1.0.343 --no-sign
 expect_status 64 "Invalid release version" build_app --release --version 26.01.0
 expect_status 64 "--version requires --release" build_app --version 26.1.0
 expect_status 64 "--version requires --release" build_app --profile --version 26.1.0
@@ -214,6 +231,13 @@ chmod +x "$identity_stubs/security" "$identity_stubs/xcrun"
 expect_status 69 "notary keychain profile" \
   env PATH="$identity_stubs:$stubs:$PATH" /bin/bash "$repo/scripts/release-app.sh"
 
+# An edge build needs no tag, but does need the full history.
+git -C "$repo" tag -d v26.11.0 >/dev/null
+expect_status 69 "Developer ID Application" release_app "$repo" --edge
+expect_status 64 "has its own feed" release_app "$repo" --edge --feed-url https://feed.invalid/appcast.xml
+git clone -q --depth 1 "file://$repo" "$test_root/shallow"
+expect_status 65 "needs full history" release_app "$test_root/shallow" --edge
+
 expect_status 64 "rehearsal-only" release_app "$repo" --version 26.11.0
 expect_status 65 "own --bundle-id" release_app "$repo" --rehearsal --version 26.11.0
 expect_status 65 "production bundle id" release_app "$repo" \
@@ -267,7 +291,7 @@ verifier="$test_root/verifier"
 mkdir -p "$verifier/scripts/lib"
 cp "$repo_root/scripts/verify-release-app.sh" "$verifier/scripts/"
 cp "$repo_root/scripts/lib/release-signing.sh" "$repo_root/scripts/lib/release-disk-image.sh" \
-  "$verifier/scripts/lib/"
+  "$repo_root/scripts/lib/release-version.sh" "$verifier/scripts/lib/"
 
 app="$test_root/Fake.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -297,6 +321,22 @@ if grep -Fq "signing list" "$test_root/output.log"; then
   fail "the expected Mach-O set was rejected"
 fi
 expect_status 1 "CFBundleShortVersionString is not" verify --version 26.11.1
+
+# An edge build shows its build number and commit.
+expect_status 1 "CFBundleShortVersionString is not" verify --version 26.11.0.343
+plutil -replace CFBundleShortVersionString -string "$(release_display_version 26.11.0.343 abc1234)" "$app/Contents/Info.plist"
+[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = "26.11.0 (343, abc1234)" ] ||
+  fail "wrong edge display version"
+expect_status 1 "CFBundleVersion is not 26.11.0.343" verify --version 26.11.0.343
+plutil -replace CFBundleShortVersionString -string 26.11.0 "$app/Contents/Info.plist"
+
+# The app's channel setting points at the feeds that get published.
+# shellcheck source=scripts/lib/release-feed.sh
+source "$repo_root/scripts/lib/release-feed.sh"
+for url in "$RELEASE_FEED_URL" "$RELEASE_EDGE_FEED_URL"; do
+  grep -Fq "\"$url\"" "$repo_root/app/Sources/OttamApp/App/UpdateChannel.swift" ||
+    fail "UpdateChannel.swift doesn't name $url"
+done
 
 cp /usr/bin/true "$app/Contents/Resources/extra-helper"
 expect_status 1 "outside the signing list" verify --version 26.11.0

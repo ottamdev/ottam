@@ -38,7 +38,7 @@ Options:
   --release                  Build optimized (no DEBUG-gated testing hooks)
   --profile                  Build optimized but keep the DEBUG testing hooks
   --skip-build               Reuse existing Swift and Rust build products
-  --version <YY.M.N>         With --release: stamp a release version, require
+  --version <YY.M.N[.B]>     With --release: stamp a release version, require
                              Cargo.lock to be current, and strip local paths
   --no-sign                  With --version: leave signing to the release script
   --env <KEY=VALUE>          Bake into Info.plist LSEnvironment so a relaunch
@@ -116,7 +116,7 @@ fi
 if [ -n "$RELEASE_VERSION" ]; then
   # shellcheck source=scripts/lib/release-version.sh
   source "$ROOT_DIR/scripts/lib/release-version.sh"
-  if ! release_version_is_valid "$RELEASE_VERSION"; then
+  if ! release_version_is_valid "$RELEASE_VERSION" && ! release_edge_version_is_valid "$RELEASE_VERSION"; then
     echo "Invalid release version: $RELEASE_VERSION" >&2
     exit 64
   fi
@@ -277,7 +277,9 @@ plutil -replace CFBundleDisplayName -string "$DISPLAY_NAME" "$CONTENTS_DIR/Info.
   plutil -insert CFBundleDisplayName -string "$DISPLAY_NAME" "$CONTENTS_DIR/Info.plist"
 plutil -replace CFBundleExecutable -string "$EXECUTABLE_NAME" "$CONTENTS_DIR/Info.plist"
 if [ -n "$RELEASE_VERSION" ]; then
-  plutil -replace CFBundleShortVersionString -string "$RELEASE_VERSION" "$CONTENTS_DIR/Info.plist"
+  plutil -replace CFBundleShortVersionString \
+    -string "$(release_display_version "$RELEASE_VERSION" "$(git -C "$ROOT_DIR" rev-parse --short=7 HEAD)")" \
+    "$CONTENTS_DIR/Info.plist"
   plutil -replace CFBundleVersion -string "$RELEASE_VERSION" "$CONTENTS_DIR/Info.plist"
 fi
 if [ "${#LAUNCH_ENVIRONMENT[@]}" -gt 0 ]; then

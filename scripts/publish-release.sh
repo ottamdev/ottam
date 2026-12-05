@@ -13,6 +13,8 @@ source "$ROOT_DIR/scripts/lib/release-version.sh"
 source "$ROOT_DIR/scripts/lib/release-feed.sh"
 # shellcheck source=scripts/lib/release-disk-image.sh
 source "$ROOT_DIR/scripts/lib/release-disk-image.sh"
+# shellcheck source=scripts/lib/release-appcast.sh
+source "$ROOT_DIR/scripts/lib/release-appcast.sh"
 
 REPO="${OTTAM_RELEASE_REPO:-ottamdev/ottam}"
 # Where release-app.sh's build leaves Sparkle's tools.
@@ -90,11 +92,7 @@ git -C "$ROOT_DIR" tag --points-at HEAD | grep -qx "$TAG" || refuse "$TAG is not
 # Production ships only source CI tested: a push to main runs every gate.
 # Walkthrough tags sit off main, so the test feed skips this.
 if [ "$FEED" = production ]; then
-  commit="$(git -C "$ROOT_DIR" rev-parse HEAD)"
-  passed="$(gh api "repos/$REPO/actions/workflows/full-tests.yml/runs?head_sha=$commit&branch=main&event=push&status=success" \
-    --jq .total_count)" || refuse "couldn't read full-tests runs for $commit"
-  [ "${passed:-0}" -gt 0 ] ||
-    refuse "no passing full-tests run on main for $commit; wait for it to pass, then rerun"
+  release_require_tested "$(git -C "$ROOT_DIR" rev-parse HEAD)"
 fi
 
 # The candidate must build on the feed as published, so the push below can
@@ -119,58 +117,9 @@ if [ "$PREFLIGHT" = 1 ]; then
   exit 0
 fi
 
-[ -f "$ARCHIVE" ] || refuse "no archive at $ARCHIVE"
-[ "$(basename "$ARCHIVE")" = "$ARCHIVE_NAME" ] || refuse "the archive must be named $ARCHIVE_NAME"
-[ -s "$KEY_FILE" ] || refuse "no Sparkle key at $KEY_FILE"
-[ -x "$SPARKLE_BIN/generate_appcast" ] && [ -x "$SPARKLE_BIN/sign_update" ] ||
-  refuse "Sparkle tools missing from $SPARKLE_BIN; build the app first"
-
 work="$(mktemp -d "${TMPDIR:-/tmp}/ottam-publish.XXXXXX")"
 trap 'release_detach_disk_image "$work/volume"; rm -rf "$work"' EXIT
-
-# What ships must update from this feed, at this version.
-release_attach_disk_image "$ARCHIVE" "$work/volume" || refuse "couldn't mount $ARCHIVE"
-plist="$work/volume/Ottam.app/Contents/Info.plist"
-[ -f "$plist" ] || refuse "the archive holds no Ottam.app"
-bundle_feed="$(plutil -extract SUFeedURL raw -o - "$plist" 2>/dev/null || true)"
-bundle_version="$(plutil -extract CFBundleVersion raw -o - "$plist")"
-release_detach_disk_image "$work/volume"
-[ "$bundle_feed" = "$FEED_URL" ] ||
-  refuse "the archive updates from '${bundle_feed:-nothing}', not the $FEED feed $FEED_URL"
-[ "$bundle_version" = "$VERSION" ] || refuse "the archive is version $bundle_version, not $VERSION"
-
-mkdir "$work/feed"
-if [ -f "$UPDATES/$FEED_PATH" ]; then
-  "$SPARKLE_BIN/sign_update" --verify --ed-key-file "$KEY_FILE" "$UPDATES/$FEED_PATH" >/dev/null 2>&1 ||
-    refuse "the published $FEED feed doesn't verify with this key"
-  cp "$UPDATES/$FEED_PATH" "$work/feed/appcast.xml"
-fi
-
-echo "Signing the archive and the candidate $FEED appcast"
-cp "$ARCHIVE" "$work/feed/$ASSET_NAME"
-# generate_appcast embeds the notes whose base name matches the archive's.
-cp "$NOTES" "$work/feed/${ASSET_NAME%.dmg}.md"
-"$SPARKLE_BIN/generate_appcast" --ed-key-file "$KEY_FILE" --download-url-prefix "$DOWNLOAD_PREFIX" \
-  --embed-release-notes "$work/feed" > "$work/generate.log" 2>&1 || {
-  cat "$work/generate.log" >&2
-  exit 70
-}
-if grep -q 'does not match' "$work/generate.log"; then
-  cat "$work/generate.log" >&2
-  refuse "the Sparkle key doesn't match the bundle's SUPublicEDKey"
-fi
-
-item="$(python3 "$ROOT_DIR/scripts/lib/appcast_items.py" "$work/feed/appcast.xml" |
-  awk -F '\t' -v version="$VERSION" '$1 == version')"
-IFS="$(printf '\t')" read -r _ item_url item_length item_signature <<< "$item"
-[ "${item_url:-}" = "$DOWNLOAD_PREFIX$ASSET_NAME" ] ||
-  refuse "the candidate appcast points $VERSION at '${item_url:-nothing}'"
-[ "${item_length:-}" = "$(stat -f %z "$ARCHIVE")" ] || refuse "the candidate appcast has the wrong archive length"
-[ -n "${item_signature:-}" ] || refuse "the candidate appcast has no archive signature"
-"$SPARKLE_BIN/sign_update" --verify --ed-key-file "$KEY_FILE" "$ARCHIVE" "$item_signature" >/dev/null ||
-  refuse "the archive signature doesn't verify"
-"$SPARKLE_BIN/sign_update" --verify --ed-key-file "$KEY_FILE" "$work/feed/appcast.xml" >/dev/null ||
-  refuse "the candidate appcast signature doesn't verify"
+release_build_appcast "$UPDATES/$FEED_PATH"
 
 echo "Creating GitHub Release $TAG"
 release_args=(--repo "$REPO" --verify-tag --title "Ottam $VERSION" --notes-file "$NOTES")
@@ -178,11 +127,7 @@ release_args=(--repo "$REPO" --verify-tag --title "Ottam $VERSION" --notes-file 
 # gh names the asset after the file, so upload the copy named $ASSET_NAME.
 gh release create "$TAG" "$work/feed/$ASSET_NAME" "${release_args[@]}" >/dev/null
 
-# Clients download without credentials, so check exactly that.
-curl -fsSL --retry 5 --retry-delay 5 -o "$work/public.dmg" "$DOWNLOAD_PREFIX$ASSET_NAME" ||
-  refuse "the public asset didn't download; the feed is unchanged. Delete the release and rerun"
-cmp -s "$ARCHIVE" "$work/public.dmg" ||
-  refuse "the public asset differs from the archive; the feed is unchanged. Delete the release and rerun"
+release_check_public_archive "Delete the release and rerun"
 
 echo "Publishing the $FEED feed"
 mkdir -p "$UPDATES/$(dirname "$FEED_PATH")"
@@ -192,17 +137,5 @@ git -C "$UPDATES" commit --quiet -m "Ottam $VERSION ($FEED feed)"
 git -C "$UPDATES" push --quiet origin HEAD:main ||
   refuse "the feed repository moved since the candidate was built; nothing was published. Delete the release and rerun"
 
-echo "Waiting for $FEED_URL to serve it"
-attempt=1
-until curl -fsS -H 'Cache-Control: no-cache' -o "$work/public-feed.xml" "$FEED_URL" 2>/dev/null &&
-    cmp -s "$work/feed/appcast.xml" "$work/public-feed.xml"; do
-  [ "$attempt" -lt "$POLL_ATTEMPTS" ] || {
-    echo "The feed was pushed but $FEED_URL still serves something else; check the Cloudflare deploy." >&2
-    exit 70
-  }
-  attempt=$((attempt + 1))
-  sleep "$POLL_SECONDS"
-done
-"$SPARKLE_BIN/sign_update" --verify --ed-key-file "$KEY_FILE" "$work/public-feed.xml" >/dev/null ||
-  refuse "the public feed doesn't verify"
+release_await_feed "the Cloudflare deploy"
 echo "Published $VERSION to the $FEED feed: $FEED_URL"

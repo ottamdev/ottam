@@ -42,6 +42,10 @@ Usage:
       feed; --feed-url points it at a test feed instead, and such a build
       must never be published.
 
+  scripts/release-app.sh --edge [--identity <sha1-or-name>]
+      The same build from an untagged commit on main, versioned YY.M.N.B and
+      updating from the edge feed. scripts/publish-edge.sh publishes it.
+
   scripts/release-app.sh --rehearsal --version <YY.M.N> --bundle-id <id> [--no-entitlements] [--feed-url <https-url>]
       Hardened build signed with Apple Development, for testing without
       Developer ID. Skips the tag checks and notarization. Not distributable.
@@ -64,6 +68,10 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --cut)
       MODE=cut
+      shift
+      ;;
+    --edge)
+      MODE=edge
       shift
       ;;
     --rehearsal)
@@ -110,11 +118,15 @@ if [ -n "$FEED_URL_OVERRIDE" ] && [ "$MODE" = cut ]; then
   echo "--feed-url applies to a build, not a cut." >&2
   exit 64
 fi
-if [ "$MODE" = release ]; then
-  FEED_URL="${FEED_URL_OVERRIDE:-$PRODUCTION_FEED_URL}"
-else
-  FEED_URL="$FEED_URL_OVERRIDE"
+if [ -n "$FEED_URL_OVERRIDE" ] && [ "$MODE" = edge ]; then
+  echo "--feed-url doesn't apply to an edge build, which has its own feed." >&2
+  exit 64
 fi
+case "$MODE" in
+  release) FEED_URL="${FEED_URL_OVERRIDE:-$PRODUCTION_FEED_URL}" ;;
+  edge) FEED_URL="$RELEASE_EDGE_FEED_URL" ;;
+  *) FEED_URL="$FEED_URL_OVERRIDE" ;;
+esac
 
 require_clean_tree() {
   [ -z "$(git -C "$ROOT_DIR" status --porcelain)" ] ||
@@ -175,7 +187,7 @@ require_update_feed() {
   [[ "$FEED_URL" == https://* ]] || refuse "the feed must be an https URL: $FEED_URL"
   [ -s "$UPDATE_PUBLIC_KEY_FILE" ] ||
     refuse "no Sparkle public key at ${UPDATE_PUBLIC_KEY_FILE#"$ROOT_DIR"/}; generate the keypair first"
-  if [ "$FEED_URL" != "$PRODUCTION_FEED_URL" ]; then
+  if [ "$FEED_URL" != "$PRODUCTION_FEED_URL" ] && [ "$MODE" != edge ]; then
     echo "Warning: this build updates from $FEED_URL, not the production feed. Never publish it." >&2
   fi
 }
@@ -283,10 +295,15 @@ staple() {
 release() {
   require_clean_tree
   local version identity cargo_version work_dir image_root dmg archive_name image_problem
-  version="$(head_release_version)"
-  cargo_version="$(release_cargo_version "$CARGO_MANIFEST")"
-  [ "$cargo_version" = "$version" ] ||
-    refuse "tag v$version does not match Cargo workspace version $cargo_version"
+  if [ "$MODE" = edge ]; then
+    version="$(release_edge_version "$ROOT_DIR" HEAD)" ||
+      refuse "HEAD has no edge version; it needs full history and a YY.M.N Cargo version"
+  else
+    version="$(head_release_version)"
+    cargo_version="$(release_cargo_version "$CARGO_MANIFEST")"
+    [ "$cargo_version" = "$version" ] ||
+      refuse "tag v$version does not match Cargo workspace version $cargo_version"
+  fi
   archive_name="Ottam-$version.dmg"
   [ ! -e "$RELEASE_OUTPUT/$archive_name" ] ||
     refuse "$RELEASE_OUTPUT/$archive_name already exists; a version is built once"
@@ -342,5 +359,5 @@ release() {
 case "$MODE" in
   cut) cut_release ;;
   rehearsal) rehearse ;;
-  release) release ;;
+  release|edge) release ;;
 esac

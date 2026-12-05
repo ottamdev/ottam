@@ -88,9 +88,8 @@ each step; this page is what both assume.
   website; the tag already keeps each feed URL distinct. Local builds stay
   `Ottam-<version>.dmg`. 26.11.0 shipped as `Ottam-26.11.0.dmg` and also
   carries an `Ottam.dmg` copy.
-- **Stable channel only at first** (reaffirmed 2026-11-14). Pre-releases stay
-  out of the stable appcast. There is no beta audience yet, and a later
-  stable build can add the opt-in, so the first binary doesn't need it.
+- **Pre-releases stay out of the stable appcast** (reaffirmed 2026-11-14).
+  Edge builds have their own feed ([Edge builds](#edge-builds)).
 - **Versions are `YY.M.N`** (2026-11-09): the UTC year and month of the cut
   plus a per-month release counter, with no leading zeros because Cargo
   requires semver. Ottam has no public API for semver to promise anything
@@ -133,6 +132,38 @@ each step; this page is what both assume.
   arbitrary processes cannot be; treating ad hoc signing,
   `codesign --deep --verify`, or a Release upload as production readiness;
   automatic install without Sparkle-managed consent.
+
+## Edge builds
+
+`.github/workflows/edge.yml` publishes each commit that passes `full-tests` on
+`main` to its own feed, for people who work on Ottam. The decisions above hold
+except where these differ (all 2026-12-04):
+
+- **No approval.** Merging to `main` is the approval. The `edge` environment
+  admits only `main` and holds the Developer ID and the stable Sparkle key, but
+  no write access to `ottamdev/updates`, so a leaked key alone can't change the
+  stable feed. Its GitHub token can still replace assets on any release. Give
+  edge its own Sparkle key if the shared one leaks or more people can merge.
+- **One rolling `edge` pre-release** holds the archives and the appcast, and
+  `ottamdev/updates` only redirects the feed URL to it. A pre-release never
+  becomes `/releases/latest`. Archives stay at least two weeks, even off the
+  feed, because Sparkle may still install an update it offered earlier.
+- **Versions are `YY.M.N.B`**: the Cargo version on `main` plus its commit
+  count, with no tag and no Cargo change. Sparkle ignores everything after a
+  dash, so semver pre-releases would all compare equal. People see
+  `YY.M.N (B, commit)`.
+- **Notes link to the commit** instead of being written and reviewed.
+- **A separate feed, not a Sparkle channel.** A channel shares the stable
+  appcast, so edge CI would need write access to it.
+- **Settings > App picks the channel.** Leaving edge takes effect at the next
+  stable release newer than the installed build, because Sparkle never installs
+  an older version; by then stable has its database migrations too. Builds
+  without the setting (26.12.1 and earlier) join with
+  `defaults write dev.ottam.Ottam SUFeedURL https://updates.ottam.dev/edge/appcast.xml`.
+
+`scripts/setup-release-secrets.sh --edge` creates the environment. The redirect
+is one line in the updates repository's `public/_redirects`:
+`/edge/appcast.xml https://github.com/ottamdev/ottam/releases/download/edge/appcast.xml 302`.
 
 References: [Sparkle docs](https://sparkle-project.org/documentation/),
 [publishing](https://sparkle-project.org/documentation/publishing/),

@@ -9,6 +9,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/release-signing.sh"
 # shellcheck source=scripts/lib/release-disk-image.sh
 source "$ROOT_DIR/scripts/lib/release-disk-image.sh"
+# shellcheck source=scripts/lib/release-version.sh
+source "$ROOT_DIR/scripts/lib/release-version.sh"
 
 ENTITLEMENTS="$ROOT_DIR/app/Signing/Ottam.entitlements"
 APP_DIR=""
@@ -21,7 +23,7 @@ UPDATE_PUBLIC_KEY_FILE="$ROOT_DIR/app/Signing/sparkle-public-key"
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/verify-release-app.sh <app|dmg> --version <YY.M.N> [options]
+Usage: scripts/verify-release-app.sh <app|dmg> --version <YY.M.N[.B]> [options]
 
 A .dmg is checked as an image (signature, layout) and its Ottam.app as
 mounted from it.
@@ -150,7 +152,9 @@ uncovered="$(
 [ -z "$uncovered" ] || fail "Mach-O files outside the signing list:
 $uncovered"
 
-[ "$(plist_value CFBundleShortVersionString)" = "$VERSION" ] ||
+# An edge build also names its commit, which can be any.
+# shellcheck disable=SC2053 # The right side is a pattern.
+[[ "$(plist_value CFBundleShortVersionString)" == $(release_display_version "$VERSION" '*') ]] ||
   fail "CFBundleShortVersionString is not $VERSION"
 [ "$(plist_value CFBundleVersion)" = "$VERSION" ] ||
   fail "CFBundleVersion is not $VERSION"

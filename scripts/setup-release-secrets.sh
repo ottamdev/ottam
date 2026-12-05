@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Loads Ottam's release credentials into the GitHub `release` environment.
+# Loads Ottam's release credentials into the GitHub `release` environment, or
+# with --edge the ones edge builds need into `edge`.
 # The maintainer runs it on the Mac that holds them; values go straight from
 # the keychain or the given files into `gh secret set` and never touch the
 # repository. Rerun it to rotate any of them.
@@ -20,7 +21,7 @@ ISSUER=""
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/setup-release-secrets.sh --p12 <DeveloperID.p12> \
+  scripts/setup-release-secrets.sh [--edge] --p12 <DeveloperID.p12> \
       --api-key <AuthKey_XXXX.p8> --key-id <key id> --issuer <issuer id>
 
 Creates or updates the ottamdev/ottam `release` environment (you as required
@@ -32,6 +33,9 @@ reviewer, `v*` tags only) and sets its secrets:
   SPARKLE_ED_PRIVATE_KEY                        exported from the `ottam` keychain item
   UPDATES_DEPLOY_KEY                            new write deploy key on ottamdev/updates
 
+--edge sets up the `edge` environment instead: `main` only, no reviewer, and no
+UPDATES_DEPLOY_KEY.
+
 Each credential is checked before upload. Needs gh signed in with repo admin,
 and a prior build so Sparkle's tools exist under .build/swift.
 USAGE
@@ -39,6 +43,7 @@ USAGE
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --edge) ENVIRONMENT="edge"; shift ;;
     --p12) P12="${2:?--p12 requires a file}"; shift 2 ;;
     --api-key) API_KEY="${2:?--api-key requires a file}"; shift 2 ;;
     --key-id) KEY_ID="${2:?--key-id requires a value}"; shift 2 ;;
@@ -82,15 +87,19 @@ set_secret() {
 }
 
 echo "Environment '$ENVIRONMENT' on $REPO"
-reviewer_id="$(gh api user -q .id)"
-printf '{"reviewers":[{"type":"User","id":%s}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
-  "$reviewer_id" | gh api --method PUT "repos/$REPO/environments/$ENVIRONMENT" --input - >/dev/null
-if ! gh api "repos/$REPO/environments/$ENVIRONMENT/deployment-branch-policies" \
-    -q '.branch_policies[] | select(.type == "tag") | .name' | grep -qx 'v\*'; then
-  gh api --method POST "repos/$REPO/environments/$ENVIRONMENT/deployment-branch-policies" \
-    -f name='v*' -f type=tag >/dev/null
+if [ "$ENVIRONMENT" = edge ]; then
+  reviewers="[]" ref_type=branch ref_name=main
+else
+  reviewers="[{\"type\":\"User\",\"id\":$(gh api user -q .id)}]" ref_type=tag ref_name='v*'
 fi
-echo "  required reviewer: $(gh api user -q .login); deploys: v* tags"
+printf '{"reviewers":%s,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
+  "$reviewers" | gh api --method PUT "repos/$REPO/environments/$ENVIRONMENT" --input - >/dev/null
+if ! gh api "repos/$REPO/environments/$ENVIRONMENT/deployment-branch-policies" \
+    -q ".branch_policies[] | select(.type == \"$ref_type\") | .name" | grep -Fqx "$ref_name"; then
+  gh api --method POST "repos/$REPO/environments/$ENVIRONMENT/deployment-branch-policies" \
+    -f name="$ref_name" -f type="$ref_type" >/dev/null
+fi
+echo "  deploys: $ref_name ($ref_type); reviewers: $reviewers"
 
 echo "Developer ID"
 read -rsp "  .p12 password: " p12_password
@@ -118,18 +127,20 @@ keychain_public="$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p)
   || fail "the keychain's Sparkle key does not match app/Signing/sparkle-public-key"
 set_secret SPARKLE_ED_PRIVATE_KEY < "$WORK/sparkle"
 
-echo "Feed deploy key on $UPDATES_REPO"
-# The new key is added and stored before the old one is revoked, so a failure
-# never leaves the secret holding a key GitHub no longer accepts.
-old_key_ids="$(gh repo deploy-key list --repo "$UPDATES_REPO" --json id,title \
-  -q ".[] | select(.title == \"$DEPLOY_KEY_TITLE\") | .id")"
-ssh-keygen -q -t ed25519 -N "" -C "$DEPLOY_KEY_TITLE" -f "$WORK/deploy"
-gh repo deploy-key add "$WORK/deploy.pub" --repo "$UPDATES_REPO" --allow-write --title "$DEPLOY_KEY_TITLE" >/dev/null
-set_secret UPDATES_DEPLOY_KEY < "$WORK/deploy"
-for old_id in $old_key_ids; do
-  gh repo deploy-key delete "$old_id" --repo "$UPDATES_REPO" >/dev/null
-  echo "  revoked the previous key"
-done
+if [ "$ENVIRONMENT" = release ]; then
+  echo "Feed deploy key on $UPDATES_REPO"
+  # The new key is added and stored before the old one is revoked, so a failure
+  # never leaves the secret holding a key GitHub no longer accepts.
+  old_key_ids="$(gh repo deploy-key list --repo "$UPDATES_REPO" --json id,title \
+    -q ".[] | select(.title == \"$DEPLOY_KEY_TITLE\") | .id")"
+  ssh-keygen -q -t ed25519 -N "" -C "$DEPLOY_KEY_TITLE" -f "$WORK/deploy"
+  gh repo deploy-key add "$WORK/deploy.pub" --repo "$UPDATES_REPO" --allow-write --title "$DEPLOY_KEY_TITLE" >/dev/null
+  set_secret UPDATES_DEPLOY_KEY < "$WORK/deploy"
+  for old_id in $old_key_ids; do
+    gh repo deploy-key delete "$old_id" --repo "$UPDATES_REPO" >/dev/null
+    echo "  revoked the previous key"
+  done
+fi
 
 echo "Done. Secrets in '$ENVIRONMENT':"
 gh secret list --repo "$REPO" --env "$ENVIRONMENT"

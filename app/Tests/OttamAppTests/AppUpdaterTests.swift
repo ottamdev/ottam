@@ -33,6 +33,46 @@ struct AppUpdaterTests {
         #expect(AppUpdater.makeIfConfigured() == nil)
     }
 
+    /// A build follows its own feed until the user picks a channel; a test-feed
+    /// build ignores the choice.
+    @Test func channelFollowsTheBundleUntilChosen() throws {
+        let suite = "AppUpdaterTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func current(_ feed: String) -> UpdateChannel? {
+            UpdateChannel.current(bundleFeed: feed, defaults: defaults)
+        }
+        let testFeed = "https://updates.ottam.dev/test/appcast.xml"
+
+        #expect(current(UpdateChannel.stable.feedURL) == .stable)
+        #expect(current(UpdateChannel.edge.feedURL) == .edge)
+        #expect(current(testFeed) == nil)
+        defaults.set(UpdateChannel.edge.rawValue, forKey: UpdateChannel.defaultsKey)
+        #expect(current(UpdateChannel.stable.feedURL) == .edge)
+        #expect(current(testFeed) == nil)
+
+        // Optional requirements: a misspelled method compiles and is never called.
+        #expect(UpdaterEventDelegate().responds(to: #selector(SPUUpdaterDelegate.feedURLString(for:))))
+        #expect(UpdaterEventDelegate().responds(to: #selector(SPUUpdaterDelegate.updater(_:didFinishUpdateCycleFor:error:))))
+    }
+
+    /// Joining edge with `defaults write` survives a stable build that clears
+    /// the override, and never replaces a choice made in Settings.
+    @Test func feedOverrideBecomesTheSavedChannel() throws {
+        let suite = "AppUpdaterTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func saved(after override: String?) -> String? {
+            UpdateChannel.adopt(feedOverride: override.flatMap(URL.init(string:)), defaults: defaults)
+            return defaults.string(forKey: UpdateChannel.defaultsKey)
+        }
+
+        #expect(saved(after: nil) == nil)
+        #expect(saved(after: "https://feed.invalid/appcast.xml") == nil)
+        #expect(saved(after: UpdateChannel.edge.feedURL) == "edge")
+        #expect(saved(after: UpdateChannel.stable.feedURL) == "edge")
+    }
+
     /// A check that finds nothing is not an error worth logging as one.
     @Test func noUpdateIsNotAnAbort() {
         #expect(UpdaterEventDelegate.isNoUpdate(NSError(domain: SUSparkleErrorDomain, code: 1001)))
