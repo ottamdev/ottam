@@ -203,6 +203,7 @@ final class TranscriptBlockProjector: @unchecked Sendable {
             state.source = source
             let previousTailEndedInWhitespace = state.tailSource.last?.isWhitespace == true
             let previousTailEndedInNewline = state.tailSource.hasSuffix("\n")
+            let previousTailLineBreaks = Self.trailingLineBreaks(in: state.tailSource)
             let previousTailRequiresHardBreak = state.tailSource.hasSuffix("  ")
                 || state.tailSource.hasSuffix("\\")
             let previousTailHasOpenFenceBody = Self.openFenceBodyHasStarted(
@@ -234,6 +235,7 @@ final class TranscriptBlockProjector: @unchecked Sendable {
                 container: container,
                 previousTailEndedInWhitespace: previousTailEndedInWhitespace,
                 previousTailEndedInNewline: previousTailEndedInNewline,
+                previousTailLineBreaks: previousTailLineBreaks,
                 previousTailRequiresHardBreak: previousTailRequiresHardBreak,
                 previousTailHasOpenFenceBody: previousTailHasOpenFenceBody,
                 previousTailHasUnresolvedBlockPrefix: previousTailHasUnresolvedBlockPrefix
@@ -449,6 +451,7 @@ final class TranscriptBlockProjector: @unchecked Sendable {
         container: TranscriptContainerStyle?,
         previousTailEndedInWhitespace: Bool,
         previousTailEndedInNewline: Bool,
+        previousTailLineBreaks: Int,
         previousTailRequiresHardBreak: Bool,
         previousTailHasOpenFenceBody: Bool,
         previousTailHasUnresolvedBlockPrefix: Bool
@@ -486,9 +489,14 @@ final class TranscriptBlockProjector: @unchecked Sendable {
             guard state.openFenceDelimiter == nil,
                   !previousTailHasUnresolvedBlockPrefix,
                   !delta.unicodeScalars.contains(where: { plainAppendDelimiters.contains($0) }),
+                  !startsNewBlock(
+                      delta,
+                      after: node.kind,
+                      previousTailLineBreaks: previousTailLineBreaks
+                  ),
                   plainBlockAppendIsSafe(
                       delta,
-                      previousTailEndedInNewline: previousTailEndedInNewline,
+                      previousTailEndedInNewline: previousTailLineBreaks > 0,
                       previousTailRequiresHardBreak: previousTailRequiresHardBreak
                   ),
                   let run = node.inline.runs.last,
@@ -596,6 +604,36 @@ final class TranscriptBlockProjector: @unchecked Sendable {
         return last.hasPrefix("|") && last.dropFirst().allSatisfy { $0 == " " }
     }
 
+    /// Whether `delta` has text beyond the end of the open block: a line break
+    /// ends a heading, a blank line ends a paragraph. The breaks may have
+    /// arrived in earlier deltas.
+    private static func startsNewBlock(
+        _ delta: String,
+        after kind: MarkdownBlockNode.Kind,
+        previousTailLineBreaks: Int
+    ) -> Bool {
+        var limit = 2
+        if case .heading = kind { limit = 1 }
+        var lineBreaks = previousTailLineBreaks
+        for scalar in delta.unicodeScalars {
+            if scalar == "\n" {
+                lineBreaks += 1
+            } else if scalar != " ", scalar != "\t" {
+                if lineBreaks >= limit { return true }
+                lineBreaks = 0
+            }
+        }
+        return false
+    }
+
+    /// Line breaks after the last text in `source`. A bare quote marker is not
+    /// text: `>` alone on a line is a blank line inside the quote.
+    private static func trailingLineBreaks(in source: String) -> Int {
+        source.unicodeScalars.reversed()
+            .prefix(while: { " \t\r\n>".unicodeScalars.contains($0) })
+            .count(where: { $0 == "\n" })
+    }
+
     private static func plainBlockAppendIsSafe(
         _ delta: String,
         previousTailEndedInNewline: Bool,
@@ -685,6 +723,7 @@ final class TranscriptBlockProjector: @unchecked Sendable {
         let compact = trimmed.filter { $0 != " " && $0 != "\t" }
         if compact.allSatisfy({ $0 == "#" }), compact.count <= 6 { return true }
         if compact.allSatisfy({ $0 == ">" }) { return true }
+        if compact.allSatisfy({ $0 == "=" }) { return true }
         if compact.allSatisfy({ $0 == "-" || $0 == "+" || $0 == "*" }) { return true }
         if compact == "`" || compact == "``" || compact == "~" || compact == "~~" {
             return true
