@@ -33,6 +33,28 @@ struct AppUpdaterTests {
         #expect(AppUpdater.makeIfConfigured() == nil)
     }
 
+    /// A build follows its own feed until the user picks a channel; a test-feed
+    /// build ignores the choice.
+    @Test func channelFollowsTheBundleUntilChosen() throws {
+        let suite = "AppUpdaterTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func current(_ feed: String) -> UpdateChannel? {
+            UpdateChannel.current(bundleFeed: feed, defaults: defaults)
+        }
+        let testFeed = "https://updates.ottam.dev/test/appcast.xml"
+
+        #expect(current(UpdateChannel.stable.feedURL) == .stable)
+        #expect(current(UpdateChannel.edge.feedURL) == .edge)
+        #expect(current(testFeed) == nil)
+        defaults.set(UpdateChannel.edge.rawValue, forKey: UpdateChannel.defaultsKey)
+        #expect(current(UpdateChannel.stable.feedURL) == .edge)
+        #expect(current(testFeed) == nil)
+
+        // Optional requirement: a misspelled method compiles and is never called.
+        #expect(UpdaterEventDelegate().responds(to: #selector(SPUUpdaterDelegate.feedURLString(for:))))
+    }
+
     /// A check that finds nothing is not an error worth logging as one.
     @Test func noUpdateIsNotAnAbort() {
         #expect(UpdaterEventDelegate.isNoUpdate(NSError(domain: SUSparkleErrorDomain, code: 1001)))

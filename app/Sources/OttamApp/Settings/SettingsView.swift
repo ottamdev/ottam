@@ -172,6 +172,18 @@ struct SettingsView: View {
                 .padding(.top, 6)
 
             NotificationSettingsCard(settings: .shared, presenter: runtime.notifications)
+
+            // Development builds have no updater.
+            if let updater = runtime.updater, let channel = updater.channel {
+                SettingsSectionHeader("Updates")
+                    .padding(.top, 6)
+
+                UpdateSettingsCard(
+                    channel: channel,
+                    bundleChannel: updater.bundleChannel,
+                    onSelect: updater.selectChannel
+                )
+            }
         }
     }
 

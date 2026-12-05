@@ -1,0 +1,96 @@
+name: edge
+
+# Publishes each commit that passes full-tests on main to the edge feed. The edge
+# environment admits only main and needs no approval, so it has no write access
+# to the stable feed (docs/operations/release.md).
+on:
+  workflow_run:
+    workflows: [full-tests]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  # Runs without secrets. `branches` also matches a fork's pull request from its
+  # own main, so only pushes count.
+  next:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.next.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find a tested commit the feed doesn't have
+        id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Empty for a manual run, which takes the newest tested commit.
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: ./scripts/publish-edge.sh --next ${COMMIT:+--commit "$COMMIT"} >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: next
+    if: needs.next.outputs.commit != ''
+    # Same preview image as release.yml.
+    runs-on: xcode-27
+    timeout-minutes: 90
+    environment: edge
+    # One publication at a time. A newer commit replaces one still waiting. On
+    # the job, not the workflow, so a failed or skipped run never replaces it.
+    concurrency:
+      group: edge
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      # No caches, as in release.yml. The version counts commits, so it needs
+      # the full history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.next.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Import signing credentials
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
+        run: ./scripts/ci/import-signing-credentials.sh
+
+      - name: Build, sign, notarize, and verify
+        env:
+          OTTAM_NOTARY_KEYCHAIN: ${{ env.RELEASE_KEYCHAIN }}
+        run: ./scripts/release-app.sh --edge
+
+      # The Sparkle key and the write token reach the runner only after the
+      # build, which runs dependencies' build scripts.
+      - name: Publish the archive and its appcast
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          (umask 077 && printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$RELEASE_SECRETS/sparkle.key")
+          ./scripts/publish-edge.sh --ed-key-file "$RELEASE_SECRETS/sparkle.key"
+
+      - name: Remove signing credentials
+        if: always()
+        run: |
+          [ -z "${RELEASE_KEYCHAIN:-}" ] || security delete-keychain "$RELEASE_KEYCHAIN" || true
+          rm -rf "$RUNNER_TEMP/release-secrets"

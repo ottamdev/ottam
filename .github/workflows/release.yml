@@ -58,36 +58,14 @@ jobs:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
           UPDATES_DEPLOY_KEY: ${{ secrets.UPDATES_DEPLOY_KEY }}
         run: |
+          ./scripts/ci/import-signing-credentials.sh
           umask 077
           secrets="$RUNNER_TEMP/release-secrets"
-          keychain="$RUNNER_TEMP/release.keychain-db"
-          keychain_password="$(uuidgen)"
-          mkdir "$secrets"
-
-          # Developer ID in a keychain of its own, searched before the login one.
-          printf '%s' "$DEVELOPER_ID_P12" | base64 --decode > "$secrets/developer-id.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 7200 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$secrets/developer-id.p12" -k "$keychain" \
-            -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          rm "$secrets/developer-id.p12"
-
-          # The notary profile release-app.sh expects, stored in that keychain.
-          printf '%s' "$NOTARY_API_KEY" > "$secrets/notary.p8"
-          xcrun notarytool store-credentials ottam-notary --key "$secrets/notary.p8" \
-            --key-id "$NOTARY_API_KEY_ID" --issuer "$NOTARY_API_ISSUER" --keychain "$keychain"
-          rm "$secrets/notary.p8"
-
           printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$secrets/sparkle.key"
           printf '%s\n' "$UPDATES_DEPLOY_KEY" > "$secrets/deploy.key"
           # GitHub's published SSH host key, pinned rather than trusted on first use.
           echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
             > "$secrets/known_hosts"
-          echo "RELEASE_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-          echo "RELEASE_SECRETS=$secrets" >> "$GITHUB_ENV"
 
       - name: Check the release can publish before building it
         env:

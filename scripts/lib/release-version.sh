@@ -10,16 +10,47 @@ release_version_is_valid() {
   [[ "${1:-}" =~ ^[1-9][0-9]\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)$ ]]
 }
 
-# Succeeds when version $1 is strictly higher than version $2.
+# An edge build is YY.M.N.B: the Cargo version on main, then main's commit
+# count. Sparkle orders it after release YY.M.N and before the next one. A
+# semver pre-release can't do that: Sparkle ignores everything after a dash.
+release_edge_version_is_valid() {
+  [[ "${1:-}" =~ ^(.+)\.[1-9][0-9]*$ ]] && release_version_is_valid "${BASH_REMATCH[1]}"
+}
+
+# Prints what people see for version $1 built from commit $2: a release as it
+# is, an edge build as "YY.M.N (B, commit)".
+release_display_version() {
+  if release_edge_version_is_valid "$1"; then
+    echo "${1%.*} (${1##*.}, $2)"
+  else
+    echo "$1"
+  fi
+}
+
+# Prints the edge version of commit $2 in the repository at $1. Fails in a
+# shallow clone, where the commit count is wrong.
+release_edge_version() {
+  local count version
+  [ "$(git -C "$1" rev-parse --is-shallow-repository)" = false ] || return 1
+  count="$(git -C "$1" rev-list --count "$2")" || return 1
+  version="$(release_cargo_version <(git -C "$1" show "$2:backend/Cargo.toml")).$count"
+  release_edge_version_is_valid "$version" || return 1
+  echo "$version"
+}
+
+# Succeeds when version $1 is strictly higher than version $2. A release is
+# build 0 of its version.
 release_version_is_newer() {
-  local a_year a_month a_count b_year b_month b_count
-  IFS=. read -r a_year a_month a_count <<< "$1"
-  IFS=. read -r b_year b_month b_count <<< "$2"
+  local a_year a_month a_count a_build b_year b_month b_count b_build
+  IFS=. read -r a_year a_month a_count a_build <<< "$1"
+  IFS=. read -r b_year b_month b_count b_build <<< "$2"
   [ "$a_year" -gt "$b_year" ] && return 0
   [ "$a_year" -lt "$b_year" ] && return 1
   [ "$a_month" -gt "$b_month" ] && return 0
   [ "$a_month" -lt "$b_month" ] && return 1
-  [ "$a_count" -gt "$b_count" ]
+  [ "$a_count" -gt "$b_count" ] && return 0
+  [ "$a_count" -lt "$b_count" ] && return 1
+  [ "${a_build:-0}" -gt "${b_build:-0}" ]
 }
 
 # Prints the version a release cut on UTC date $1 (YYYY-MM-DD) gets, given the

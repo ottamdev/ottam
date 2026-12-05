@@ -16,6 +16,10 @@ final class AppUpdater {
     private(set) var canCheckForUpdates = false
     /// The update the sidebar's button offers (`docs/architecture/app/macos-ui.md`).
     private(set) var availableVersion: String?
+    /// Nil when the build updates from a test feed, which has no channels.
+    private(set) var channel: UpdateChannel?
+    /// The channel this build was published to.
+    let bundleChannel: UpdateChannel?
 
     @ObservationIgnored private let controller: SPUStandardUpdaterController
     @ObservationIgnored private let events = UpdaterEventDelegate()
@@ -26,10 +30,13 @@ final class AppUpdater {
         guard let feed = bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String,
               !feed.isEmpty
         else { return nil }
-        return AppUpdater()
+        return AppUpdater(bundleFeed: feed)
     }
 
-    private init() {
+    private init(bundleFeed: String) {
+        bundleChannel = UpdateChannel(feedURL: bundleFeed)
+        channel = UpdateChannel.current(bundleFeed: bundleFeed)
+        events.feedURL = { UpdateChannel.current(bundleFeed: bundleFeed)?.feedURL }
         controller = SPUStandardUpdaterController(
             startingUpdater: false,
             updaterDelegate: events,
@@ -51,8 +58,26 @@ final class AppUpdater {
                 self?.canCheckForUpdates = updater.canCheckForUpdates
             }
         }
+        // Builds without the channel setting join edge through this override.
+        // Sparkle deprecates it, and the channel decides from here on.
+        _ = controller.updater.clearFeedURLFromUserDefaults()
         controller.startUpdater()
         updaterLogger.notice("updater started")
+    }
+
+    /// Edge has a build to offer right away. Stable usually doesn't: Sparkle
+    /// never installs an older version, so the next newer release is the first.
+    func selectChannel(_ selected: UpdateChannel) {
+        guard channel != nil, selected != channel else { return }
+        UserDefaults.standard.set(selected.rawValue, forKey: UpdateChannel.defaultsKey)
+        channel = selected
+        availableVersion = nil
+        updaterLogger.notice("update channel: \(selected.rawValue, privacy: .public)")
+        if selected == .edge {
+            checkForUpdates()
+        } else {
+            controller.updater.resetUpdateCycleAfterShortDelay()
+        }
     }
 
     /// Also brings a waiting update into focus: Sparkle shows the pending
@@ -105,6 +130,12 @@ final class UpdateReminderDelegate: NSObject, SPUStandardUserDriverDelegate {
 /// Version or a check that finds nothing clears it. Installing quits the app.
 final class UpdaterEventDelegate: NSObject, SPUUpdaterDelegate {
     var onAvailabilityChange: (@MainActor (String?) -> Void)?
+    var feedURL: () -> String? = { nil }
+
+    /// Nil leaves Sparkle on the bundle's own feed.
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        feedURL()
+    }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         updaterLogger.notice("update available: \(item.displayVersionString, privacy: .public)")

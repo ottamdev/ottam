@@ -29,6 +29,7 @@ expect_status() {
 
 test_feed="https://updates.ottam.dev/test/appcast.xml"
 production_feed="https://updates.ottam.dev/appcast.xml"
+edge_feed="https://updates.ottam.dev/edge/appcast.xml"
 public="$test_root/public"
 stubs="$test_root/stubs"
 sparkle="$test_root/sparkle"
@@ -44,17 +45,25 @@ set -e
 if [ "\$1" = api ]; then
   echo "\$2" >> "$public/api-calls"
   [ -z "\${STUB_API_FAIL:-}" ] || exit 1
-  echo "\${STUB_PASSED_RUNS:-0}"
+  case "\$*" in
+    *releases\?*) [ ! -d "$public/edge" ] || { echo release; ls "$public/edge"; } ;;
+    *workflow_runs*) git -C "$test_root/source" rev-parse HEAD ;;
+    *) echo "\${STUB_PASSED_RUNS:-0}" ;;
+  esac
   exit 0
 fi
 [ "\$1" = release ] || exit 2
-case "\$2" in
-  view) [ -e "$public/release-\$3" ] ;;
-  create)
+case "\$2:\$3" in
+  view:*) [ -e "$public/release-\$3" ] ;;
+  create:edge) echo "\$*" > "$public/release-edge"; mkdir "$public/edge" ;;
+  create:*)
     tag="\$3" asset="\$4"
     echo "\$*" > "$public/release-\$tag"
     cp "\$asset" "$public/\$(basename "\$asset")"
     ;;
+  upload:edge) cp "\$4" "$public/edge/" ;;
+  download:edge) cp "$public/edge/\$7" "\$9" ;;
+  delete-asset:edge) rm "$public/edge/\$4" ;;
   *) exit 2 ;;
 esac
 STUB
@@ -68,11 +77,14 @@ while [ "\$#" -gt 0 ]; do
   case "\$1" in
     -o) out="\$2"; shift 2 ;;
     -H|--retry|--retry-delay) shift 2 ;;
+    -w) printf '%s' "\${STUB_REDIRECT:-}"; exit 0 ;;
     -*) shift ;;
     *) url="\$1"; shift ;;
   esac
 done
 case "\$url" in
+  https://github.com/*/releases/download/edge/*|$edge_feed)
+    cp "$public/edge/\$(basename "\$url")" "\$out" 2>/dev/null || exit 22 ;;
   https://github.com/*/releases/download/*) cp "$public/\$(basename "\$url")" "\$out" 2>/dev/null || exit 22 ;;
   $test_feed) git --git-dir "$test_root/updates.git" show "\${STUB_FEED_REV:-main}:public/test/appcast.xml" > "\$out" 2>/dev/null || exit 22 ;;
   $production_feed) git --git-dir "$test_root/updates.git" show "\${STUB_FEED_REV:-main}:public/appcast.xml" > "\$out" 2>/dev/null || exit 22 ;;
@@ -124,11 +136,12 @@ chmod +x "$stubs/gh" "$stubs/curl" "$sparkle/generate_appcast" "$sparkle/sign_up
 # --- a source checkout tagged for release, and the feed repository
 
 source_repo="$test_root/source"
-mkdir -p "$source_repo/scripts/lib" "$source_repo/release-notes" "$source_repo/.build/release"
-cp "$repo_root/scripts/publish-release.sh" "$source_repo/scripts/"
+mkdir -p "$source_repo/scripts/lib" "$source_repo/release-notes" "$source_repo/.build/release" "$source_repo/backend"
+cp "$repo_root/scripts/publish-release.sh" "$repo_root/scripts/publish-edge.sh" "$source_repo/scripts/"
 cp "$repo_root/scripts/lib/release-version.sh" "$repo_root/scripts/lib/release-feed.sh" \
   "$repo_root/scripts/lib/release-disk-image.sh" "$repo_root/scripts/lib/appcast_items.py" \
-  "$source_repo/scripts/lib/"
+  "$repo_root/scripts/lib/release-appcast.sh" "$source_repo/scripts/lib/"
+printf '[workspace.package]\nversion = "26.11.0"\n' > "$source_repo/backend/Cargo.toml"
 printf -- '- Walkthrough build.\n' > "$source_repo/release-notes/26.11.901.md"
 printf '.build/\n' > "$source_repo/.gitignore"
 git init -q -b main "$source_repo"
@@ -268,5 +281,46 @@ git -C "$source_repo" tag -a v26.11.902 -m "Ottam 26.11.902"
 cp "$source_repo/release-notes/26.11.901.md" "$source_repo/release-notes/26.11.902.md"
 make_archive 26.11.902 "$test_feed"
 STUB_FEED_REV=main~1 expect_status 70 "still serves something else" publish --version 26.11.902 --feed test
+
+# --- edge builds: one rolling pre-release holds the archives and the appcast
+
+edge() {
+  (cd "$source_repo" && PATH="$stubs:$PATH" OTTAM_SPARKLE_BIN="$sparkle" \
+    OTTAM_PUBLISH_POLL_SECONDS=0 OTTAM_PUBLISH_POLL_ATTEMPTS=2 /bin/bash scripts/publish-edge.sh "$@")
+}
+edge_key=(--ed-key-file "$test_root/sparkle.key")
+download="https://github.com/ottamdev/ottam/releases/download/edge"
+export STUB_REDIRECT="$download/appcast.xml"
+
+# The source repository has two commits by now.
+expect_status 65 "no passing full-tests run on main" edge "${edge_key[@]}"
+STUB_API_FAIL=1 expect_status 65 "couldn't list GitHub releases" edge --next
+STUB_REDIRECT="" expect_status 65 "doesn't redirect to $download/appcast.xml" edge --next
+expect_status 0 "commit=$(git -C "$source_repo" rev-parse HEAD)" edge --next
+
+export STUB_PASSED_RUNS=1
+make_archive 26.11.0.2 "$production_feed"
+expect_status 65 "not the edge feed" edge "${edge_key[@]}"
+[ ! -e "$public/release-edge" ] || fail "a refused edge build created the release"
+make_archive 26.11.0.2 "$edge_feed"
+expect_status 0 "Published 26.11.0.2 to the edge feed" edge "${edge_key[@]}"
+grep -q -- '--prerelease' "$public/release-edge" || fail "the edge release isn't a pre-release"
+grep -q "$download/Ottam-26.11.0.2.dmg" "$public/edge/appcast.xml" || fail "the edge feed misses its archive"
+
+# The same commit is neither picked nor published twice.
+expect_status 0 "already has 26.11.0.2" edge --next
+! grep -q '^commit=' "$test_root/output.log" || fail "an already published commit was picked"
+expect_status 65 "26.11.0.2 is not newer" edge "${edge_key[@]}"
+
+# The next one keeps archives the feed lists and deletes the rest.
+touch "$public/edge/Ottam-26.10.0.1.dmg"
+git -C "$source_repo" commit -q --allow-empty -m "another merge"
+expect_status 0 "commit=$(git -C "$source_repo" rev-parse HEAD)" \
+  edge --next --commit "$(git -C "$source_repo" rev-parse HEAD)"
+expect_status 0 "already has 26.11.0.2" edge --next --commit "$(git -C "$source_repo" rev-parse HEAD~1)"
+make_archive 26.11.0.3 "$edge_feed"
+expect_status 0 "Published 26.11.0.3 to the edge feed" edge "${edge_key[@]}"
+[ "$(LC_ALL=C ls "$public/edge" | tr '\n' ' ')" = "Ottam-26.11.0.2.dmg Ottam-26.11.0.3.dmg appcast.xml " ] ||
+  fail "wrong edge assets: $(ls "$public/edge")"
 
 echo "publish-release contract passed"
