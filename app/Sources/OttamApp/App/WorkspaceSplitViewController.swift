@@ -275,10 +275,12 @@ final class WorkspaceSplitViewController: NSSplitViewController {
             return settleToolsPane()
         }
         isToolsSliding = true
+        session.tools.isPaneSliding = true
         NSAnimationContext.runAnimationGroup { _ in
             toolsItem.animator().isCollapsed = collapsed
-        } completionHandler: { [weak self] in
+        } completionHandler: { [weak self, tools = session.tools] in
             MainActor.assumeIsolated {
+                tools.isPaneSliding = false
                 guard let self else { return }
                 self.isToolsSliding = false
                 self.applyToolsPane()

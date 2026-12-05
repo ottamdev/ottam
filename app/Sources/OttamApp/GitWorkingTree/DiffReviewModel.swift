@@ -43,7 +43,10 @@ final class DiffReviewModel {
     private(set) var branches: GitBranchesResult?
     private(set) var log: GitLogResult?
     /// Counts loads, so only the latest applies.
-    @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private(set) var loadGeneration = 0
+    /// Returns once a load's result may land; the tools pane holds one back
+    /// while it slides.
+    @ObservationIgnored var readyToLand: @MainActor () async -> Void = {}
 
     /// Each file's text, filled during view updates. File views take this
     /// directly rather than reaching through the model; see
@@ -116,9 +119,11 @@ final class DiffReviewModel {
 
     // MARK: - Actions
 
+    /// Loads, with a loader in place of any error.
     @discardableResult
     func refresh() -> Task<Void, Never> {
-        Task {
+        errorText = nil
+        return Task {
             await load()
         }
     }
@@ -574,6 +579,7 @@ final class DiffReviewModel {
         errorText = message
     }
 
+    /// Loads behind what is on screen, a diff or an error.
     func load() async {
         guard let projectSourceID = projectSummary?.projectSourceID else {
             markProjectUnavailable("Project is unavailable. Open a project before loading the Working Tree.")
@@ -585,7 +591,6 @@ final class DiffReviewModel {
         let generation = loadGeneration
         let target = target
         isLoading = true
-        errorText = nil
         let displayPath = repoDisplayPath
         Self.logger.info(
             "loading git diff snapshot projectSourceID=\(projectSourceID.rawValue, privacy: .public) path=\(displayPath, privacy: .private)"
@@ -599,22 +604,30 @@ final class DiffReviewModel {
 
     private func loadSnapshot(of projectSourceID: ProjectSourceID, target: ReviewTarget, generation: Int) async {
         let started = Date()
+        let result: Result<CoreDiffSnapshot, any Error>
         do {
-            let snapshot = try await client.diffSnapshot(projectSourceID: projectSourceID, target: target.diffTarget)
-            guard generation == loadGeneration else { return }
-            isLoading = false
+            result = .success(
+                try await client.diffSnapshot(projectSourceID: projectSourceID, target: target.diffTarget)
+            )
+        } catch {
+            result = .failure(error)
+        }
+        let elapsed = started.elapsedMilliseconds
+        await readyToLand()
+        guard generation == loadGeneration else { return }
+        isLoading = false
+        // Review left the window; showing it loads again.
+        guard !Task.isCancelled else { return }
+        do {
+            let snapshot = try result.get()
             refreshError = nil
             snapshotTarget = target
             // An unchanged tree keeps its rendered rows and highlighting.
             if snapshot != self.snapshot { apply(snapshot) }
             Self.logger.info(
-                "loaded git diff snapshot files=\(snapshot.files.count, privacy: .public) omitted=\(snapshot.omittedFiles.count, privacy: .public) additions=\(snapshot.additions, privacy: .public) deletions=\(snapshot.deletions, privacy: .public) elapsedMs=\(started.elapsedMilliseconds, privacy: .public)"
+                "loaded git diff snapshot files=\(snapshot.files.count, privacy: .public) omitted=\(snapshot.omittedFiles.count, privacy: .public) additions=\(snapshot.additions, privacy: .public) deletions=\(snapshot.deletions, privacy: .public) elapsedMs=\(elapsed, privacy: .public)"
             )
         } catch {
-            guard generation == loadGeneration else { return }
-            isLoading = false
-            // Review left the window; showing it loads again.
-            guard !Task.isCancelled else { return }
             Self.logger.error("failed to load git diff snapshot: \(error.localizedDescription, privacy: .private)")
             // A failed refresh keeps the snapshot on screen and says so.
             // Another target's snapshot would be the wrong diff.
@@ -644,6 +657,7 @@ final class DiffReviewModel {
             guard generation == loadGeneration else { return }
             self.log = log
         } catch {
+            guard !Task.isCancelled else { return }
             Self.logger.warning("failed to list Review targets: \(error.localizedDescription, privacy: .private)")
         }
     }
