@@ -87,6 +87,7 @@
 		F3BD1289731D87402FD19877 /* libUIHarnessCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 0A667281477E273A84962FFB /* libUIHarnessCore.a */; };
 		F9B05A666F6E7EB06AEC9C6D /* libUIHarnessCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 0A667281477E273A84962FFB /* libUIHarnessCore.a */; };
 		FA7F8D673CD75DA84FCA9FB6 /* ApplicationServices.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 88E65E8ECA13A38AF0177E85 /* ApplicationServices.framework */; };
+		FADF38D28ED56ECE9E2070D8 /* ChatDraftsScenario.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78C9EBC5D14CA6DA7D7FB4E3 /* ChatDraftsScenario.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -261,6 +262,7 @@
 		71D29E4DA91FB9B7A034A96F /* DriverScenarios.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriverScenarios.swift; sourceTree = "<group>"; };
 		71F1EC4E10AF7B9AAB3DAE76 /* WorktreeConversationScenario.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorktreeConversationScenario.swift; sourceTree = "<group>"; };
 		76B470189D106D4D8AC02BA9 /* Capture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capture.swift; sourceTree = "<group>"; };
+		78C9EBC5D14CA6DA7D7FB4E3 /* ChatDraftsScenario.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatDraftsScenario.swift; sourceTree = "<group>"; };
 		7905F385C5D72E876E0BAD64 /* OttamUITestCoordinator */ = {isa = PBXFileReference; includeInIndex = 0; path = OttamUITestCoordinator; sourceTree = BUILT_PRODUCTS_DIR; };
 		7CBB5B71DA7DCCCC67453AFB /* AppKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppKit.framework; path = System/Library/Frameworks/AppKit.framework; sourceTree = SDKROOT; };
 		7D74B8831E4E3EEEFAE8678A /* TranscriptMeasurementScenarios.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptMeasurementScenarios.swift; sourceTree = "<group>"; };
@@ -554,6 +556,7 @@
 				03951553F88CA04BFCB197DA /* AgentProfilesScenario.swift */,
 				4F3A63A220ACF1AC24F7A8C7 /* AgentUpdateScenarios.swift */,
 				FCB9854846424F99C271CC04 /* ChatBackgroundTasksScenario.swift */,
+				78C9EBC5D14CA6DA7D7FB4E3 /* ChatDraftsScenario.swift */,
 				F81116AE37412A844F9201B6 /* ChatNormalizedTranscriptScenario.swift */,
 				FD28AD307112BDFE60D8FC8E /* ChatRunFailureScenario.swift */,
 				905D20E549C5B1ED6DA256E1 /* ChatSubagentThreadsScenario.swift */,
@@ -1004,6 +1007,7 @@
 				320744BF2414F734981910BA /* AgentProfilesScenario.swift in Sources */,
 				B2BC7EC79775A3AA59465449 /* AgentUpdateScenarios.swift in Sources */,
 				BC784D6AC6076FD417066193 /* ChatBackgroundTasksScenario.swift in Sources */,
+				FADF38D28ED56ECE9E2070D8 /* ChatDraftsScenario.swift in Sources */,
 				D6253CEE9BE94E07FD44607E /* ChatNormalizedTranscriptScenario.swift in Sources */,
 				A5D4FB63BE1380955BC48A2E /* ChatRunFailureScenario.swift in Sources */,
 				3DDA96C1C2CED7C3D9036597 /* ChatSubagentThreadsScenario.swift in Sources */,

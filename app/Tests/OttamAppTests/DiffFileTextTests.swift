@@ -422,7 +422,7 @@ struct DiffFileTextTests {
         file.showComments(stage.comments(on: "A.swift"))
         #expect(gutter.commentedLines == [2...4])
         #expect(gutter.accessibilityValue() as? String == "Comments on lines 3 to 5")
-        chat.unstageComments([comment.id], in: ConversationID("a"))
+        chat.draft(for: ConversationID("a")).comments.removeAll()
         file.showComments(stage.comments(on: "A.swift"))
         #expect(gutter.commentedLines.isEmpty)
 

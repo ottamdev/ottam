@@ -13,6 +13,9 @@ struct MarkdownTextView: NSViewRepresentable {
     @Environment(\.appTypography) private var typography
 
     @Binding var markdown: String
+    /// Which draft `markdown` is. Another one starts with its own undo history
+    /// and the caret at its end.
+    let documentID: ObjectIdentifier
     @Binding var isFocused: Bool
     @Binding var measuredHeight: CGFloat
 
@@ -128,6 +131,7 @@ struct MarkdownTextView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         let coordinator = context.coordinator
+        let showsOtherDocument = coordinator.parent.documentID != documentID
         coordinator.parent = self
 
         guard let textView = coordinator.textView else { return }
@@ -146,7 +150,8 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.setAccessibilityLabel(placeholder)
         textView.setAccessibilityPlaceholderValue(placeholder)
 
-        if textView.string != markdown {
+        let replacesText = textView.string != markdown
+        if replacesText {
             let selection = textView.selectedRange()
             // A caret at the end stays at the end, so a picked command
             // completes the draft with the caret after it.
@@ -159,6 +164,15 @@ struct MarkdownTextView: NSViewRepresentable {
             let length = caretAtEnd ? 0 : min(selection.length, newLength - location)
             textView.setSelectedRange(NSRange(location: location, length: length))
             textView.needsDisplay = true
+        }
+        if replacesText || showsOtherDocument {
+            // Undo would edit ranges of the old text, which throws once the
+            // new text is shorter.
+            textView.breakUndoCoalescing()
+            coordinator.undoManager.removeAllActions()
+        }
+        if showsOtherDocument {
+            textView.setSelectedRange(NSRange(location: (markdown as NSString).length, length: 0))
         }
 
         coordinator.scheduleHeightMeasurement()
@@ -183,6 +197,8 @@ struct MarkdownTextView: NSViewRepresentable {
         fileprivate weak var textView: ComposerTextView?
         weak var scrollView: NSScrollView?
         var isApplyingExternalText = false
+        /// Its own, not the window's, so it can be cleared with the draft.
+        let undoManager = UndoManager()
         private var heightMeasurementScheduled = false
         private let measurementContentStorage = NSTextContentStorage()
         private let measurementLayoutManager = NSTextLayoutManager()
@@ -195,16 +211,25 @@ struct MarkdownTextView: NSViewRepresentable {
             measurementContentStorage.addTextLayoutManager(measurementLayoutManager)
             measurementTextContainer.lineFragmentPadding = 0
             measurementLayoutManager.textContainer = measurementTextContainer
+            super.init()
+            // A TextKit 2 text view sends no `textDidChange` for undo and redo.
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(publishText), name: name, object: undoManager
+                )
+            }
         }
 
-        func textDidChange(_ notification: Notification) {
-            guard !isApplyingExternalText,
-                  let textView = notification.object as? NSTextView
-            else { return }
+        func textDidChange(_ notification: Notification) { publishText() }
+
+        @objc private func publishText() {
+            guard !isApplyingExternalText, let textView else { return }
             parent.markdown = textView.string
             textView.needsDisplay = true
             scheduleHeightMeasurement()
         }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
 
         func textDidBeginEditing(_ notification: Notification) {
             updateFocus(true)

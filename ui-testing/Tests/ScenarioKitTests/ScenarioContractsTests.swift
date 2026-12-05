@@ -177,6 +177,7 @@ final class ScenarioContractsTests: XCTestCase {
                 "chat.run-failure",
                 "chat.transcript-history-recovery",
                 "chat.switch-keeps-place",
+                "chat.keeps-drafts",
                 "chat.delivery-mark-delivered",
                 "chat.pending-retry-resume",
                 "chat.auth-recovery",

@@ -18,6 +18,7 @@ public enum ScenarioRegistry {
             .chatRunFailure,
             .chatTranscriptHistoryRecovery,
             .chatSwitchKeepsPlace,
+            .chatKeepsDrafts,
             .chatDeliveryMarkDelivered,
             .chatPendingRetryResume,
             .chatAuthRecovery,

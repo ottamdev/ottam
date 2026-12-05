@@ -663,6 +663,7 @@ final class WorkspaceWindowSession {
                 )
             }
             chatWorkspace.draftCreatesWorktree = restored.chatWorktree ?? false
+            chatWorkspace.restoreNewChatSetup()
             didRestoreWorkingRoots = true
         }
     }
