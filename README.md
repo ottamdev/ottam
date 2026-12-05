@@ -53,10 +53,10 @@ updates itself from there. To work on Ottam, build it from source below.
 - **Notifications and attention.** Native notifications, sidebar marks and a
   Dock badge when an agent finishes or needs your input, with per-kind
   notification toggles in Settings.
-- **Delegation.** Agents can hand a task to another installed agent, and
-  background subagents (such as OpenCode's) appear the same way. Each child is
-  its own conversation, nested under its parent, and its report comes back to
-  the parent when it finishes.
+- **Delegation.** Agents can hand a task to another installed agent. Each
+  delegated child is its own conversation, nested under its parent, and its
+  report comes back to the parent when it finishes. An agent's own subagents
+  appear inline in the parent transcript and open in a Subagent tab.
 - **MCP servers.** Add MCP servers once in Settings and every agent gets them,
   including servers that need you to sign in.
 - **Usage.** Context-window and plan-usage gauges for the current agent.
