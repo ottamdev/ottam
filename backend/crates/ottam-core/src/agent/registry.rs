@@ -3968,9 +3968,10 @@ mod tests {
         let profile = registry
             .definition(&AgentId::new(CODEX_AGENT_ID))
             .expect("profile");
+        // The profile merges over core's own CODEX_CONFIG, if the test process has one.
         assert_eq!(
-            config(&profile),
-            serde_json::json!({"features": {"mcp_tool_list_changed": true}})
+            config(&profile)["features"]["mcp_tool_list_changed"],
+            serde_json::json!(true)
         );
 
         registry.publish_instance(super::super::AgentInstance {
