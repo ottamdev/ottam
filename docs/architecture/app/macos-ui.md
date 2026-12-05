@@ -217,7 +217,9 @@ spacing equals the card gap so cards stay apart at rest.
   while the chip waits and its first line still reads as cited
   (`DiffLineComments.swift`). Decided 2026-12-01: no inline threads.
 - Deliberate absence: no loader while the tools pane slides; Review joins
-  the pane with it.
+  the pane with it. Decided 2026-12-04: a load's result lands only once the
+  slide ends, because a large diff landing mid-slide stalls it
+  (`DiffReviewModel.readyToLand`).
 
 ## Agent Avatars
 

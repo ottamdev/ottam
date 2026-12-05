@@ -18,6 +18,7 @@ struct ConversationToolsColumn: View {
                     } else {
                         ConversationToolsPane(
                             conversation: conversation,
+                            isShown: session.isToolsPaneShown,
                             tools: session.tools,
                             workspace: session.workspace,
                             terminals: session.terminalWorkspace,
@@ -96,6 +97,7 @@ private struct ConversationToolPicker: View {
 /// A conversation's tools. See `docs/architecture/app/macos-ui.md`.
 struct ConversationToolsPane: View {
     let conversation: ConversationSummary
+    let isShown: Bool
     let tools: ConversationToolsStore
     let workspace: WorkspaceStore
     let terminals: TerminalWorkspaceModel
@@ -130,6 +132,7 @@ struct ConversationToolsPane: View {
                         for: project, in: id, isWorktree: conversation.workingRoot.worktree != nil
                     ),
                     sourceID: project.projectSourceID,
+                    isShown: isShown,
                     comments: DiffCommentStage(chat: chat, conversationID: id),
                     selectTarget: { tools.setReviewTarget($0, in: id) }
                 )
@@ -243,16 +246,32 @@ private struct TerminalStatusOverlay: View {
     }
 }
 
-/// Each time Review shows, it reloads behind the snapshot it has, which
-/// stays up until the new one lands.
+/// Each time Review shows, it reloads behind what it has, which stays up until
+/// the new diff lands. A hidden pane keeps its views, so showing it has to ask
+/// for the load.
 private struct ConversationReviewTool: View {
+    private struct LoadID: Hashable {
+        let sourceID: ProjectSourceID
+        let isShown: Bool
+    }
+
     @Bindable var model: DiffReviewModel
     let sourceID: ProjectSourceID
+    let isShown: Bool
     let comments: DiffCommentStage
     let selectTarget: (ReviewTarget) -> Void
 
     var body: some View {
         DiffReviewView(model: model, comments: comments, selectTarget: selectTarget)
-            .task(id: sourceID) { await model.load() }
+            .task(id: LoadID(sourceID: sourceID, isShown: isShown)) {
+                if model.hasSnapshot || model.errorText != nil {
+                    if isShown { await model.load() }
+                } else if !model.isLoading {
+                    // The first load runs in a hidden pane too, so the pane can
+                    // open with a diff, and outlives this task, so toggling the
+                    // pane never restarts it.
+                    model.refresh()
+                }
+            }
     }
 }

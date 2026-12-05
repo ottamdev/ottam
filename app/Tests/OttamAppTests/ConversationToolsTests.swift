@@ -370,6 +370,7 @@ struct ConversationToolsStoreTests {
             additions: 0, deletions: 0, files: [], untrackedFiles: [], omittedFiles: []
         )
         model.snapshot = shown
+        model.errorText = nil
         await model.load()
         #expect(model.snapshot == shown)
         #expect(model.errorText == nil)
@@ -381,6 +382,22 @@ struct ConversationToolsStoreTests {
         #expect(model.snapshot == nil)
         #expect(model.errorText != nil)
         #expect(model.refreshError == nil)
+    }
+
+    @Test("a load's result lands once the pane stops sliding")
+    func reviewWaitsForSlide() async throws {
+        let store = store()
+        let model = store.reviewModel(for: resolved("alpha"), in: first, isWorktree: false)
+        store.isPaneSliding = true
+        let load = model.refresh()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(model.isLoading)
+        #expect(model.errorText == nil)
+
+        store.isPaneSliding = false
+        await load.value
+        #expect(!model.isLoading)
+        #expect(model.errorText != nil)
     }
 
     @Test("only the Reviews shown last keep their diffs, and an older one keeps its target")

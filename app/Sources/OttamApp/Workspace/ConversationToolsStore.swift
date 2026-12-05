@@ -142,6 +142,9 @@ struct ConversationToolsState: Equatable {
 @MainActor @Observable
 final class ConversationToolsStore {
     private var states: [ConversationID: ConversationToolsState] = [:]
+    /// Whether the window's pane is sliding open or shut. The split view
+    /// controller sets it.
+    var isPaneSliding = false
     /// A tool that takes keyboard focus once its view mounts, asked for by
     /// Open Terminal, a tab click, and Show Next/Previous Tab. Anything else
     /// that changes the tabs or the pane's visibility, or switches
@@ -346,8 +349,14 @@ final class ConversationToolsStore {
             return model
         }
         let model = makeReviewModel(project, reviewTargets[id] ?? .initial(isWorktree: isWorktree))
+        model.readyToLand = { [weak self] in await self?.paneSlideEnd() }
         reviewModels[id] = model
         return model
+    }
+
+    /// A large diff that lands during a slide stalls it.
+    private func paneSlideEnd() async {
+        for await isSliding in Observations({ self.isPaneSliding }) where !isSliding { return }
     }
 
     /// Shows `target` in `id`'s Review, now and after a relaunch.

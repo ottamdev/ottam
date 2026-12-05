@@ -1,4 +1,5 @@
 import OttamBackendClient
+import OttamCore
 import Foundation
 import SwiftUI
 import Testing
@@ -776,6 +777,77 @@ struct WorkspaceWindowSessionTests {
                 #expect(split.splitView.arrangedSubviews[2].frame.width == width)
             }
             #expect(window.frame == frame)
+        }
+    }
+
+    /// Core never launches here, so each load fails, but it still counts.
+    @Test("Review loads once each time it shows: its pane reopened, its tab selected, or its conversation selected")
+    func reviewLoadsWhenShown() async throws {
+        try await withScratchWorkspace { id in
+            let session = session(id)
+            let controller = WorkspaceWindowController(session: session, registry: session.runtime.windows)
+            let window = try #require(controller.window)
+            let split = try #require((window.contentViewController as? WorkspaceShellViewController)?.split)
+            await settleStartup(session)
+            // Only a visible window slides its pane.
+            window.orderFront(nil)
+            defer { window.close() }
+            let alpha = project("alpha")
+            let first = conversation("first", in: alpha)
+            let second = conversation("second", in: alpha)
+            session.workspace.apply(detail: detail(session, projects: [alpha]), preferredProjectID: nil)
+            session.chatWorkspace.apply(conversations: [first, second])
+            let shown = first.conversationID
+            let model = session.tools.reviewModel(for: alpha.resolvedProject, in: shown, isWorktree: false)
+            /// Expects `change` to start `count` loads, and the pane to end up
+            /// `open`. The pause lets an extra load show itself.
+            @MainActor func expectLoads(
+                _ count: Int, open: Bool = true, line: Int = #line, _ change: () -> Void
+            ) async throws {
+                let expected = model.loadGeneration + count
+                change()
+                await settle {
+                    model.loadGeneration >= expected && !model.isLoading
+                        && split.toolsItem.isCollapsed != open && !session.tools.isPaneSliding
+                }
+                try await Task.sleep(for: .milliseconds(100))
+                #expect(model.loadGeneration == expected, "line \(line)")
+                #expect(split.toolsItem.isCollapsed != open, "line \(line)")
+            }
+
+            session.tools.show(.review, in: shown)
+            try await expectLoads(1) { session.chatWorkspace.selectedConversationID = shown }
+            #expect(model.errorText != nil)
+
+            // A failed Review keeps its error up, and hiding it loads nothing.
+            try await expectLoads(0, open: false) { session.toggleTools() }
+            #expect(model.errorText != nil)
+
+            let diff = CoreDiffSnapshot(
+                repoPath: "/tmp/alpha", branch: "main", ahead: 0, behind: 0,
+                additions: 0, deletions: 0, files: [], untrackedFiles: [], omittedFiles: []
+            )
+            model.snapshot = diff
+            model.errorText = nil
+
+            // A run that ends while the pane is hidden waits for it to show.
+            try await expectLoads(0, open: false) { session.chatWorkspace.didEndRun(shown) }
+            try await expectLoads(1) { session.toggleTools() }
+
+            try await expectLoads(0) { session.tools.show(.subagent, in: shown) }
+            try await expectLoads(1) { session.tools.select(.review, in: shown) }
+
+            session.tools.show(.review, in: second.conversationID)
+            try await expectLoads(0) { session.chatWorkspace.selectedConversationID = second.conversationID }
+            try await expectLoads(1) { session.chatWorkspace.selectedConversationID = shown }
+            #expect(model.snapshot == diff)
+
+            // A hidden Review without a diff loads one, to slide open with it.
+            try await expectLoads(0, open: false) { session.toggleTools() }
+            session.chatWorkspace.selectedConversationID = second.conversationID
+            await settle { !split.toolsItem.isCollapsed }
+            model.snapshot = nil
+            try await expectLoads(1, open: false) { session.chatWorkspace.selectedConversationID = shown }
         }
     }
 
