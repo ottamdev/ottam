@@ -181,6 +181,7 @@ struct SettingsView: View {
                 UpdateSettingsCard(
                     channel: channel,
                     bundleChannel: updater.bundleChannel,
+                    checkWaits: updater.channelCheckWaits,
                     onSelect: updater.selectChannel
                 )
             }

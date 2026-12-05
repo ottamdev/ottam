@@ -46,6 +46,7 @@ if [ "\$1" = api ]; then
   echo "\$2" >> "$public/api-calls"
   [ -z "\${STUB_API_FAIL:-}" ] || exit 1
   case "\$*" in
+    *releases/tags/edge*) find "$public/edge" -name '*.dmg' -mtime +14 -exec basename {} ';' ;;
     *releases\?*) [ ! -d "$public/edge" ] || { echo release; ls "$public/edge"; } ;;
     *workflow_runs*) git -C "$test_root/source" rev-parse HEAD ;;
     *) echo "\${STUB_PASSED_RUNS:-0}" ;;
@@ -61,7 +62,18 @@ case "\$2:\$3" in
     echo "\$*" > "$public/release-\$tag"
     cp "\$asset" "$public/\$(basename "\$asset")"
     ;;
-  upload:edge) cp "\$4" "$public/edge/" ;;
+  upload:edge)
+    # --clobber deletes the old asset first. feed-failures says how many feed
+    # uploads then fail.
+    name="\$(basename "\$4")"
+    rm -f "$public/edge/\$name"
+    failures="\$(cat "$public/feed-failures" 2>/dev/null || echo 0)"
+    if [ "\$name" = appcast.xml ] && [ "\$failures" -gt 0 ]; then
+      echo "\$((failures - 1))" > "$public/feed-failures"
+      exit 1
+    fi
+    cp "\$4" "$public/edge/"
+    ;;
   download:edge) cp "$public/edge/\$7" "\$9" ;;
   delete-asset:edge) rm "$public/edge/\$4" ;;
   *) exit 2 ;;
@@ -312,15 +324,24 @@ expect_status 0 "already has 26.11.0.2" edge --next
 ! grep -q '^commit=' "$test_root/output.log" || fail "an already published commit was picked"
 expect_status 65 "26.11.0.2 is not newer" edge "${edge_key[@]}"
 
-# The next one keeps archives the feed lists and deletes the rest.
-touch "$public/edge/Ottam-26.10.0.1.dmg"
+# A rerun of an older commit still picks the newest tested one.
 git -C "$source_repo" commit -q --allow-empty -m "another merge"
 expect_status 0 "commit=$(git -C "$source_repo" rev-parse HEAD)" \
-  edge --next --commit "$(git -C "$source_repo" rev-parse HEAD)"
-expect_status 0 "already has 26.11.0.2" edge --next --commit "$(git -C "$source_repo" rev-parse HEAD~1)"
+  edge --next --commit "$(git -C "$source_repo" rev-parse HEAD~1)"
+
+# A feed that won't upload leaves the previous one in place.
 make_archive 26.11.0.3 "$edge_feed"
+cp "$public/edge/appcast.xml" "$test_root/previous-feed.xml"
+echo 5 > "$public/feed-failures"
+expect_status 65 "couldn't upload the feed" edge "${edge_key[@]}"
+cmp -s "$public/edge/appcast.xml" "$test_root/previous-feed.xml" || fail "the previous edge feed wasn't restored"
+
+# A brief failure is retried. Only archives both old and off the feed go.
+echo 2 > "$public/feed-failures"
+touch "$public/edge/Ottam-26.10.0.2.dmg"
+touch -t 202601010000 "$public/edge/Ottam-26.10.0.1.dmg" "$public/edge/Ottam-26.11.0.2.dmg"
 expect_status 0 "Published 26.11.0.3 to the edge feed" edge "${edge_key[@]}"
-[ "$(LC_ALL=C ls "$public/edge" | tr '\n' ' ')" = "Ottam-26.11.0.2.dmg Ottam-26.11.0.3.dmg appcast.xml " ] ||
+[ "$(LC_ALL=C ls "$public/edge" | tr '\n' ' ')" = "Ottam-26.10.0.2.dmg Ottam-26.11.0.2.dmg Ottam-26.11.0.3.dmg appcast.xml " ] ||
   fail "wrong edge assets: $(ls "$public/edge")"
 
 echo "publish-release contract passed"

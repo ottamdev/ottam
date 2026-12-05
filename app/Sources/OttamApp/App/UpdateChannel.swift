@@ -30,6 +30,15 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
         self = channel
     }
 
+    /// Saves the channel a `SUFeedURL` default pointed at, unless the user has
+    /// already picked one.
+    static func adopt(feedOverride: URL?, defaults: UserDefaults = .standard) {
+        guard defaults.string(forKey: defaultsKey) == nil,
+              let channel = feedOverride.flatMap({ UpdateChannel(feedURL: $0.absoluteString) })
+        else { return }
+        defaults.set(channel.rawValue, forKey: defaultsKey)
+    }
+
     /// The channel a build with this feed follows. Nil for a test-feed build,
     /// which never leaves its feed.
     static func current(bundleFeed: String, defaults: UserDefaults = .standard) -> UpdateChannel? {

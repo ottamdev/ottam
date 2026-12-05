@@ -46,8 +46,8 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 90
     environment: edge
-    # One publication at a time. A newer commit replaces one still waiting. On
-    # the job, not the workflow, so a failed or skipped run never replaces it.
+    # One publication at a time, with at most one waiting. On the job, not the
+    # workflow, so a failed or skipped run never replaces the waiting one.
     concurrency:
       group: edge
       cancel-in-progress: false
@@ -59,13 +59,27 @@ jobs:
       # the full history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.next.outputs.commit }}
+          ref: main
           fetch-depth: 0
           persist-credentials: false
+      # Chosen again after the wait: the last run to queue isn't always the one
+      # with the newest commit.
+      - name: Check out the newest tested commit
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.next.outputs.commit }}
+        run: |
+          ./scripts/publish-edge.sh --next --commit "$COMMIT" > "$RUNNER_TEMP/next"
+          cat "$RUNNER_TEMP/next" >> "$GITHUB_OUTPUT"
+          commit="$(sed -n 's/^commit=//p' "$RUNNER_TEMP/next")"
+          [ -z "$commit" ] || git checkout --quiet --detach "$commit"
       - name: Install Rust stable
+        if: steps.pick.outputs.commit != ''
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
       - name: Import signing credentials
+        if: steps.pick.outputs.commit != ''
         env:
           DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
           DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
@@ -75,13 +89,15 @@ jobs:
         run: ./scripts/ci/import-signing-credentials.sh
 
       - name: Build, sign, notarize, and verify
+        if: steps.pick.outputs.commit != ''
         env:
           OTTAM_NOTARY_KEYCHAIN: ${{ env.RELEASE_KEYCHAIN }}
         run: ./scripts/release-app.sh --edge
 
-      # The Sparkle key and the write token reach the runner only after the
-      # build, which runs dependencies' build scripts.
+      # The build runs dependencies' build scripts, so it isn't given the Sparkle
+      # key or the write token.
       - name: Publish the archive and its appcast
+        if: steps.pick.outputs.commit != ''
         env:
           GH_TOKEN: ${{ github.token }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}

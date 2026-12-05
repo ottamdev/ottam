@@ -146,7 +146,8 @@ except where these differ (all 2026-12-04):
   edge its own Sparkle key if the shared one leaks or more people can merge.
 - **One rolling `edge` pre-release** holds the archives and the appcast, and
   `ottamdev/updates` only redirects the feed URL to it. A pre-release never
-  becomes `/releases/latest`. Archives are deleted once the feed drops them.
+  becomes `/releases/latest`. Archives stay at least two weeks, even off the
+  feed, because Sparkle may still install an update it offered earlier.
 - **Versions are `YY.M.N.B`**: the Cargo version on `main` plus its commit
   count, with no tag and no Cargo change. Sparkle ignores everything after a
   dash, so semver pre-releases would all compare equal. People see

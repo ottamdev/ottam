@@ -5,6 +5,8 @@ struct UpdateSettingsCard: View {
     let channel: UpdateChannel
     /// The channel this build was published to.
     let bundleChannel: UpdateChannel?
+    /// An update from the previous channel still waits for an answer.
+    let checkWaits: Bool
     let onSelect: (UpdateChannel) -> Void
 
     var body: some View {
@@ -23,7 +25,8 @@ struct UpdateSettingsCard: View {
     }
 
     private var subtitle: String {
-        switch (channel, bundleChannel) {
+        if checkWaits { return "Takes effect after you install or dismiss the waiting update." }
+        return switch (channel, bundleChannel) {
         case (.edge, _): "A new build after every change to Ottam. It may be less stable."
         case (.stable, .edge): "This edge build stays until a newer stable release is out."
         case (.stable, _): "Releases only."
