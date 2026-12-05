@@ -51,32 +51,36 @@ pub(super) fn rule_key(bundle_id: &str) -> String {
     bundle_id.trim().to_ascii_lowercase()
 }
 
-/// Ottam itself, `run-app.sh` instances (`dev.ottam.Ottam.dev.<id>`)
-/// included: no agent ever controls it.
+/// Any Ottam build. None takes a lasting rule.
 fn is_ottam(bundle_id: &str) -> bool {
     const OTTAM: &str = "dev.ottam.Ottam";
-    bundle_id.eq_ignore_ascii_case(OTTAM)
-        || bundle_id
-            .get(..OTTAM.len() + 1)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("dev.ottam.Ottam."))
+    bundle_id.eq_ignore_ascii_case(OTTAM) || has_prefix(bundle_id, "dev.ottam.Ottam.")
+}
+
+/// A `run-app.sh` instance, which has a core and home of its own.
+fn is_ottam_dev_build(bundle_id: &str) -> bool {
+    has_prefix(bundle_id, "dev.ottam.Ottam.dev.")
+}
+
+fn has_prefix(bundle_id: &str, prefix: &str) -> bool {
+    bundle_id
+        .get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 /// Terminal, iTerm2, Ghostty and Warp: text typed into a terminal is a
 /// shell command the harness never saw, so they start denied.
 fn is_default_denied(bundle_id: &str) -> bool {
-    const WARP: &str = "dev.warp.Warp";
     ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty"]
         .iter()
         .any(|terminal| bundle_id.eq_ignore_ascii_case(terminal))
-        || bundle_id
-            .get(..WARP.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(WARP))
+        || has_prefix(bundle_id, "dev.warp.Warp")
 }
 
 /// What the lasting rules say about a target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AppVerdict {
-    /// Ottam's own: never, whatever is stored.
+    /// The installed Ottam or this core's own app: never, whatever is stored.
     Ottam,
     DeniedByDefault,
     Denied,
@@ -103,6 +107,8 @@ impl ComputerUse {
 
     /// Restores the switch and the app rules before any request is read.
     pub(super) async fn install(&self, database: &Database) {
+        self.lock().own_app =
+            crate::mcp::app_for_pid(i64::from(std::process::id())).map(|app| app.bundle_id);
         let loaded = database
             .run("computerUse.load", |connection| {
                 Ok((
@@ -212,6 +218,9 @@ pub(super) struct ComputerUseDaemon {
     show_agent_cursor: bool,
     /// None until an app reports: the CLI and a spawned core never do.
     host: Option<HostReport>,
+    /// The bundle id of the app this core runs in. None outside an app, and
+    /// then no Ottam build can be controlled.
+    own_app: Option<String>,
     /// Lasting answers by bundle id (or [`DESKTOP_RULE`]), with when.
     app_rules: BTreeMap<String, (ComputerUseAppRuleKind, i64)>,
     revision: u64,
@@ -232,6 +241,7 @@ impl Default for ComputerUseDaemon {
             enabled: false,
             show_agent_cursor: true,
             host: None,
+            own_app: None,
             app_rules: BTreeMap::new(),
             revision: 0,
         }
@@ -242,7 +252,16 @@ impl ComputerUseDaemon {
     /// Ottam's own deny first, then a stored rule, then a default deny.
     pub(super) fn verdict(&self, key: &str) -> AppVerdict {
         if is_ottam(key) {
-            return AppVerdict::Ottam;
+            // An agent in the app this core runs in could answer its own cards.
+            let another_app = self
+                .own_app
+                .as_deref()
+                .is_some_and(|own| !own.eq_ignore_ascii_case(key));
+            return if is_ottam_dev_build(key) && another_app {
+                AppVerdict::Ask
+            } else {
+                AppVerdict::Ottam
+            };
         }
         match self.app_rules.get(&rule_key(key)) {
             Some((ComputerUseAppRuleKind::Allow, _)) => AppVerdict::Allowed,

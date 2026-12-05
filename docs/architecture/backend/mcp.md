@@ -192,11 +192,14 @@ app, whatever the harness's own permission mode
 - **Fail closed.** An unknown tool, a call naming nothing core can
   attribute, and `run_script` and the driver's admin tools are refused,
   never relayed unasked.
-- **Order.** Ottam's own bundle ids are never controlled. Next comes a
-  stored rule (`computerUse.setAppRule`), then the default deny for
-  Terminal, iTerm2, Ghostty and Warp, then an allow held for the current
-  run. Rules are kept by lowercased bundle id, because macOS matches bundle
-  ids in any case; storing or revoking one replaces every spelling. A call
+- **Order.** The installed Ottam and the app core runs in are never
+  controlled, because an agent there could answer its own cards. Any other
+  `run-app.sh` instance asks every turn and takes no stored rule, because it
+  runs agents of its own (decided 2026-12-04). For other apps a stored rule
+  (`computerUse.setAppRule`) comes next, then the default deny for Terminal,
+  iTerm2, Ghostty and Warp, then an allow held for the current run. Rules
+  are kept by lowercased bundle id, because macOS matches bundle ids in any
+  case; storing or revoking one replaces every spelling. A call
   that waited on a card checks every target again before it runs, so a
   deny stored meanwhile refuses it and an app whose allow was removed is
   asked about.
