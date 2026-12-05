@@ -5,7 +5,8 @@
 
 use super::calls::{self, CallOrigin, UpstreamEvents};
 use super::computer::{
-    computer_server_id, ComputerConsent, ComputerEndpoint, GrantFailureHook, COMPUTER_ROUTE,
+    computer_server_id, ComputerConsent, ComputerEndpoint, ComputerRoute, GrantFailureHook,
+    COMPUTER_ROUTE,
 };
 use super::config::McpServers;
 use super::ottam::{OttamEndpoint, OttamTools, OTTAM_ROUTE};
@@ -49,11 +50,10 @@ struct ProxyLink {
     sessions: McpSessions,
     /// Whether the `ottam` path is served, so every session is given it.
     ottam: std::sync::atomic::AtomicBool,
-    /// The `computer` path, given to sessions while a daemon is reported.
+    /// The `computer` path.
     computer: OnceLock<ComputerEndpoint>,
-    /// Whether the `computer` path is served: from the first reported
-    /// daemon on, so sessions that were given it get a clear error, not a
-    /// 404, while no daemon runs.
+    /// Whether the `computer` path is served, so every session is given it:
+    /// from launch whenever cua-driver is beside core, switch on or off.
     computer_served: std::sync::atomic::AtomicBool,
     /// One sync at a time, each reading the list once it holds this, so the
     /// last to run reflects every change already committed.
@@ -140,70 +140,102 @@ impl McpService {
         }
     }
 
-    /// Serve cua-driver's tools on the reserved `computer` path through
-    /// whichever daemon socket `sockets` holds, running `driver`. The path
-    /// is served from the first socket on, and given to sessions opened
-    /// while there is one. `on_grant_failure` runs when a call's result
-    /// shows a missing macOS grant, and `consent` admits each call's target
-    /// apps. Needs [`Self::attach_proxy`].
-    pub(crate) fn serve_computer(
+    /// Serve cua-driver's tools on the reserved `computer` path, running
+    /// `driver`, through whichever daemon socket `routes` holds. The path is
+    /// served and given to every session from now on when `driver` exists;
+    /// it lists tools only while the switch is on, and sessions hear when
+    /// that changes. `on_grant_failure` runs when a call's result shows a
+    /// missing macOS grant, and `consent` admits each call's target apps.
+    /// Needs [`Self::attach_proxy`].
+    pub(crate) async fn serve_computer(
         &self,
-        sockets: tokio::sync::watch::Receiver<Option<PathBuf>>,
+        routes: tokio::sync::watch::Receiver<ComputerRoute>,
         driver: PathBuf,
         on_grant_failure: GrantFailureHook,
         consent: Arc<dyn ComputerConsent>,
     ) {
-        self.serve_computer_endpoint(sockets, || {
+        self.serve_computer_endpoint(routes, || {
             ComputerEndpoint::new(driver, on_grant_failure, consent)
-        });
+        })
+        .await;
     }
 
     /// [`Self::serve_computer`] with no consent gate, for fixture tools.
     #[cfg(test)]
-    pub(crate) fn serve_computer_ungated(
+    pub(crate) async fn serve_computer_ungated(
         &self,
-        sockets: tokio::sync::watch::Receiver<Option<PathBuf>>,
+        routes: tokio::sync::watch::Receiver<ComputerRoute>,
         driver: PathBuf,
         on_grant_failure: GrantFailureHook,
     ) {
-        self.serve_computer_endpoint(sockets, || {
+        self.serve_computer_endpoint(routes, || {
             ComputerEndpoint::ungated(driver, on_grant_failure)
-        });
+        })
+        .await;
     }
 
-    fn serve_computer_endpoint(
+    async fn serve_computer_endpoint(
         &self,
-        mut sockets: tokio::sync::watch::Receiver<Option<PathBuf>>,
+        mut routes: tokio::sync::watch::Receiver<ComputerRoute>,
         endpoint: impl FnOnce() -> ComputerEndpoint,
     ) {
         let Some(proxy) = self.proxy.get() else {
             return;
         };
         let computer = proxy.computer.get_or_init(endpoint).clone();
-        let service = self.clone();
-        tokio::spawn(async move {
-            loop {
-                let socket = sockets.borrow_and_update().clone();
-                let socket = socket.filter(|_| {
-                    let present = computer.driver().is_file();
-                    if !present {
+        if !computer.driver().is_file() {
+            // No path; a daemon reported anyway means a broken bundle. The
+            // task keeps only the driver's path: the endpoint holds core's
+            // outbound sender, which must drop for core to exit.
+            let driver = computer.driver().to_path_buf();
+            tokio::spawn(async move {
+                loop {
+                    if routes.borrow_and_update().socket.is_some() {
                         tracing::warn!(
-                            driver = %computer.driver().display(),
+                            driver = %driver.display(),
                             "a computer-use daemon was reported, but cua-driver is not beside core"
                         );
                     }
-                    present
-                });
-                if socket.is_some() {
-                    service.serve_computer_route(&computer).await;
+                    if routes.changed().await.is_err() {
+                        break;
+                    }
                 }
-                computer.set_socket(socket).await;
+            });
+            return;
+        }
+        // Before returning, so sessions restored at launch are given it.
+        self.serve_computer_route(&computer).await;
+        let service = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let route = routes.borrow_and_update().clone();
+                let listed = computer.lists_tools();
+                computer.set_route(route).await;
+                // After the change, so the agents' re-list reads it.
+                if computer.lists_tools() != listed {
+                    service.computer_tools_changed();
+                }
                 tokio::select! {
-                    changed = sockets.changed() => if changed.is_err() { break },
+                    changed = routes.changed() => if changed.is_err() { break },
                     () = computer.closed().cancelled() => break,
                 }
             }
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn computer_socket(&self) -> Option<PathBuf> {
+        self.proxy.get()?.computer.get()?.socket()
+    }
+
+    /// Tell every session on the `computer` path to list its tools again.
+    fn computer_tools_changed(&self) {
+        if let Some(proxy) = self.proxy.get() {
+            proxy
+                .sessions
+                .routes()
+                .notify_tools_changed(&computer_server_id(), None);
+        }
     }
 
     /// Put the `computer` path on the proxy, once.
@@ -277,9 +309,8 @@ impl McpService {
             .collect();
         let ottam = proxy.ottam.load(std::sync::atomic::Ordering::Acquire);
         let mut computer = proxy
-            .computer
-            .get()
-            .is_some_and(ComputerEndpoint::is_available);
+            .computer_served
+            .load(std::sync::atomic::Ordering::Acquire);
         if servers.is_empty() && !ottam && !computer {
             return None;
         }

@@ -123,8 +123,8 @@ for Screen Recording only once Accessibility is granted (2026-12-03).
 macOS posts no grant change, and it caches TCC answers per process. So the app
 re-checks when it becomes active, and a changed grant restarts the daemon. The app's own Screen Recording check
 stays at its first answer, so while a daemon runs, its `check_permissions`
-reading is the one used. Agents may be offered the `computer`
-route only while the switch is on and the app has reported a live daemon. A
+reading is the one used. Agents see the `computer` route's tools only while
+the switch is on ([MCP](backend/mcp.md#computer-use)). A
 missing grant leaves the route up; calls fail and say why
 (`app/Sources/OttamApp/ComputerUse/ComputerUseController.swift`).
 

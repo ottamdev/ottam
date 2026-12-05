@@ -63,7 +63,7 @@ struct ComputerUseSettingsSection: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Agents in new chats can see and use other apps in the background, with a cursor of their own. Your pointer, keyboard and frontmost app stay yours.")
+                Text("Agents can see and use other apps in the background, with a cursor of their own. Your pointer, keyboard and frontmost app stay yours.")
                 if let error {
                     Text(error)
                         .foregroundStyle(.red)

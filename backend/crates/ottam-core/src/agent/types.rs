@@ -250,6 +250,8 @@ pub struct AgentDefinition {
     /// A plugin Ottam ships for this agent and loads into every launch,
     /// whatever the home.
     pub client_plugin: Option<ClientPlugin>,
+    /// JSON config Ottam passes in every launch, whatever the home.
+    pub launch_config: Option<LaunchConfig>,
     /// JSON settings Ottam keeps in a managed home, never in an
     /// existing setup.
     pub home_settings: &'static [HomeSetting],
@@ -348,6 +350,14 @@ pub struct HomeSetting {
     pub value: bool,
 }
 
+/// JSON an adapter reads from `variable`, merged over the value the setup or
+/// core's own environment already gives it, so the user's keys stay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchConfig {
+    pub variable: &'static str,
+    pub json: &'static str,
+}
+
 /// Files Ottam writes under `<agents root>/<harness>/plugins/<name>/`,
 /// and the variable that loads them: `"{dir}"` (quotes included) in
 /// `template` becomes that directory's path as a JSON string.
@@ -423,6 +433,7 @@ impl AgentDefinition {
             subagent_messages: SubagentMessageTools::default(),
             child_sessions: None,
             client_plugin: None,
+            launch_config: None,
             home_settings: &[],
             form_skip: FormSkip::Decline,
             sign_in_proof: SignInProof::Session,

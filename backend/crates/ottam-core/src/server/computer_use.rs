@@ -19,7 +19,7 @@ use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::AgentServer;
 use crate::core_error::CoreError;
-use crate::mcp::GrantFailureHook;
+use crate::mcp::{ComputerRoute, GrantFailureHook};
 use crate::storage::database::recorded_transaction;
 use crate::storage::repositories::{
     ComputerUseAppRuleRecord, ComputerUseAppRuleRepository, CoreSettingsRepository,
@@ -142,7 +142,7 @@ impl ComputerUse {
         }
     }
 
-    pub(super) fn subscribe(&self) -> watch::Receiver<Option<PathBuf>> {
+    pub(super) fn subscribe(&self) -> watch::Receiver<ComputerRoute> {
         self.lock().subscribe()
     }
 
@@ -211,9 +211,9 @@ fn broadcast(outbound: Option<&OutboundSink>, changed: Option<ComputerUseState>)
 /// the revision of the last `computerUse.stateChanged`.
 pub(super) struct ComputerUseDaemon {
     socket: Option<PathBuf>,
-    /// The socket the MCP proxy's `computer` route serves through: the
-    /// reported one while the switch is on, otherwise none.
-    route: watch::Sender<Option<PathBuf>>,
+    /// What the MCP proxy's `computer` route follows: the switch, and the
+    /// reported socket while it is on.
+    route: watch::Sender<ComputerRoute>,
     enabled: bool,
     show_agent_cursor: bool,
     /// None until an app reports: the CLI and a spawned core never do.
@@ -237,7 +237,7 @@ impl Default for ComputerUseDaemon {
     fn default() -> Self {
         Self {
             socket: None,
-            route: watch::Sender::new(None),
+            route: watch::Sender::new(ComputerRoute::default()),
             enabled: false,
             show_agent_cursor: true,
             host: None,
@@ -294,8 +294,8 @@ impl ComputerUseDaemon {
         self.socket.clone()
     }
 
-    /// Sees every change to the route's socket, latest value first.
-    pub(super) fn subscribe(&self) -> watch::Receiver<Option<PathBuf>> {
+    /// Sees every change to the route, latest value first.
+    pub(super) fn subscribe(&self) -> watch::Receiver<ComputerRoute> {
         self.route.subscribe()
     }
 
@@ -306,7 +306,10 @@ impl ComputerUseDaemon {
     }
 
     fn sync_route(&self) {
-        let route = self.socket.clone().filter(|_| self.route_available());
+        let route = ComputerRoute {
+            enabled: self.enabled,
+            socket: self.socket.clone().filter(|_| self.route_available()),
+        };
         self.route.send_if_modified(|current| {
             if *current == route {
                 return false;
@@ -537,37 +540,53 @@ mod tests {
         assert_eq!(daemon.socket(), None);
     }
 
+    fn route(enabled: bool, socket: Option<&str>) -> ComputerRoute {
+        ComputerRoute {
+            enabled,
+            socket: socket.and_then(path),
+        }
+    }
+
+    /// Only the switch and the socket reach the route: a change that only
+    /// bumps the revision (a grant report, the cursor, an app rule) does not.
     #[test]
     fn a_subscriber_sees_changes_but_not_repeats() {
         let mut daemon = ComputerUseDaemon::default();
         daemon.apply(true, true);
-        let mut sockets = daemon.subscribe();
-        assert!(!sockets.has_changed().unwrap());
+        let mut routes = daemon.subscribe();
+        assert!(!routes.has_changed().unwrap());
         daemon
             .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
             .unwrap();
-        assert!(sockets.has_changed().unwrap());
-        assert_eq!(*sockets.borrow_and_update(), path("/tmp/cu.sock"));
+        assert!(routes.has_changed().unwrap());
+        assert_eq!(*routes.borrow_and_update(), route(true, Some("/tmp/cu.sock")));
         daemon
             .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
             .unwrap();
-        assert!(!sockets.has_changed().unwrap());
+        let mut regranted = params(Some("/tmp/cu.sock"));
+        regranted.driver_version = Some("0.70.8".to_owned());
+        assert!(daemon.report(ConnectionId::Primary, regranted).unwrap().is_some());
+        assert!(daemon.apply(true, false).is_some());
+        assert!(daemon
+            .put_app_rule("com.example.app".to_owned(), Some((ComputerUseAppRuleKind::Allow, 1)))
+            .is_some());
+        assert!(!routes.has_changed().unwrap());
         daemon.report(ConnectionId::Primary, params(None)).unwrap();
-        assert_eq!(*sockets.borrow_and_update(), None);
+        assert_eq!(*routes.borrow_and_update(), route(true, None));
     }
 
     #[test]
     fn the_route_follows_the_switch() {
         let mut daemon = ComputerUseDaemon::default();
-        let mut sockets = daemon.subscribe();
+        let mut routes = daemon.subscribe();
         daemon
             .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
             .unwrap();
-        assert_eq!(*sockets.borrow_and_update(), None);
+        assert_eq!(*routes.borrow_and_update(), route(false, None));
         daemon.apply(true, true);
-        assert_eq!(*sockets.borrow_and_update(), path("/tmp/cu.sock"));
+        assert_eq!(*routes.borrow_and_update(), route(true, Some("/tmp/cu.sock")));
         daemon.apply(false, true);
-        assert_eq!(*sockets.borrow_and_update(), None);
+        assert_eq!(*routes.borrow_and_update(), route(false, None));
     }
 
     #[test]
