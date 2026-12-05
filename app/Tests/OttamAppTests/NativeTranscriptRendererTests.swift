@@ -2759,6 +2759,12 @@ struct NativeTranscriptRendererTests {
             "Intro **bold** and *italic* with `code`.\n\n- first\n- second",
             "Before ![alt](image.png) after.\n\n> quoted\n\n---",
             "```swift\nlet value = 1\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |",
+            // Plain text after a finished block starts its own block.
+            "Intro.\n\n## Section 21\n\nA long wrapped sentence",
+            "## Section\nText on the next line",
+            "One paragraph.\n \nAnother paragraph.",
+            "> quoted\n>\nText after the quote",
+            "Title\n===\nText on the next line",
         ]
 
         for source in fixtures {
