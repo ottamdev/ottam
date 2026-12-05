@@ -1556,15 +1556,26 @@ final class TranscriptTextItemView: NSView {
                     }
                 }
             }.value
-            // Open only if the view still shows the images that were vetted:
-            // while vetting ran it may have been reused (no slots), shown
-            // another block (other IDs), or had one of this block's images
-            // replaced. The same images again are the same preview.
-            guard let self,
-                  self.previewableSlots().map(\.quickLookImage) == candidates,
-                  let index = vetted.firstIndex(where: { $0.id == id })
-            else { return }
-            openImage(vetted, index) { [weak self] id in self?.windowFrame(ofImage: id) }
+            // Open from a run loop callout, not from this main-queue job.
+            // `makeKeyAndOrderFront` waits in a nested run loop while Quick
+            // Look loads the preview, and the main queue does not re-enter:
+            // opened from inside one of its jobs, the panel stalls about half
+            // a second, zooms in empty, and fills in half a second later.
+            // Attachment cards open straight from the click and never hit it.
+            RunLoop.main.perform { [weak self] in
+                MainActor.assumeIsolated {
+                    // Open only if the view still shows the images that were
+                    // vetted: while vetting ran it may have been reused (no
+                    // slots), shown another block (other IDs), or had one of
+                    // this block's images replaced. The same images again are
+                    // the same preview.
+                    guard let self,
+                          self.previewableSlots().map(\.quickLookImage) == candidates,
+                          let index = vetted.firstIndex(where: { $0.id == id })
+                    else { return }
+                    self.openImage(vetted, index) { [weak self] id in self?.windowFrame(ofImage: id) }
+                }
+            }
         }
         return true
     }
