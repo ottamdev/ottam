@@ -1,9 +1,10 @@
 //! Per-app consent for `computer` calls, whatever the harness's own
 //! permission mode (`docs/architecture/backend/mcp.md` § Computer Use).
 //!
-//! Ottam's own apps are never controlled. Otherwise a lasting rule answers,
-//! then a terminal's default deny, then an allow for this turn; only then
-//! does core ask, as a permission card only the user answers.
+//! The installed Ottam and the app this core runs in are never controlled.
+//! Otherwise a lasting rule answers, then a terminal's default deny, then an
+//! allow for this turn; only then does core ask, as a permission card only the
+//! user answers.
 
 use super::{AppVerdict, ComputerUse, DESKTOP_RULE};
 use crate::agent::{
@@ -223,6 +224,27 @@ impl ComputerUseGate {
             kind,
             outcome_label: Some(outcome),
         };
+        let mut options = vec![option(
+            ALLOW_TURN,
+            "Allow for this turn".into(),
+            HarnessPermissionOptionKind::AllowOnce,
+            "Allowed for this turn".into(),
+        )];
+        // An Ottam dev build runs agents of its own, so it asks every turn.
+        if !super::is_ottam(&target.key) {
+            options.push(option(
+                ALLOW_ALWAYS,
+                format!("Always allow {name}"),
+                HarnessPermissionOptionKind::AllowAlways,
+                format!("Allowed (always allow {name})"),
+            ));
+        }
+        options.push(option(
+            DENY,
+            "Don't allow".into(),
+            HarnessPermissionOptionKind::RejectOnce,
+            "Denied".into(),
+        ));
         let request = HarnessPermissionRequest {
             agent_id: origin.caller.agent_id.clone(),
             session_id: session_id.clone(),
@@ -237,26 +259,7 @@ impl ComputerUseGate {
                 "kind": "other",
                 "rawInput": {"app": name, "bundleId": target.key},
             }),
-            options: vec![
-                option(
-                    ALLOW_TURN,
-                    "Allow for this turn".into(),
-                    HarnessPermissionOptionKind::AllowOnce,
-                    "Allowed for this turn".into(),
-                ),
-                option(
-                    ALLOW_ALWAYS,
-                    format!("Always allow {name}"),
-                    HarnessPermissionOptionKind::AllowAlways,
-                    format!("Allowed (always allow {name})"),
-                ),
-                option(
-                    DENY,
-                    "Don't allow".into(),
-                    HarnessPermissionOptionKind::RejectOnce,
-                    "Denied".into(),
-                ),
-            ],
+            options,
             withdrawn: origin.cancelled.clone(),
             auto_approvable: false,
             consent_gate: true,

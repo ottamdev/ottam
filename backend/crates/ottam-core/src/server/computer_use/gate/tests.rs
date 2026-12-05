@@ -237,6 +237,46 @@ async fn ottam_and_terminals_fail_without_asking() {
 }
 
 #[tokio::test]
+async fn another_ottam_dev_build_asks_every_turn() {
+    const DEV_BUILD: &str = "dev.ottam.Ottam.dev.w1";
+    let fixture = Fixture::new(Some(ALLOW_TURN));
+    fixture.rules.lock().own_app = Some("dev.ottam.Ottam".into());
+    fixture.admit(&[(DEV_BUILD, "Ottam Dev")], false).await.unwrap();
+    let offered: Vec<_> = fixture.broker.asked.lock().unwrap()[0]
+        .options
+        .iter()
+        .map(|option| option.option_id.clone())
+        .collect();
+    assert_eq!(offered, [ALLOW_TURN, DENY]);
+    *fixture.runs.run.lock().unwrap() = Some("run-2");
+    fixture.admit(&[(DEV_BUILD, "Ottam Dev")], false).await.unwrap();
+    assert_eq!(fixture.broker.asks(), 2, "the next turn asks again");
+
+    let home = tempfile::tempdir().unwrap();
+    let database = Database::open_test_home(home.path().to_owned()).unwrap();
+    assert!(matches!(
+        fixture
+            .rules
+            .set_app_rule(&database, None, DEV_BUILD.into(), Some(ComputerUseAppRuleKind::Allow))
+            .await,
+        Err(super::super::SetAppRuleError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_dev_build_never_controls_itself_or_the_installed_ottam() {
+    let fixture = Fixture::new(Some(ALLOW_TURN));
+    fixture.rules.lock().own_app = Some("dev.ottam.Ottam.dev.w1".into());
+    for ottam in ["dev.ottam.Ottam.dev.w1", "DEV.OTTAM.OTTAM.DEV.W1", "dev.ottam.Ottam", "dev.ottam.Ottam.nightly"] {
+        let error = fixture.admit(&[(ottam, "Ottam")], false).await.unwrap_err();
+        assert_eq!(error, "Ottam can't be controlled.");
+    }
+    assert_eq!(fixture.broker.asks(), 0);
+    fixture.admit(&[("dev.ottam.Ottam.dev.w2", "Ottam Dev")], false).await.unwrap();
+    assert_eq!(fixture.broker.asks(), 1);
+}
+
+#[tokio::test]
 async fn the_desktop_asks_on_its_own() {
     let fixture = Fixture::new(Some(ALLOW_TURN));
     fixture.admit(&[], true).await.unwrap();
