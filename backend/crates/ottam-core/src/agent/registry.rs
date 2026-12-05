@@ -9,7 +9,8 @@ use super::types::{
     AgentPresentation, AgentRuntimeStatus, AgentSessionSelects, BinaryAdapter, BinaryArchive,
     BinaryArtifact, CancelPermissionBroker, ChildSessionTags, ClientPlugin, FormSkip,
     HarnessAdapter, HarnessAuthState, HarnessError, HarnessErrorKind, HarnessPermissionBroker,
-    HomeArgument, HomeSetting, HomeTarget, HomeVariable, McpConnections, RuntimeAvailability,
+    HomeArgument, HomeSetting, HomeTarget, HomeVariable, LaunchConfig, McpConnections,
+    RuntimeAvailability,
     RuntimeSource, SignInProof, SignInScope, SubagentFollowUpTool, SubagentHandbackTool,
     SubagentMessageTools, TerminalLoginReveal,
 };
@@ -1435,6 +1436,9 @@ impl AgentRegistry {
                 .environment
                 .push((plugin.variable.to_string(), value));
         }
+        if let Some(config) = definition.launch_config {
+            set_launch_config(&mut definition, config);
+        }
         let runtime = self.resolver.cached_runtime();
         let bin_dir = runtime.as_ref().and_then(ResolvedNodeRuntime::bin_dir);
         let login_path = self.resolver.login_path();
@@ -2459,6 +2463,31 @@ pub(crate) fn set_flag(arguments: &mut Vec<String>, flag: &str, value: Option<&s
 /// Merge Ottam's JSON config into the user's: objects merge key by key,
 /// arrays gain the entries they lack, and Ottam's scalars win. A user
 /// value that isn't a JSON object gives way to Ottam's.
+/// Merge `config` over the variable's value from the setup's environment,
+/// or else core's own.
+fn set_launch_config(definition: &mut AgentDefinition, config: LaunchConfig) {
+    let own = definition
+        .launch
+        .environment
+        .iter()
+        .rev()
+        .find(|(key, _)| key == config.variable)
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var(config.variable).ok());
+    let value = match own {
+        Some(own) => merge_json_config(&own, config.json),
+        None => config.json.to_owned(),
+    };
+    definition
+        .launch
+        .environment
+        .retain(|(key, _)| key != config.variable);
+    definition
+        .launch
+        .environment
+        .push((config.variable.to_owned(), value));
+}
+
 fn merge_json_config(own: &str, ours: &str) -> String {
     fn merge(own: &mut serde_json::Value, ours: serde_json::Value) {
         match (own, ours) {
@@ -2635,6 +2664,7 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             },
             child_sessions: None,
             client_plugin: None,
+            launch_config: None,
             home_settings: &[],
             form_skip: FormSkip::Decline,
             sign_in_proof: SignInProof::Session,
@@ -2682,6 +2712,13 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             subagent_messages: SubagentMessageTools::default(),
             child_sessions: None,
             client_plugin: None,
+            // Codex re-lists an MCP server's tools on `list_changed` only
+            // with this feature on, which Ottam's `computer` route needs.
+            // codex-acp passes `CODEX_CONFIG` to every thread.
+            launch_config: Some(LaunchConfig {
+                variable: "CODEX_CONFIG",
+                json: r#"{"features":{"mcp_tool_list_changed":true}}"#,
+            }),
             home_settings: &[],
             form_skip: FormSkip::Decline,
             sign_in_proof: SignInProof::Session,
@@ -2730,6 +2767,7 @@ fn push_test_definitions(definitions: &mut Vec<AgentDefinition>) {
             subagent_messages: SubagentMessageTools::default(),
             child_sessions: None,
             client_plugin: None,
+            launch_config: None,
             home_settings: &[],
             form_skip: FormSkip::Decline,
             sign_in_proof: SignInProof::Session,
@@ -2803,6 +2841,7 @@ fn test_binary_definition() -> Option<AgentDefinition> {
         subagent_messages: SubagentMessageTools::default(),
         child_sessions: None,
         client_plugin: None,
+        launch_config: None,
         home_settings: &[],
         form_skip: FormSkip::Decline,
         sign_in_proof: SignInProof::Session,
@@ -2938,6 +2977,7 @@ fn opencode_definition() -> AgentDefinition {
             profile_config: Some(r#"{"automations":false}"#),
             shell_environment: Some("OTTAM_SHELL_ENVIRONMENT"),
         }),
+        launch_config: None,
         // CLI commands such as `opencode auth login` otherwise reuse the one
         // background service registered under `$XDG_STATE_HOME/opencode`,
         // whatever database it opened, so a profile's sign-in could land in
@@ -3035,6 +3075,7 @@ fn omp_definition() -> AgentDefinition {
         subagent_messages: SubagentMessageTools::default(),
         child_sessions: None,
         client_plugin: None,
+        launch_config: None,
         home_settings: &[],
         // omp reads anything but `accept` with content as a dismissal
         // (`elicitFormFromAcpClient`).
@@ -3132,6 +3173,7 @@ fn agy_definition() -> AgentDefinition {
         subagent_messages: SubagentMessageTools::default(),
         child_sessions: None,
         client_plugin: None,
+        launch_config: None,
         home_settings: &[],
         form_skip: FormSkip::Decline,
         // agy sends no auth status, and a session with no credential fails
@@ -3898,6 +3940,62 @@ mod tests {
                 .expect("managed home");
             assert!(expected.is_dir(), "{agent_id} home created at launch");
         }
+    }
+
+    /// Codex re-lists MCP tools on `list_changed` in every launch, and a
+    /// setup's own `CODEX_CONFIG` keeps its keys.
+    #[test]
+    fn codex_launches_with_mcp_tool_list_changes_on() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let registry = AgentRegistry::with_components(
+            built_in_definitions(),
+            Arc::new(ReadyProbe),
+            Arc::new(FakeFactory::default()),
+        )
+        .with_home_policy(AgentHomePolicy {
+            root: root.path().to_path_buf(),
+        });
+        let config = |definition: &AgentDefinition| -> serde_json::Value {
+            let value = definition
+                .launch
+                .environment
+                .iter()
+                .find(|(key, _)| key == "CODEX_CONFIG")
+                .map(|(_, value)| value.clone())
+                .expect("CODEX_CONFIG");
+            serde_json::from_str(&value).expect("JSON")
+        };
+        let profile = registry
+            .definition(&AgentId::new(CODEX_AGENT_ID))
+            .expect("profile");
+        // The profile merges over core's own CODEX_CONFIG, if the test process has one.
+        assert_eq!(
+            config(&profile)["features"]["mcp_tool_list_changed"],
+            serde_json::json!(true)
+        );
+
+        registry.publish_instance(super::super::AgentInstance {
+            id: AgentId::new("codex.mine"),
+            harness_id: super::super::HarnessId(CODEX_AGENT_ID.into()),
+            label: "Codex — Your setup".into(),
+            home: super::super::HomeLayout::Existing {
+                path: "/fixture/.codex".into(),
+                environment: BTreeMap::from([(
+                    "CODEX_CONFIG".into(),
+                    Some(r#"{"model":"gpt-6","features":{"fast_mode":true}}"#.into()),
+                )]),
+            },
+        });
+        let mine = registry
+            .definition(&AgentId::new("codex.mine"))
+            .expect("existing");
+        assert_eq!(
+            config(&mine),
+            serde_json::json!({
+                "model": "gpt-6",
+                "features": {"fast_mode": true, "mcp_tool_list_changed": true},
+            })
+        );
     }
 
     /// OpenCode's profile is its database, config directory, and data and
