@@ -1976,21 +1976,19 @@ final class TranscriptTextItemView: NSView {
     }
 
     /// A retained overlay has compositor-owned opacity, but its backing pixels
-    /// must follow the current artifact and its final item geometry. Refreshing
-    /// the owner and every active surface in one AppKit display transaction
-    /// prevents an old glyph image from being composited over the new layout.
+    /// must follow the current artifact and its final item geometry. Marking
+    /// the owner and every active surface together has AppKit draw them in one
+    /// pass, so an old glyph image is never composited over the new layout.
+    /// Never draw here: that lays out the window, and streaming applies inside
+    /// a SwiftUI update.
     private func refreshRetainedFadeSurfaces() {
         guard !fadeOverlays.isEmpty else { return }
         debugFadeSurfaceRefreshCount += 1
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         needsDisplay = true
         for overlay in fadeOverlays.values {
             overlay.frame = bounds
             overlay.needsDisplay = true
         }
-        if window != nil { displayIfNeeded() }
-        CATransaction.commit()
     }
 
     private func finalizeFades() {
