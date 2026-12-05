@@ -184,12 +184,15 @@ impl McpService {
         };
         let computer = proxy.computer.get_or_init(endpoint).clone();
         if !computer.driver().is_file() {
-            // No path; a daemon reported anyway means a broken bundle.
+            // No path; a daemon reported anyway means a broken bundle. The
+            // task keeps only the driver's path: the endpoint holds core's
+            // outbound sender, which must drop for core to exit.
+            let driver = computer.driver().to_path_buf();
             tokio::spawn(async move {
                 loop {
                     if routes.borrow_and_update().socket.is_some() {
                         tracing::warn!(
-                            driver = %computer.driver().display(),
+                            driver = %driver.display(),
                             "a computer-use daemon was reported, but cua-driver is not beside core"
                         );
                     }
