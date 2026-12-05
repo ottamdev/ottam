@@ -22,7 +22,9 @@ mod upstream;
 mod tests;
 
 pub(crate) use calls::CallOrigin;
-pub(crate) use computer::{bundled_driver, ComputerConsent, ControlHold, GrantFailureHook};
+pub(crate) use computer::{
+    bundled_driver, ComputerConsent, ComputerRoute, ControlHold, GrantFailureHook,
+};
 pub(crate) use computer_use_target::{app_for_pid, Targets as ComputerTargets};
 pub(crate) use config::McpServers;
 pub(crate) use ottam::{OttamTools, DelegateRequest, DelegationTargets};

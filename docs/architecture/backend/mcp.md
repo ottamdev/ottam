@@ -42,7 +42,10 @@ whatever state the upstream is in.
 - **Token format:** 256 random bits in base64url, which can never start with
   `!`; Oh-My-Pi runs such header values as shell commands.
 - **Token scope and lifetime:** a token reaches only the paths its sessions
-  were given; adding or removing a server applies to new sessions only. It is
+  were given; adding or removing a server applies to new sessions only, since
+  ACP v1 cannot change a held session's servers. Computer use instead keeps
+  its route in every session and changes its tool list
+  ([Computer Use](#computer-use)). A token is
   bound to the session id and refused once the adapter restarts or drops the
   session, when the conversation is deleted, and at shutdown. Tokens are
   memory-only. A live token holds a lease on each slot its entries name.
@@ -142,12 +145,19 @@ stops or probes the daemon, per upstream's embedding contract. Core runs
 roots and the driver's update check and telemetry off. It stops that process
 when the socket changes or clears, and at shutdown.
 
-The route is offered to sessions only while the computer-use switch is on and
-a socket is reported, so a core with no app-hosted daemon (`ottam`,
-`inspect-core.sh --spawn`) never has it.
-Once served, the path stays for the life of core: a session given it while
-the daemon is gone gets an MCP error saying computer use is off, not a 404,
-and reaches the driver again when a daemon is back. Unlike `ottam`, the path
+Every session is given the route whenever cua-driver is beside core, switch
+on or off (2026-12-04), so turning the switch on reaches chats already open
+without reloading their sessions, which would end their background work. A
+core with no driver beside it (`target/debug`, `inspect-core.sh --spawn`)
+never has it. While the switch is off the route lists no tools. Each flip
+sends `list_changed`, after the route has changed, and agents re-list:
+Claude, OpenCode, Oh-My-Pi and Antigravity do so on their own, and Codex only
+with its `mcp_tool_list_changed` feature, which core turns on through
+`CODEX_CONFIG`.
+The route declares `listChanged`, which Claude needs before it re-lists or
+subscribes. While the switch is on, the driver's first full listing is kept,
+so a daemon restart sends no notice and still lists the tools; calls in the
+gap fail with an MCP error saying computer use is off. Unlike `ottam`, the path
 takes only tokens whose session was given it. An existing setup that defines
 its own `computer` server keeps it and is not given Ottam's. A server stored
 under a reserved name before it was reserved is never served and reports

@@ -380,12 +380,14 @@ impl AgentServer {
                         bridge.consent_runs(),
                         bridge.question_broker(),
                     );
-                    service.serve_computer(
-                        self.computer_use.subscribe(),
-                        driver,
-                        Self::computer_use_grant_failure_hook(outbound.clone()),
-                        Arc::new(gate),
-                    );
+                    service
+                        .serve_computer(
+                            self.computer_use.subscribe(),
+                            driver,
+                            Self::computer_use_grant_failure_hook(outbound.clone()),
+                            Arc::new(gate),
+                        )
+                        .await;
                 }
                 bridge.install_mcp(service.clone());
                 Some(proxy)

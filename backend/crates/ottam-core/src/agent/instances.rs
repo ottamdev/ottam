@@ -1,6 +1,7 @@
 use super::types::{
     AdapterPackage, AgentDefinition, AgentId, AgentLaunchSpec, AgentPresentation, ChildSessionTags,
-    ClientPlugin, FormSkip, HomeArgument, HomeSetting, HomeVariable, McpConnections, SignInProof,
+    ClientPlugin, FormSkip, HomeArgument, HomeSetting, HomeVariable, LaunchConfig, McpConnections,
+    SignInProof,
     SubagentMessageTools, TerminalLoginReveal,
 };
 use serde::{Deserialize, Serialize};
@@ -128,6 +129,7 @@ pub struct HarnessDefinition {
     pub subagent_messages: SubagentMessageTools,
     pub child_sessions: Option<ChildSessionTags>,
     pub client_plugin: Option<ClientPlugin>,
+    pub launch_config: Option<LaunchConfig>,
     pub home_settings: &'static [HomeSetting],
     pub form_skip: FormSkip,
     pub sign_in_proof: SignInProof,
@@ -150,6 +152,7 @@ impl HarnessDefinition {
             subagent_messages: definition.subagent_messages,
             child_sessions: definition.child_sessions,
             client_plugin: definition.client_plugin,
+            launch_config: definition.launch_config,
             home_settings: definition.home_settings,
             form_skip: definition.form_skip,
             sign_in_proof: definition.sign_in_proof,
@@ -172,6 +175,7 @@ impl HarnessDefinition {
             subagent_messages: self.subagent_messages,
             child_sessions: self.child_sessions,
             client_plugin: self.client_plugin,
+            launch_config: self.launch_config,
             home_settings: self.home_settings,
             form_skip: self.form_skip,
             sign_in_proof: self.sign_in_proof,
@@ -195,6 +199,7 @@ impl HarnessDefinition {
             subagent_messages: self.subagent_messages,
             child_sessions: self.child_sessions,
             client_plugin: self.client_plugin,
+            launch_config: self.launch_config,
             home_settings: self.home_settings,
             form_skip: self.form_skip,
             sign_in_proof: self.sign_in_proof,

@@ -6,7 +6,9 @@
 //! `cua-driver mcp --embedded --socket <socket>` process, shared by every
 //! session, relays calls to it; core starts that process on first use, and
 //! stops it when the socket changes, clears, or core shuts down. Without a
-//! socket, calls fail with [`unavailable_message`].
+//! socket, calls fail with [`unavailable_message`]. While the switch is off
+//! the route lists no tools, so a session opened then gets them when it
+//! turns on (`ComputerEndpoint::lists_tools`).
 //!
 //! Every call is resolved to the apps it acts on
 //! ([`super::computer_use_target`]) and passes [`ComputerConsent`] before
@@ -23,7 +25,7 @@ use ottam_protocol::McpServerID;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
     PaginatedRequestParams, ProgressNotificationParam, ProgressToken, ServerCapabilities,
-    ServerConfig,
+    ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, Peer, RoleServer};
@@ -196,8 +198,21 @@ struct Inner {
     next_connection: AtomicU64,
 }
 
+/// What the computer-use switch and the app's daemon give the route.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ComputerRoute {
+    /// The switch is on.
+    pub(crate) enabled: bool,
+    /// The daemon socket, while the switch is on and the app reports one.
+    pub(crate) socket: Option<PathBuf>,
+}
+
 #[derive(Default)]
 struct State {
+    enabled: bool,
+    /// The driver's tools, from its first full listing. The bundled driver
+    /// is fixed for core's life, so a daemon restart keeps them listed.
+    tools: Option<Vec<Tool>>,
     socket: Option<PathBuf>,
     /// Fires when `socket` changes, abandoning a start for the old one.
     socket_changed: CancellationToken,
@@ -246,21 +261,35 @@ impl ComputerEndpoint {
         &self.inner.driver
     }
 
-    /// Whether a daemon socket is reported, so sessions are given the path.
-    pub(crate) fn is_available(&self) -> bool {
-        self.inner.lock().socket.is_some()
+    /// Whether a listing now shows the driver's tools: while the switch is
+    /// on and a daemon is reported, or its tools were listed before. When
+    /// this changes, sessions are told their tool list changed.
+    pub(crate) fn lists_tools(&self) -> bool {
+        let state = self.inner.lock();
+        state.enabled && (state.socket.is_some() || state.tools.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn socket(&self) -> Option<PathBuf> {
+        self.inner.lock().socket.clone()
     }
 
     pub(crate) fn closed(&self) -> &CancellationToken {
         &self.inner.closed
     }
 
-    /// Relay to `socket` from now on. A changed or cleared socket stops the
-    /// running process; returns once it has been reaped.
-    pub(crate) async fn set_socket(&self, socket: Option<PathBuf>) {
+    /// Follow the switch, and relay to its socket from now on. A changed or
+    /// cleared socket stops the running process; returns once it has been
+    /// reaped.
+    pub(crate) async fn set_route(&self, route: ComputerRoute) {
+        let ComputerRoute { enabled, socket } = route;
         let live = {
             let mut state = self.inner.lock();
-            if self.inner.closed.is_cancelled() || state.socket == socket {
+            if self.inner.closed.is_cancelled() {
+                return;
+            }
+            state.enabled = enabled;
+            if state.socket == socket {
                 return;
             }
             state.socket = socket;
@@ -575,23 +604,50 @@ impl McpEndpoint for ComputerEndpoint {
         Some(&self.inner.server_id)
     }
 
+    /// Declares `listChanged`: agents re-list only when a server does, and
+    /// the switch changes the list of sessions already open.
     fn info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
+        )
     }
 
+    /// No tools while the switch is off; the driver's once it is on.
     fn list_tools(
         &self,
         _caller: McpCaller,
         request: Option<PaginatedRequestParams>,
     ) -> BoxFuture<'_, Result<ListToolsResult, ErrorData>> {
         Box::pin(async move {
+            let first_page = request.as_ref().is_none_or(|page| page.cursor.is_none());
+            {
+                let state = self.inner.lock();
+                if !state.enabled {
+                    return Ok(ListToolsResult::default());
+                }
+                if first_page {
+                    if let Some(tools) = &state.tools {
+                        return Ok(ListToolsResult::with_all_items(tools.clone()));
+                    }
+                    if state.socket.is_none() {
+                        return Ok(ListToolsResult::default());
+                    }
+                }
+            }
             let _turn = self.inner.relaying.lock().await;
             let upstream = self.upstream().await?;
-            upstream
+            let listed = upstream
                 .peer
                 .list_tools(request)
                 .await
-                .map_err(upstream_error)
+                .map_err(upstream_error)?;
+            if first_page && listed.next_cursor.is_none() {
+                self.inner.lock().tools = Some(listed.tools.clone());
+            }
+            Ok(listed)
         })
     }
 

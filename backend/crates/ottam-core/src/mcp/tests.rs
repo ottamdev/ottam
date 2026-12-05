@@ -1385,7 +1385,8 @@ mod proxied {
     use crate::mcp::secrets::MemorySecretStore;
     use crate::mcp::upstream::McpWorkspace;
     use crate::mcp::{
-        McpGrant, McpNotice, McpProxy, McpRuntime, McpServers, McpService, McpTokens, SessionGrant,
+        ComputerRoute, McpGrant, McpNotice, McpProxy, McpRuntime, McpServers, McpService,
+        McpTokens, SessionGrant,
     };
     use crate::storage::repositories::WorkspaceRepository;
     use crate::storage::Database;
@@ -1502,6 +1503,22 @@ mod proxied {
     impl Chat {
         async fn call(&self, tool: &str, arguments: serde_json::Value) -> Result<String, String> {
             self.call_with_meta(tool, arguments, None).await
+        }
+
+        /// Wait until the agent has heard `count` tool list changes.
+        async fn until_told(&self, count: usize) {
+            for _ in 0..200 {
+                if self.agent.list_changed.load(Ordering::SeqCst) >= count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("the agent never heard {count} tool list changes");
+        }
+
+        async fn tool_names(&self) -> Vec<String> {
+            let tools = self.client.peer().list_all_tools().await.expect("lists");
+            tools.into_iter().map(|tool| tool.name.to_string()).collect()
         }
 
         async fn call_with_meta(
@@ -1848,15 +1865,16 @@ mod proxied {
                 .is_some_and(|(_, names, _)| names.iter().any(|name| name == "computer"))
         }
 
-        /// Wait until sessions are given the `computer` path, or not.
-        async fn until_computer_offered(&self, offered: bool) {
+        /// Wait until the `computer` path relays to `socket`.
+        async fn until_computer_socket(&self, socket: Option<&str>) {
+            let socket = socket.map(PathBuf::from);
             for _ in 0..400 {
-                if self.computer_offered().await == offered {
+                if self.service.computer_socket() == socket {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            panic!("the computer path was never offered: {offered}");
+            panic!("the computer path never relayed to {socket:?}");
         }
 
         fn computer_served(&self) -> bool {
@@ -1868,26 +1886,46 @@ mod proxied {
         }
     }
 
-    /// The `computer` path is given to sessions only while the app reports a
-    /// daemon, and served from the first report on: a session that was given
-    /// it gets a clear error while the daemon is gone, and reaches a fresh
-    /// driver process once it is back.
-    #[tokio::test]
-    async fn the_computer_path_follows_the_reported_daemon() {
-        let harness = Harness::new().await;
-        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
-        let (hook, failures) = grant_failures();
-        harness.service.serve_computer_ungated(reported, fixture_binary(), hook);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(harness.entries(&harness.adapter, "alpha", "c0").await.is_none());
-        assert!(!harness.computer_served());
+    /// The switch on, relaying to `socket`.
+    fn on(socket: &str) -> ComputerRoute {
+        ComputerRoute {
+            enabled: true,
+            socket: Some(PathBuf::from(socket)),
+        }
+    }
 
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
-        harness.until_computer_offered(true).await;
+    /// The switch on while the app restarts its daemon.
+    fn daemon_gone() -> ComputerRoute {
+        ComputerRoute {
+            enabled: true,
+            socket: None,
+        }
+    }
+
+    /// Every session is given the `computer` path from the start, switch on
+    /// or off. Off, it lists no tools; a session opened then is told when the
+    /// switch turns on and lists the driver's tools, and told again when it
+    /// turns off. A daemon restart while on tells nobody and keeps the
+    /// tools: calls get a clear error until a fresh driver process is back.
+    #[tokio::test]
+    async fn the_computer_path_follows_the_switch() {
+        let harness = Harness::new().await;
+        let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
+        let (hook, failures) = grant_failures();
+        harness.service.serve_computer_ungated(reported, fixture_binary(), hook).await;
         assert!(harness.computer_served());
+        assert!(harness.computer_offered().await);
         let chat = harness.chat("computer", "alpha", "session-1").await;
-        let tools = chat.client.peer().list_all_tools().await.expect("lists");
-        assert!(tools.iter().any(|tool| tool.name == "echo"));
+        assert!(chat.tool_names().await.is_empty());
+        let error = chat
+            .call("echo", json!({"text": "hi"}))
+            .await
+            .expect_err("off");
+        assert!(error.contains("Computer use is off"), "{error}");
+
+        sockets.send_replace(on("/tmp/ottam-test/a.sock"));
+        chat.until_told(1).await;
+        assert!(chat.tool_names().await.iter().any(|name| name == "echo"));
         assert_eq!(
             chat.call("env", json!({"name": "CUA_DRIVER_RS_UPDATE_CHECK"}))
                 .await
@@ -1926,17 +1964,17 @@ mod proxied {
         );
         assert_eq!(failures.load(Ordering::SeqCst), 2);
 
-        sockets.send_replace(None);
-        harness.until_computer_offered(false).await;
-        assert!(harness.computer_served(), "a held session keeps the path");
+        sockets.send_replace(daemon_gone());
+        harness.until_computer_socket(None).await;
+        assert!(chat.tool_names().await.iter().any(|name| name == "echo"));
         let error = chat
             .call("echo", json!({"text": "hi"}))
             .await
             .expect_err("no daemon");
         assert!(error.contains("Computer use is off"), "{error}");
 
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/b.sock")));
-        harness.until_computer_offered(true).await;
+        sockets.send_replace(on("/tmp/ottam-test/b.sock"));
+        harness.until_computer_socket(Some("/tmp/ottam-test/b.sock")).await;
         assert_eq!(
             chat.call("echo", json!({"text": "hi"}))
                 .await
@@ -1945,31 +1983,34 @@ mod proxied {
         );
         let second = chat.call("pid", json!({})).await.expect("completes");
         assert_ne!(first, second, "a new socket starts a new driver process");
+        assert_eq!(chat.agent.list_changed.load(Ordering::SeqCst), 1, "a restart tells nobody");
+
+        sockets.send_replace(ComputerRoute::default());
+        chat.until_told(2).await;
+        assert!(chat.tool_names().await.is_empty());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(chat.agent.list_changed.load(Ordering::SeqCst), 2, "told once");
 
         harness.service.shutdown().await;
         harness.finish().await;
     }
 
     /// Only a token whose session was given the `computer` path reaches it,
-    /// even once a daemon is back; and an existing setup with its own
+    /// even with the switch on; and an existing setup with its own
     /// `computer` server is not given a second one.
     #[tokio::test]
     async fn the_computer_path_is_only_for_sessions_given_it() {
         let harness = Harness::new().await;
         harness.add(local("docs", &[])).await;
-        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
-        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0);
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
-        harness.until_computer_offered(true).await;
-        sockets.send_replace(None);
-        harness.until_computer_offered(false).await;
-        let (_late, names, authorization) = harness
-            .entries(&harness.adapter, "alpha", "late")
+        let (_early, names, authorization) = harness
+            .entries(&harness.adapter, "alpha", "early")
             .await
             .expect("entries");
-        assert_eq!(names, ["docs"]);
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/b.sock")));
-        harness.until_computer_offered(true).await;
+        assert_eq!(names, ["docs"], "opened before the path was served");
+        let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
+        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0).await;
+        sockets.send_replace(on("/tmp/ottam-test/a.sock"));
+        harness.until_computer_socket(Some("/tmp/ottam-test/a.sock")).await;
         let url = harness.proxy.sessions().server_url("computer");
         let (status, _, _) = super::post(
             &url,
@@ -2021,17 +2062,17 @@ mod proxied {
         .expect("writes driver");
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))
             .expect("executable");
-        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
-        harness.service.serve_computer_ungated(reported, driver, grant_failures().0);
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/hang.sock")));
-        harness.until_computer_offered(true).await;
+        let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
+        harness.service.serve_computer_ungated(reported, driver, grant_failures().0).await;
+        sockets.send_replace(on("/tmp/ottam-test/hang.sock"));
+        harness.until_computer_socket(Some("/tmp/ottam-test/hang.sock")).await;
         let chat = harness.chat("computer", "alpha", "session-1").await;
         let call = tokio::spawn(async move {
             let echoed = chat.call("echo", json!({"text": "hi"})).await;
             (chat, echoed)
         });
         tokio::time::sleep(Duration::from_millis(300)).await;
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/b.sock")));
+        sockets.send_replace(on("/tmp/ottam-test/b.sock"));
         let (_chat, echoed) = tokio::time::timeout(Duration::from_secs(5), call)
             .await
             .expect("well before the start timeout")
@@ -2046,10 +2087,10 @@ mod proxied {
     #[tokio::test]
     async fn cancelling_a_running_computer_call_ends_the_driver() {
         let harness = Harness::new().await;
-        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
-        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0);
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
-        harness.until_computer_offered(true).await;
+        let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
+        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0).await;
+        sockets.send_replace(on("/tmp/ottam-test/a.sock"));
+        harness.until_computer_socket(Some("/tmp/ottam-test/a.sock")).await;
         let stopped = harness.chat("computer", "alpha", "session-1").await;
         let other = harness.chat("computer", "alpha", "session-2").await;
         let first = other.call("pid", json!({})).await.expect("completes");
@@ -2119,19 +2160,20 @@ mod proxied {
             asking: Default::default(),
             answer: Default::default(),
         });
-        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
         harness
             .service
-            .serve_computer(reported, fixture_binary(), grant_failures().0, consent.clone());
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
-        harness.until_computer_offered(true).await;
+            .serve_computer(reported, fixture_binary(), grant_failures().0, consent.clone())
+            .await;
+        sockets.send_replace(on("/tmp/ottam-test/a.sock"));
+        harness.until_computer_socket(Some("/tmp/ottam-test/a.sock")).await;
         let chat = harness.chat("computer", "alpha", "session-1").await;
         let call = tokio::spawn(async move {
             let answered = chat.call("get_desktop_state", json!({})).await;
             (chat, answered)
         });
         consent.asking.notified().await;
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/b.sock")));
+        sockets.send_replace(on("/tmp/ottam-test/b.sock"));
         tokio::time::sleep(Duration::from_millis(300)).await;
         consent.answer.notify_one();
         let (_chat, answered) = tokio::time::timeout(Duration::from_secs(5), call)
@@ -2189,12 +2231,13 @@ mod proxied {
         }
         let harness = Harness::new().await;
         let consent = Arc::new(AskingConsent::default());
-        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
         harness
             .service
-            .serve_computer(reported, fixture_binary(), grant_failures().0, consent.clone());
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
-        harness.until_computer_offered(true).await;
+            .serve_computer(reported, fixture_binary(), grant_failures().0, consent.clone())
+            .await;
+        sockets.send_replace(on("/tmp/ottam-test/a.sock"));
+        harness.until_computer_socket(Some("/tmp/ottam-test/a.sock")).await;
         let chat = harness
             .chat_with(
                 "computer",
@@ -2291,10 +2334,10 @@ mod proxied {
     #[tokio::test]
     async fn a_daemon_without_a_driver_gets_no_computer_path() {
         let harness = Harness::new().await;
-        let (sockets, reported) = tokio::sync::watch::channel(None::<PathBuf>);
+        let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
         let missing = harness.roots.path().join("cua-driver");
-        harness.service.serve_computer_ungated(reported, missing, grant_failures().0);
-        sockets.send_replace(Some(PathBuf::from("/tmp/ottam-test/a.sock")));
+        harness.service.serve_computer_ungated(reported, missing, grant_failures().0).await;
+        sockets.send_replace(on("/tmp/ottam-test/a.sock"));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!harness.computer_offered().await);
         assert!(!harness.computer_served());
@@ -2835,6 +2878,52 @@ mod proxied {
             "{heard:?}"
         );
         subscription.cancel().await.expect("cancels");
+        harness.finish().await;
+    }
+
+    /// Claude Code hears tool changes only on a subscription, which the
+    /// `computer` path accepts because it declares `listChanged`.
+    #[tokio::test]
+    async fn a_2026_session_hears_the_computer_switch() {
+        let harness = Harness::new().await;
+        let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
+        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0).await;
+        let chat = harness
+            .chat_with(
+                "computer",
+                "alpha",
+                "s1",
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                },
+            )
+            .await;
+        let mut subscription = chat
+            .client
+            .peer()
+            .listen(SubscriptionFilter::builder().tools_list_changed().build())
+            .await
+            .expect("the proxy accepts the subscription");
+        assert_eq!(subscription.acknowledged().tools_list_changed, Some(true));
+        let listed = chat.client.peer().list_tools(None).await.expect("lists");
+        assert!(listed.tools.is_empty());
+
+        sockets.send_replace(on("/tmp/ottam-test/a.sock"));
+        let heard = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+            .await
+            .expect("hears in time")
+            .expect("the subscription stays open");
+        assert!(
+            matches!(
+                heard,
+                Some(ServerNotification::ToolListChangedNotification(_))
+            ),
+            "{heard:?}"
+        );
+        let listed = chat.client.peer().list_tools(None).await.expect("lists");
+        assert!(listed.tools.iter().any(|tool| tool.name == "echo"));
+        subscription.cancel().await.expect("cancels");
+        harness.service.shutdown().await;
         harness.finish().await;
     }
 
