@@ -459,6 +459,9 @@ final class ChatWorkspaceModel {
     /// Set by `restoreNewChatSetup`: until then the three above are defaults
     /// settling, which must not replace what an unsent message was saved with.
     @ObservationIgnored private var tracksNewChatSetup = false
+    /// New Chat's unsent message was written for a root this workspace no
+    /// longer offers. It waits until the user picks one or accepts the current.
+    private(set) var newChatRootIsMissing = false
     private(set) var draftWorktreeBranches: WorktreeBaseBranchesResult?
     private(set) var draftWorktreeBranchesSourceID: ProjectSourceID?
     private(set) var draftWorktreeBranchesLoading = false
@@ -2525,6 +2528,7 @@ final class ChatWorkspaceModel {
         // A send error was about the root it tried.
         if selected != draftWorkingRoot { errorText = nil }
         draftWorkingRoot = selected
+        if newChatRootIsMissing { acceptNewChatRoot() }
     }
 
     private func isValid(_ selection: WorkingRootSelection) -> Bool {
@@ -2550,6 +2554,7 @@ final class ChatWorkspaceModel {
         self.workspaceID = workspaceID
         if changedWorkspace {
             tracksNewChatSetup = false
+            newChatRootIsMissing = false
             transcriptCache.forgetAll()
             transcriptStore = ChatTranscriptStore()
             messageQueue = ChatMessageQueue.restored(from: defaults, workspaceID: workspaceID)
@@ -2597,6 +2602,8 @@ final class ChatWorkspaceModel {
                 selectedProject: projectSummary,
                 hasWorkspaceFiles: workspaceFiles != nil
             )
+            // The project it was written for may be back.
+            if newChatRootIsMissing { restoreNewChatSetup() }
         }
         if changedWorkspace {
             draftGeneration &+= 1
@@ -2843,7 +2850,10 @@ final class ChatWorkspaceModel {
         cancelDetailLoad()
         draftGeneration &+= 1
         // An unsent message keeps the worktree it was written for.
-        if draft(for: nil).isEmpty { resetDraftWorktreeForNewChat() }
+        if draft(for: nil).isEmpty {
+            resetDraftWorktreeForNewChat()
+            if newChatRootIsMissing { acceptNewChatRoot() }
+        }
         selectedConversationID = nil
         selectedDetail = nil
         selectReadyLandingEngineIfNeeded()
@@ -3159,6 +3169,8 @@ final class ChatWorkspaceModel {
         isSubmitting = true
         errorText = nil
         let messageID = UUID()
+        /// The chat a failure is reported in.
+        var target = selectedConversationID
         var awaitingRun: (message: QueuedMessage, conversationID: ConversationID)?
         do {
             // A follow-up the agent started on its own has no turn to steer
@@ -3254,6 +3266,7 @@ final class ChatWorkspaceModel {
                 drafts.moveNewChat(to: conversationID, workspaceID: workspaceID)
                 noteNewChatSetup()
             }
+            target = conversationID
             selectedConversationID = conversationID
             pendingStartConversationID = conversationID
             let run = try await backend.startConversationRun(
@@ -3295,14 +3308,11 @@ final class ChatWorkspaceModel {
             if let (conversationID, needs) = clearedSignIns {
                 mcpSignIn?.restoreNeeds(needs, for: conversationID)
             }
-            errorText = error.localizedDescription
             if let selectedConversationID {
                 await loadDetail(selectedConversationID, backend: backend)
-                // The reload cleared it, and it is why the message is still here.
-                if self.selectedConversationID == selectedConversationID {
-                    errorText = error.localizedDescription
-                }
             }
+            // After the reload, which clears it.
+            if selectedConversationID == target { errorText = error.localizedDescription }
             Self.logger.error("failed to submit Chat run: \(error.localizedDescription, privacy: .private)")
             return false
         }
@@ -3327,15 +3337,25 @@ final class ChatWorkspaceModel {
     }
 
     /// Puts back where New Chat's unsent message was to run, over what the
-    /// window restored, and keeps that saved with it from here on.
+    /// window restored, and keeps that saved with it from here on. A root that
+    /// is gone stays saved until the user settles on another.
     func restoreNewChatSetup() {
+        newChatRootIsMissing = false
         let draft = draft(for: nil)
         if !draft.isEmpty, let setup = draft.setup {
             selectDraftWorkingRoot(setup.workingRoot)
             draftCreatesWorktree = setup.createsWorktree
-            // A branch pick belongs to its project, which may be gone.
-            if draftWorkingRoot == setup.workingRoot { draftWorktreeBaseSelection = setup.worktreeBase }
+            guard draftWorkingRoot == setup.workingRoot else {
+                newChatRootIsMissing = true
+                return
+            }
+            draftWorktreeBaseSelection = setup.worktreeBase
         }
+        acceptNewChatRoot()
+    }
+
+    func acceptNewChatRoot() {
+        newChatRootIsMissing = false
         tracksNewChatSetup = true
         noteNewChatSetup()
     }
@@ -3611,8 +3631,16 @@ final class ChatWorkspaceModel {
             attachmentIDs: message.attachmentIDs,
             idempotencyKey: message.id.uuidString
         )
-        // A replay of a post whose run did start: only the answer was lost.
-        guard posted.input.status == .pending else { return true }
+        // A replay of a post whose run did start: only the answer was lost. If
+        // that run is still working, its own end drains the rest.
+        guard posted.input.status == .pending else {
+            guard let runID = posted.input.targetRunID else { return false }
+            let detail = try? await backend.getConversation(workspaceID: workspaceID, conversationID: conversationID)
+            let status = detail?.conversation.runs.first { $0.runID == runID }?.status
+            if let status, status != .queued, status != .running { return ChatMessageQueue.drains(after: status) }
+            // It may have ended since core answered.
+            return terminalRunIDs.contains(runID)
+        }
         await settleAlwaysAllowToolActions()
         pendingStartConversationID = conversationID
         defer { pendingStartConversationID = nil }
@@ -4087,7 +4115,7 @@ final class ChatWorkspaceModel {
         guard !backendHandlersRetired else { return }
         listChangedGeneration += 1
         let generation = listChangedGeneration
-        let drafted = drafts.savedConversationIDs(in: workspaceID)
+        let drafted = drafts.draftedConversationIDs(in: workspaceID)
         guard let list = try? await backend.listConversations(workspaceID: workspaceID),
               !backendHandlersRetired,
               self.workspaceID == workspaceID,
@@ -4384,7 +4412,7 @@ final class ChatWorkspaceModel {
             if let uninstalled { uninstalledEngineIDs = uninstalled }
             applyListedEngines(engines, onLoad: true, prepare: backend.prepareInBackground)
 
-            let drafted = drafts.savedConversationIDs(in: workspaceID)
+            let drafted = drafts.draftedConversationIDs(in: workspaceID)
             let conversations = try await backend.listConversations(workspaceID: workspaceID).conversations
             guard self.workspaceID == workspaceID, !Task.isCancelled else { return }
             forgetDrafts(of: drafted, missingFrom: conversations, workspaceID: workspaceID)

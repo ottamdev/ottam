@@ -417,6 +417,7 @@ struct SidebarView: View {
         case .looseChats:
             chatWorkspace.draftWorkingRoot = .workspaceFiles
         }
+        if chatWorkspace.newChatRootIsMissing { chatWorkspace.acceptNewChatRoot() }
         chatWorkspace.beginNewConversation(backend: backend)
     }
 

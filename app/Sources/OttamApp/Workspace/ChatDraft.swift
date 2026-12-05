@@ -48,28 +48,32 @@ final class ChatDraft {
     /// Nil for New Chat. Its first send makes the draft the created chat's.
     fileprivate(set) var conversationID: ConversationID?
 
-    var text: String { didSet { if text != oldValue { onChange() } } }
+    var text: String { didSet { if text != oldValue { onChange(false) } } }
     var attachments: [ConversationAttachment] {
-        didSet { if attachments != oldValue { onChange() } }
+        didSet { if attachments != oldValue { onChange(false) } }
     }
     /// Quote replies and line comments that go out ahead of the text.
-    var comments: [QuoteReply.Comment] { didSet { if comments != oldValue { onChange() } } }
+    var comments: [QuoteReply.Comment] { didSet { if comments != oldValue { onChange(false) } } }
     /// New Chat's only. Kept with its message, so the message cannot come back
     /// without the worktree it was written for.
-    @ObservationIgnored var setup: Setup? { didSet { if setup != oldValue { onChange() } } }
+    @ObservationIgnored var setup: Setup? { didSet { if setup != oldValue { onChange(false) } } }
     /// Taken by a send that core has not accepted yet. Saved with the rest, so
     /// a crash mid-send loses nothing.
     @ObservationIgnored private var sending: Contents?
 
     /// A problem with an image the reader may not have been there to see.
     var attachmentNotice: String?
+    /// Core deleted an image this was written about. The message waits until
+    /// the reader attaches another or accepts going without.
+    var isMissingImages = false
     /// Images still being normalized or uploaded.
     private(set) var pendingIngests = 0
     @ObservationIgnored private var ingestQueue: [PendingIngest] = []
     @ObservationIgnored private var ingestTask: Task<Void, Never>?
     /// Its chat was deleted: nothing more is saved, and late uploads go back.
     @ObservationIgnored fileprivate var isDiscarded = false
-    @ObservationIgnored fileprivate var onChange: () -> Void = {}
+    /// Passed whether to save at once rather than when typing pauses.
+    @ObservationIgnored fileprivate var onChange: (_ saveNow: Bool) -> Void = { _ in }
 
     fileprivate init(workspaceID: WorkspaceID?, conversationID: ConversationID?, saved: Saved) {
         self.workspaceID = workspaceID
@@ -111,7 +115,8 @@ final class ChatDraft {
         sending = nil
         if accepted {
             attachmentNotice = nil
-            onChange()
+            // A crash must not bring the sent message back as a draft.
+            onChange(true)
         } else {
             let restored = taken.followed(by: contents)
             text = restored.text
@@ -135,22 +140,20 @@ final class ChatDraft {
 
     /// Core deletes an unsent image after a day, whenever it next sweeps
     /// (`sweep_attachments`), so this runs when a draft is shown and again
-    /// before it is sent. False when one was gone: the message must not go out
-    /// without the image it was written about.
-    @discardableResult
-    func dropExpiredAttachments() -> Bool {
+    /// before it is sent.
+    func dropExpiredAttachments() {
         let kept = attachments.filter { FileManager.default.fileExists(atPath: $0.path) }
-        guard kept.count < attachments.count else { return true }
+        guard kept.count < attachments.count else { return }
         attachments = kept
-        attachmentNotice = "Images in this draft expired. Attach them again to send them."
-        return false
+        isMissingImages = true
     }
 
     /// Cards already on screen plus images still being normalized or uploaded.
     /// Counting only the former would let a ten-image drop start ten uploads
-    /// that `claim` then rejects as a batch, losing the whole message.
+    /// that `claim` then rejects as a batch, losing the whole message. Those of
+    /// a message on its way count too, since a refusal brings them back.
     var hasAttachmentRoom: Bool {
-        attachments.count + pendingIngests < ChatAttachmentIntake.maximumAttachmentsPerMessage
+        unsent.attachments.count + pendingIngests < ChatAttachmentIntake.maximumAttachmentsPerMessage
     }
 
     /// Holds a slot while a dropped item loads, so Return cannot submit before
@@ -196,7 +199,7 @@ final class ChatDraft {
             )
             // Checked after normalizing, because the payload's size is what
             // `claim` will weigh — not the source file's.
-            let total = attachments.reduce(0) { $0 + Int($1.byteCount) }
+            let total = unsent.attachments.reduce(0) { $0 + Int($1.byteCount) }
             guard total + payload.data.count <= ChatAttachmentIntake.maximumByteCountPerMessage else {
                 report("These images total more than one message can carry. Remove one and try again.", model: model)
                 return
@@ -212,6 +215,7 @@ final class ChatDraft {
                 await model.discardAttachment(attachment, workspaceID: workspaceID, backend: backend)
             } else {
                 attachments.append(attachment)
+                isMissingImages = false
                 report(nil, model: model)
             }
         } catch {
@@ -230,9 +234,8 @@ final class ChatDraft {
     }
 }
 
-/// A window's drafts, saved as they change so they outlast a relaunch. Each
-/// has its own key: two windows on one workspace overwrite each other only in
-/// the same chat.
+/// A window's drafts, saved as they change so they outlast a relaunch. Two
+/// windows on one chat keep a draft each, and the one edited last is saved.
 @MainActor
 final class ChatDraftStore: NSObject {
     private struct Key: Hashable {
@@ -240,7 +243,15 @@ final class ChatDraftStore: NSObject {
         let conversationID: ConversationID?
     }
 
+    private struct StorageSlot: Hashable {
+        let defaults: ObjectIdentifier
+        let key: String
+    }
+
     private static let newChatKey = "new"
+    /// The draft edited last for each slot, in any window. Only it may write
+    /// there: another window's pending save holds older text.
+    private static var lastEdited: [StorageSlot: ObjectIdentifier] = [:]
 
     private let defaults: UserDefaults
     private var drafts: [Key: ChatDraft] = [:]
@@ -270,9 +281,9 @@ final class ChatDraftStore: NSObject {
             .flatMap { defaults.data(forKey: Self.storageKey(workspaceID: $0, conversationID: conversationID)) }
             .flatMap { try? JSONDecoder().decode(ChatDraft.Saved.self, from: $0) }
         let draft = ChatDraft(workspaceID: workspaceID, conversationID: conversationID, saved: saved ?? .init())
-        draft.onChange = { [weak self, weak draft] in
+        draft.onChange = { [weak self, weak draft] saveNow in
             guard let self, let draft else { return }
-            self.scheduleSave(of: draft)
+            self.scheduleSave(of: draft, now: saveNow)
         }
         drafts[key] = draft
         return draft
@@ -282,11 +293,13 @@ final class ChatDraftStore: NSObject {
     /// over with anything typed or still uploading since.
     func moveNewChat(to conversationID: ConversationID, workspaceID: WorkspaceID) {
         guard let draft = drafts.removeValue(forKey: Key(workspaceID: workspaceID, conversationID: nil)) else { return }
-        defaults.removeObject(forKey: Self.storageKey(workspaceID: workspaceID, conversationID: nil))
         draft.conversationID = conversationID
         draft.setup = nil
         drafts[Key(workspaceID: workspaceID, conversationID: conversationID)] = draft
-        scheduleSave(of: draft)
+        // Under its new key before it leaves the old one.
+        scheduleSave(of: draft, now: true)
+        let newChat = slot(workspaceID: workspaceID, conversationID: nil)
+        if Self.lastEdited[newChat] == ObjectIdentifier(draft) { defaults.removeObject(forKey: newChat.key) }
     }
 
     /// Forgets a deleted chat's draft and returns the images it held.
@@ -301,23 +314,32 @@ final class ChatDraftStore: NSObject {
         return draft.unsent.attachments
     }
 
-    /// The chats with a saved draft.
-    func savedConversationIDs(in workspaceID: WorkspaceID) -> Set<ConversationID> {
-        save()
+    /// The chats with a draft, saved or only an upload so far.
+    func draftedConversationIDs(in workspaceID: WorkspaceID) -> Set<ConversationID> {
         let prefix = Self.storagePrefix(workspaceID)
-        return Set(
-            defaults.dictionaryRepresentation().keys
-                .filter { $0.hasPrefix(prefix) }
-                .map { String($0.dropFirst(prefix.count)) }
-                .filter { $0 != Self.newChatKey }
-                .map { ConversationID($0) }
+        let saved = defaults.dictionaryRepresentation().keys
+            .filter { $0.hasPrefix(prefix) }
+            .map { String($0.dropFirst(prefix.count)) }
+            .filter { $0 != Self.newChatKey }
+            .map { ConversationID($0) }
+        let open = drafts
+            .filter { $0.key.workspaceID == workspaceID && !$0.value.isEmpty }
+            .compactMap(\.key.conversationID)
+        return Set(saved).union(open)
+    }
+
+    private func slot(workspaceID: WorkspaceID, conversationID: ConversationID?) -> StorageSlot {
+        StorageSlot(
+            defaults: ObjectIdentifier(defaults),
+            key: Self.storageKey(workspaceID: workspaceID, conversationID: conversationID)
         )
     }
 
-    private func scheduleSave(of draft: ChatDraft) {
+    private func scheduleSave(of draft: ChatDraft, now: Bool) {
+        guard let workspaceID = draft.workspaceID else { return }
+        Self.lastEdited[slot(workspaceID: workspaceID, conversationID: draft.conversationID)] = ObjectIdentifier(draft)
         if !unsaved.contains(where: { $0 === draft }) { unsaved.append(draft) }
-        // At once, so a crash cannot bring a sent message back as a draft.
-        if draft.unsent.isEmpty { return save() }
+        if now || draft.unsent.isEmpty { return save() }
         guard saveTask == nil else { return }
         // Holds the store: its window may close before this runs.
         saveTask = Task {
@@ -332,11 +354,12 @@ final class ChatDraftStore: NSObject {
         saveTask = nil
         for draft in unsaved where !draft.isDiscarded {
             guard let workspaceID = draft.workspaceID else { continue }
-            let key = Self.storageKey(workspaceID: workspaceID, conversationID: draft.conversationID)
+            let slot = slot(workspaceID: workspaceID, conversationID: draft.conversationID)
+            guard Self.lastEdited[slot] == ObjectIdentifier(draft) else { continue }
             if draft.unsent.isEmpty {
-                defaults.removeObject(forKey: key)
+                defaults.removeObject(forKey: slot.key)
             } else if let data = try? JSONEncoder().encode(draft.saved) {
-                defaults.set(data, forKey: key)
+                defaults.set(data, forKey: slot.key)
             }
         }
         unsaved.removeAll()

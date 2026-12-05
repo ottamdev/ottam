@@ -66,17 +66,82 @@ struct ChatDraftTests {
         let next = ChatDraftStore(defaults: defaults)
         let restored = next.draft(workspaceID: workspace, conversationID: alpha)
         // The composer checks when it shows the draft, and again on a send.
-        #expect(!restored.dropExpiredAttachments())
+        restored.dropExpiredAttachments()
         #expect(restored.contents == ChatDraft.Contents(text: "a", attachments: [kept], comments: [comment]))
-        #expect(restored.attachmentNotice != nil)
+        #expect(restored.isMissingImages)
         #expect(next.draft(workspaceID: workspace, conversationID: nil).text == "new")
         #expect(next.draft(workspaceID: WorkspaceID("other"), conversationID: alpha).isEmpty)
 
         // Said once, not on every launch.
         next.save()
         let later = ChatDraftStore(defaults: defaults).draft(workspaceID: workspace, conversationID: alpha)
-        #expect(later.dropExpiredAttachments())
-        #expect(later.attachmentNotice == nil)
+        later.dropExpiredAttachments()
+        #expect(!later.isMissingImages)
+    }
+
+    @Test("of two windows on one chat, the one edited last is saved")
+    func twoWindows() async throws {
+        let first = ChatDraftStore(defaults: defaults)
+        let second = ChatDraftStore(defaults: defaults)
+        let mine = first.draft(workspaceID: workspace, conversationID: alpha)
+        let other = second.draft(workspaceID: workspace, conversationID: alpha)
+        mine.text = "one"
+        other.text = "two"
+        mine.text = "three"
+        first.save()
+        second.save()
+        #expect(ChatDraftStore(defaults: defaults).draft(workspaceID: workspace, conversationID: alpha).text == "three")
+
+        // Emptying one is an edit too: the other's pending save must not undo it.
+        other.text = "four"
+        mine.text = ""
+        second.save()
+        #expect(ChatDraftStore(defaults: defaults).draft(workspaceID: workspace, conversationID: alpha).isEmpty)
+    }
+
+    @Test("accepting a message saves what was typed since at once")
+    func acceptedWithMore() {
+        let store = ChatDraftStore(defaults: defaults)
+        let sending = store.draft(workspaceID: workspace, conversationID: nil)
+        sending.text = "sent"
+        _ = sending.beginSend()
+        sending.text = "more"
+        sending.endSend(accepted: true)
+        #expect(ChatDraftStore(defaults: defaults).draft(workspaceID: workspace, conversationID: nil).text == "more")
+        store.moveNewChat(to: beta, workspaceID: workspace)
+        let next = ChatDraftStore(defaults: defaults)
+        #expect(next.draft(workspaceID: workspace, conversationID: beta).text == "more")
+        #expect(next.draft(workspaceID: workspace, conversationID: nil).isEmpty)
+    }
+
+    @Test("images of a message on its way count toward the limit")
+    func sendingImagesCount() {
+        let draft = ChatDraftStore(defaults: defaults).draft(workspaceID: workspace, conversationID: alpha)
+        draft.attachments = (0..<ChatAttachmentIntake.maximumAttachmentsPerMessage).map {
+            attachment("\($0)", path: "/tmp/\($0).png")
+        }
+        _ = draft.beginSend()
+        #expect(!draft.hasAttachmentRoom)
+        draft.endSend(accepted: true)
+        #expect(draft.hasAttachmentRoom)
+    }
+
+    @Test("a message whose project is gone waits for a choice and keeps the old one until then")
+    func missingRoot() {
+        let gone = WorkingRootSelection.project(projectID: ProjectID("gone"), sourceID: ProjectSourceID("gone"))
+        let store = ChatDraftStore(defaults: defaults)
+        let draft = store.draft(workspaceID: workspace, conversationID: nil)
+        draft.text = "for the old project"
+        draft.setup = ChatDraft.Setup(workingRoot: gone, createsWorktree: true, worktreeBase: .current)
+        store.save()
+
+        let model = makeModel()
+        model.restoreNewChatSetup()
+        #expect(model.newChatRootIsMissing)
+        #expect(model.selectedDraft.setup?.workingRoot == gone)
+        model.acceptNewChatRoot()
+        #expect(!model.newChatRootIsMissing)
+        #expect(model.selectedDraft.setup?.workingRoot == model.draftWorkingRoot)
     }
 
     @Test("a send takes the message and leaves the composer free for the next one")
@@ -151,7 +216,11 @@ struct ChatDraftTests {
         store.draft(workspaceID: workspace, conversationID: alpha).text = "a"
         store.draft(workspaceID: workspace, conversationID: nil).text = "new"
         store.draft(workspaceID: WorkspaceID("other"), conversationID: beta).text = "b"
-        #expect(store.savedConversationIDs(in: workspace) == [alpha])
+        // An upload is a draft before it has anything to save.
+        store.draft(workspaceID: workspace, conversationID: beta).reserveIngest()
+        #expect(store.draftedConversationIDs(in: workspace) == [alpha, beta])
+        store.save()
+        #expect(ChatDraftStore(defaults: defaults).draftedConversationIDs(in: workspace) == [alpha])
     }
 
     @Test("a first message's draft moves to the chat it created")

@@ -218,6 +218,37 @@ private struct ChatRoundedComposer: View {
         model.canSubmit && draft.pendingIngests == 0 && !draft.contents.isEmpty
     }
 
+    private var lostItsRoot: Bool { draft.conversationID == nil && model.newChatRootIsMissing }
+
+    /// The first two hold the message until the reader acts on them or
+    /// dismisses them, which accepts it as it is now.
+    private var notice: (text: String, dismiss: () -> Void)? {
+        if lostItsRoot {
+            return (
+                "The folder this was written for isn't available. Choose another, or dismiss to use \(model.draftWorkingRootName).",
+                model.acceptNewChatRoot
+            )
+        }
+        if draft.isMissingImages {
+            return (
+                "Images in this draft expired. Attach them again, or dismiss to send without them.",
+                { draft.isMissingImages = false }
+            )
+        }
+        return draft.attachmentNotice.map { ($0, { draft.attachmentNotice = nil }) }
+    }
+
+    /// Whether the message still has the images and the project it was written
+    /// for. Not part of `canSend`, which would turn Send into Stop mid-run.
+    private func isAsWritten() -> Bool {
+        draft.dropExpiredAttachments()
+        guard !draft.isMissingImages, !lostItsRoot else {
+            NSSound.beep()
+            return false
+        }
+        return true
+    }
+
     // The canonical run, not `selectedLiveRun`: that one re-composes the whole
     // streamed reply on every read, and the composer only needs nil-ness.
     private var hasLiveRun: Bool { model.selectedCanonicalLiveRun != nil }
@@ -283,14 +314,14 @@ private struct ChatRoundedComposer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let notice = draft.attachmentNotice {
+            if let notice {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Label(notice, systemImage: "exclamationmark.triangle")
+                    Label(notice.text, systemImage: "exclamationmark.triangle")
                         .appFont(.callout)
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Dismiss", systemImage: "xmark") { draft.attachmentNotice = nil }
+                    Button("Dismiss", systemImage: "xmark", action: notice.dismiss)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
@@ -349,7 +380,7 @@ private struct ChatRoundedComposer: View {
                 }
                 .padding(.horizontal, Self.editorHorizontalPadding)
                 // The rows above bring their own bottom padding when present.
-                .padding(.top, attachments.isEmpty && comments.isEmpty && draft.attachmentNotice == nil ? 14 : 0)
+                .padding(.top, attachments.isEmpty && comments.isEmpty && notice == nil ? 14 : 0)
 
             HStack(spacing: 8) {
                 // While launch data streams in, the controls render as static
@@ -641,7 +672,7 @@ private struct ChatRoundedComposer: View {
     /// is client state, so it needs nothing from the adapter and every engine
     /// can accept a message at any time.
     private func send() {
-        guard canSend, draft.dropExpiredAttachments() else { return }
+        guard canSend, isAsWritten() else { return }
         if hasLiveRun, !followUpIsLive {
             // Deferred a turn, like the submit path beside it. Queueing empties
             // the draft, and an empty draft under a live run is the Stop
@@ -671,7 +702,7 @@ private struct ChatRoundedComposer: View {
     /// text view consumes the keystroke either way, so anything this declines to
     /// handle is a message the reader watched disappear into nothing.
     private func steer() {
-        guard canSend, draft.dropExpiredAttachments() else { return }
+        guard canSend, isAsWritten() else { return }
         // An engine that cannot steer keeps the queue on Return; declining here
         // is what stops Command-Return from silently queueing instead, which
         // would put the message somewhere the reader did not ask for.

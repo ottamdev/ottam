@@ -25,7 +25,8 @@ Ownership on the Swift side:
 
 A send takes the message out of the composer and puts it back if core refuses
 it. Once core has the message it never returns as a draft: if its run fails to
-start it waits in the queue, whose retry replays the post by idempotency key.
+start it waits in the queue, whose retry replays the post by idempotency key
+(`ChatWorkspaceModel.submit`).
 New Chat's draft keeps its working root and worktree choice. What the composer
 shows as attached is exactly what is submitted.
 
