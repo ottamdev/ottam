@@ -102,15 +102,11 @@ struct DiffFileTextTests {
     }
 
     /// A tall file inside an outer vertical scroll view, as Review's list holds it.
-    private func nestedFile(lines count: Int) throws -> (NSWindow, NSScrollView, DiffFileScrollView) {
-        let lines = (1...count).map { index in
-            #"{"kind": "context", "oldLine": \#(index), "newLine": \#(index), "content": "let value\#(index) = \#(String(repeating: "x", count: 120))"}"#
-        }
-        let json = #"{"path": "A.swift", "status": "modified", "additions": 0, "deletions": 0, "hunks": [{"kind": "diff", "header": "@@", "oldStart": 1, "oldLines": \#(count), "newStart": 1, "newLines": \#(count), "lines": [\#(lines.joined(separator: ","))]}]}"#
-        let text = DiffFileText(
-            file: try JSONDecoder().decode(CoreDiffFile.self, from: Data(json.utf8)),
-            typography: .builtIn
-        )
+    private func nestedFile(
+        lines count: Int,
+        length: Int = 120
+    ) throws -> (NSWindow, NSScrollView, DiffFileScrollView) {
+        let text = try contextText(lines: count, length: length)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
             styleMask: [.borderless],
@@ -129,6 +125,18 @@ struct DiffFileTextTests {
         file.show(text, path: "A.swift", finder: DiffFindController())
         window.layoutIfNeeded()
         return (window, outer, file)
+    }
+
+    /// Unchanged lines, each with `length` characters after its number.
+    private func contextText(lines count: Int, length: Int) throws -> DiffFileText {
+        let lines = (1...count).map { index in
+            #"{"kind": "context", "oldLine": \#(index), "newLine": \#(index), "content": "let value\#(index) = \#(String(repeating: "x", count: length))"}"#
+        }
+        let json = #"{"path": "A.swift", "status": "modified", "additions": 0, "deletions": 0, "hunks": [{"kind": "diff", "header": "@@", "oldStart": 1, "oldLines": \#(count), "newStart": 1, "newLines": \#(count), "lines": [\#(lines.joined(separator: ","))]}]}"#
+        return DiffFileText(
+            file: try JSONDecoder().decode(CoreDiffFile.self, from: Data(json.utf8)),
+            typography: .builtIn
+        )
     }
 
     private func wheel(dx: Int32, dy: Int32) throws -> NSEvent {
@@ -192,6 +200,35 @@ struct DiffFileTextTests {
         file.reflectScrolledClipView(clip)
         slide()
         #expect(clip.bounds.minX == 100 - inset)
+    }
+
+    @Test("a file that fits the pane keeps its text laid out while the pane is hidden, so it slides back in")
+    func hiddenPaneKeepsText() throws {
+        let (window, outer, file) = try nestedFile(lines: 4, length: 4)
+        defer { window.close() }
+        let viewport = try #require(file.textView.textLayoutManager?.textViewportLayoutController)
+        @MainActor func laidOutLength() -> Int {
+            guard let range = viewport.viewportRange else { return 0 }
+            return viewport.textLayoutManager?.offset(from: range.location, to: range.endLocation) ?? 0
+        }
+        #expect(laidOutLength() == file.textView.string.utf16.count)
+
+        // The slide shut hides the pane, then ends its live resize.
+        file.textView.viewWillStartLiveResize()
+        outer.isHidden = true
+        file.textView.viewDidEndLiveResize()
+        file.textView.needsLayout = true
+        window.layoutIfNeeded()
+        #expect(file.textView.visibleRect.isEmpty)
+        #expect(laidOutLength() == file.textView.string.utf16.count)
+
+        // A diff that grows while hidden comes back whole too.
+        let grown = try contextText(lines: 12, length: 4)
+        file.setFrameSize(NSSize(width: file.frame.width, height: grown.height))
+        file.show(grown, path: "A.swift", finder: DiffFindController())
+        file.textView.needsLayout = true
+        window.layoutIfNeeded()
+        #expect(laidOutLength() == file.textView.string.utf16.count)
     }
 
     @Test("each line's glyphs are drawn centered in its fixed height, where the gutter's numbers sit")

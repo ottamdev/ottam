@@ -280,6 +280,26 @@ final class DiffTextView: NSTextView {
         scrollView.keepingSidewaysOffset { super.viewDidEndLiveResize() }
     }
 
+    /// Where the visible text last began, once some has been visible.
+    private var visibleTop: CGFloat?
+
+    /// Hiding the tools pane lays its text out once more with nothing
+    /// visible, which keeps only a file's first line, and the slide back in
+    /// shows that until it ends. A window's height from where the reader was
+    /// stays laid out instead.
+    override func viewportBounds(for controller: NSTextViewportLayoutController) -> CGRect {
+        var bounds = super.viewportBounds(for: controller)
+        guard visibleRect.isEmpty else {
+            visibleTop = bounds.minY
+            return bounds
+        }
+        guard let visibleTop, let window else { return bounds }
+        let height = max(bounds.height, window.frame.height)
+        bounds.origin.y = max(0, min(visibleTop, frame.height - height))
+        bounds.size.height = height
+        return bounds
+    }
+
     /// A file leaving the window, collapsed or dropped by the lazy list, may
     /// be freed next, and the finder does not retain its client.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
