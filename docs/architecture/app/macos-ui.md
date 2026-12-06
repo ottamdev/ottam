@@ -24,6 +24,12 @@ hold UI state only; durable domain authority stays behind the Core protocol
   Justify any custom control against the system one it replaces.
 - Mirror stable user actions through focused commands and menus before adding
   toolbar-only controls. Keep debug and rebuild actions out of product menus.
+- Back and Forward (⌘[ / ⌘], the toolbar's navigational group) move through
+  the sidebar selections the user made in that window: conversations and
+  New Chat, never tools-pane tabs. Restoring a window, capture launches, and
+  Back/Forward themselves record nothing (`NavigationHistory`). Decided
+  2026-12-05: history is per window and in memory only, as in Finder, so a
+  relaunch restores the selection without its history.
 - Share status vocabulary (badges, progress, warnings) across surfaces. The
   one exception is a running turn's trailer, which shows the thread mark
   (`ThreadSpinner`) as the transcript's working state; controls and loading

@@ -6,6 +6,7 @@ import OSLog
 import SwiftUI
 
 extension NSToolbarItem.Identifier {
+    static let navigation = NSToolbarItem.Identifier("navigation")
     static let newChat = NSToolbarItem.Identifier("newChat")
     static let toggleTools = NSToolbarItem.Identifier("toggleTools")
     static let toolsTabs = NSToolbarItem.Identifier("toolsTabs")
@@ -68,6 +69,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         observeAppControl()
         observeRestorableState()
         observeToolbarValidation()
+        observeNavigation()
     }
 
     @available(*, unavailable)
@@ -291,6 +293,30 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         }
     }
 
+    /// Back and Forward enable from the history, segment by segment. The
+    /// group opts out of autovalidation, which would act on it as a whole.
+    private func observeNavigation() {
+        withObservationTracking {
+            guard !session.isClosed else { return }
+            applyNavigationState(
+                canGoBack: session.windowActions.canGoBack,
+                canGoForward: session.windowActions.canGoForward
+            )
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.observeNavigation()
+            }
+        }
+    }
+
+    func applyNavigationState(canGoBack: Bool, canGoForward: Bool) {
+        guard let group = window?.toolbar?.items.first(where: { $0.itemIdentifier == .navigation })
+            as? NSToolbarItemGroup, group.subitems.count == 2
+        else { return }
+        group.subitems[0].isEnabled = canGoBack
+        group.subitems[1].isEnabled = canGoForward
+    }
+
     private func observeRestorableState() {
         withObservationTracking {
             _ = session.restored
@@ -312,10 +338,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     /// the standard `toggleInspector:`, which collapses the split item
     /// directly: the pane's visibility belongs to the selected conversation.
     /// While the pane shows, its tabs fill the section over it, then Add Tool.
+    /// Back and Forward lead the content area, before the title, as in Finder.
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
             .flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator,
-            .flexibleSpace, .newChat, .toggleTools, .inspectorTrackingSeparator,
+            .navigation, .flexibleSpace, .newChat, .toggleTools, .inspectorTrackingSeparator,
         ]
     }
 
@@ -329,6 +356,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
         switch itemIdentifier {
+        case .navigation:
+            navigationItem(itemIdentifier)
         case .newChat:
             item(itemIdentifier, title: "New Chat", symbol: "plus", action: #selector(newChat(_:)))
         case .toggleTools:
@@ -372,6 +401,62 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         return item
     }
 
+    /// Back and Forward as one momentary segmented group, the system's
+    /// navigational item. It is the first to overflow when the window is
+    /// too narrow: ⌘[ and ⌘] still reach it, while New Chat and Tools do not
+    /// have another way in from the toolbar.
+    private func navigationItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem {
+        let titles = ["Back", "Forward"]
+        let group = NSToolbarItemGroup(
+            itemIdentifier: identifier,
+            images: zip(["chevron.left", "chevron.right"], titles).map { symbol, title in
+                NSImage(systemSymbolName: symbol, accessibilityDescription: title) ?? NSImage()
+            },
+            selectionMode: .momentary,
+            labels: titles,
+            target: self,
+            action: #selector(navigate(_:))
+        )
+        group.label = "Back/Forward"
+        group.isNavigational = true
+        group.visibilityPriority = .low
+        group.autovalidates = false
+        for (subitem, title) in zip(group.subitems, titles) {
+            subitem.toolTip = title
+            subitem.autovalidates = false
+        }
+        group.subitems.first?.isEnabled = session.windowActions.canGoBack
+        group.subitems.last?.isEnabled = session.windowActions.canGoForward
+        // In the overflow menu the group is a submenu of plain items, which
+        // `validateMenuItem` enables from the history.
+        let menu = NSMenu()
+        for (title, action) in [("Back", #selector(goBack(_:))), ("Forward", #selector(goForward(_:)))] {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            entry.target = self
+            menu.addItem(entry)
+        }
+        let menuForm = NSMenuItem(title: group.label, action: nil, keyEquivalent: "")
+        menuForm.submenu = menu
+        group.menuFormRepresentation = menuForm
+        return group
+    }
+
+    @objc private func navigate(_ sender: Any?) {
+        switch (sender as? NSToolbarItemGroup)?.selectedIndex {
+        case 0: session.windowActions.goBack()
+        case 1: session.windowActions.goForward()
+        default: break
+        }
+    }
+
+    @objc private func goBack(_ sender: Any?) {
+        session.windowActions.goBack()
+    }
+
+    @objc private func goForward(_ sender: Any?) {
+        session.windowActions.goForward()
+    }
+
     private func item(
         _ identifier: NSToolbarItem.Identifier,
         title: String,
@@ -409,6 +494,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         switch menuItem.action {
         case #selector(openTerminal(_:)): session.canOpenTerminal
         case #selector(openPlan(_:)): session.canOpenPlan
+        case #selector(goBack(_:)): session.windowActions.canGoBack
+        case #selector(goForward(_:)): session.windowActions.canGoForward
         default: true
         }
     }

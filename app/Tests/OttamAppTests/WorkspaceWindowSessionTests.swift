@@ -503,14 +503,14 @@ struct WorkspaceWindowSessionTests {
         #expect(session.tools.state(for: other.conversationID).tools == [.terminal(kept.id)])
     }
 
-    @Test("the toolbar holds the standard tracking items, New Chat, and Tools, sent to the window's actions")
+    @Test("the toolbar holds the standard tracking items, Back/Forward, New Chat, and Tools, sent to the window's actions")
     func toolbar() throws {
         let session = session()
         let controller = WorkspaceWindowController(session: session, registry: session.runtime.windows)
         let toolbar = try #require(controller.window?.toolbar)
         #expect(toolbar.items.map(\.itemIdentifier) == [
             .flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator,
-            .flexibleSpace, .newChat, .toggleTools, .inspectorTrackingSeparator,
+            .navigation, .flexibleSpace, .newChat, .toggleTools, .inspectorTrackingSeparator,
         ])
         #expect(!toolbar.allowsUserCustomization)
         #expect(toolbar.displayMode == .iconOnly)
@@ -533,6 +533,37 @@ struct WorkspaceWindowSessionTests {
         session.windowActions.toggleTools = { toggled = true }
         #expect(NSApp.sendAction(try #require(tools.action), to: tools.target, from: tools))
         #expect(toggled)
+
+        // Each segment enables on its own, from the history.
+        let navigation = try #require(
+            toolbar.items.first { $0.itemIdentifier == .navigation } as? NSToolbarItemGroup
+        )
+        #expect(navigation.isNavigational)
+        #expect(navigation.subitems.map(\.isEnabled) == [false, false])
+        let alpha = conversation("alpha", in: project("alpha"))
+        session.chatWorkspace.apply(conversations: [alpha])
+        session.chatWorkspace.select(alpha.conversationID, backend: session.diffModel)
+        controller.applyNavigationState(
+            canGoBack: session.windowActions.canGoBack, canGoForward: session.windowActions.canGoForward
+        )
+        #expect(navigation.subitems.map(\.isEnabled) == [true, false])
+        var wentBack = false
+        session.windowActions.goBack = { wentBack = true }
+        navigation.selectedIndex = 0
+        #expect(NSApp.sendAction(try #require(navigation.action), to: navigation.target, from: navigation))
+        #expect(wentBack)
+
+        // Overflowed, the group is a submenu validated from the same history.
+        let overflow = try #require(navigation.menuFormRepresentation?.submenu)
+        overflow.update()
+        #expect(overflow.items.map(\.title) == ["Back", "Forward"])
+        #expect(overflow.items.map(\.isEnabled) == [true, false])
+        var wentForward = false
+        session.windowActions.goForward = { wentForward = true }
+        wentBack = false
+        overflow.performActionForItem(at: 0)
+        #expect(wentBack)
+        #expect(!wentForward)
     }
 
     @Test("toolbar items revalidate when their state changes without an event")
@@ -1074,12 +1105,18 @@ struct WorkspaceWindowSessionTests {
             #expect(pane.frame.width <= WorkspaceSplitViewController.toolsDefaultWidth(splitWidth: split.splitView.bounds.width))
             #expect(pane.frame.maxX <= split.splitView.bounds.width)
             #expect(pane.frame.minX - sidebar.frame.maxX >= split.mainItem.minimumThickness)
-            // None overflow; the tracking separators are never visible items.
+            // None overflow but Back/Forward, which ⌘[ and ⌘] still reach and
+            // which yields first at the minimum width. The tracking
+            // separators are never visible items.
             let separators: [NSToolbarItem.Identifier] = [.sidebarTrackingSeparator, .inspectorTrackingSeparator]
+            let visible = toolbar.visibleItems?.map(\.itemIdentifier) ?? []
             #expect(
-                toolbar.visibleItems?.map(\.itemIdentifier)
-                    == toolbar.items.map(\.itemIdentifier).filter { !separators.contains($0) }
+                visible.filter { $0 != .navigation }
+                    == toolbar.items.map(\.itemIdentifier).filter { !separators.contains($0) && $0 != .navigation }
             )
+            if width > WorkspaceShellViewController.minimumSize.width {
+                #expect(visible.contains(.navigation))
+            }
         }
     }
 

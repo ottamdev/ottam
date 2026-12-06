@@ -627,6 +627,14 @@ final class ChatWorkspaceModel {
 
     var selectedConversationID: ConversationID?
 
+    /// Back and Forward over the places the user picked in this window. In
+    /// memory only: a relaunch restores the selection, not its history.
+    private(set) var navigationHistory = NavigationHistory<SidebarSelection>()
+
+    var currentPlace: SidebarSelection {
+        selectedConversationID.map(SidebarSelection.conversation) ?? .newChat
+    }
+
     /// The agent a new chat starts on, saved across launches. Only a pick in
     /// a new chat changes it: opening or switching an existing chat never does.
     var draftEngineID: EngineID? {
@@ -2618,6 +2626,7 @@ final class ChatWorkspaceModel {
             conversations = []
             selectedDetail = nil
             selectedConversationID = nil
+            navigationHistory.clear()
             errorText = nil
             noticeText = nil
             invalidateDraftWorktreeBranches()
@@ -2719,7 +2728,10 @@ final class ChatWorkspaceModel {
         await load(workspaceID: workspaceID, backend: backend)
     }
 
-    func select(_ conversationID: ConversationID, backend: DiffReviewModel) {
+    /// - Parameter recordsHistory: false for selections the user did not
+    ///   make here, such as restoring the window or Back and Forward.
+    func select(_ conversationID: ConversationID, backend: DiffReviewModel, recordsHistory: Bool = true) {
+        if recordsHistory { navigationHistory.visit(from: currentPlace, to: .conversation(conversationID)) }
         composerFocusHandoff = false
         transcriptLoadError = nil
         // Switching sessions lands on the destination immediately: drop the outgoing
@@ -2844,7 +2856,8 @@ final class ChatWorkspaceModel {
         }
     }
 
-    func beginNewConversation(backend: DiffReviewModel) {
+    func beginNewConversation(backend: DiffReviewModel, recordsHistory: Bool = true) {
+        if recordsHistory { navigationHistory.visit(from: currentPlace, to: .newChat) }
         composerFocusHandoff = false
         showDraftTranscript()
         cancelDetailLoad()
@@ -2861,6 +2874,41 @@ final class ChatWorkspaceModel {
         noticeText = nil
         Task {
             await reconcilePermissionRegistration(backend: backend, focused: true)
+        }
+    }
+
+    // MARK: - Back and Forward
+
+    var canGoBack: Bool {
+        navigationHistory.canGoBack(from: currentPlace, isValid: isNavigable)
+    }
+
+    var canGoForward: Bool {
+        navigationHistory.canGoForward(from: currentPlace, isValid: isNavigable)
+    }
+
+    func goBack(backend: DiffReviewModel) {
+        guard let place = navigationHistory.back(from: currentPlace, isValid: isNavigable) else { return }
+        navigate(to: place, backend: backend)
+    }
+
+    func goForward(backend: DiffReviewModel) {
+        guard let place = navigationHistory.forward(from: currentPlace, isValid: isNavigable) else { return }
+        navigate(to: place, backend: backend)
+    }
+
+    /// A conversation archived or deleted since it was visited is skipped.
+    private func isNavigable(_ place: SidebarSelection) -> Bool {
+        switch place {
+        case .newChat: true
+        case .conversation(let id): conversations.contains { $0.conversationID == id }
+        }
+    }
+
+    private func navigate(to place: SidebarSelection, backend: DiffReviewModel) {
+        switch place {
+        case .newChat: beginNewConversation(backend: backend, recordsHistory: false)
+        case .conversation(let id): select(id, backend: backend, recordsHistory: false)
         }
     }
 
@@ -3047,6 +3095,7 @@ final class ChatWorkspaceModel {
             lastEventSequenceByRun.removeValue(forKey: runID)
         }
         conversations.removeAll { $0.conversationID == conversationID }
+        navigationHistory.prune { $0 == .conversation(conversationID) }
         let unsentAttachments = drafts.discard(conversationID, workspaceID: workspaceID)
         didDeleteConversation(conversationID)
         transcriptCache.forget(conversationID)

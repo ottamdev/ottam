@@ -344,6 +344,14 @@ final class WorkspaceWindowSession {
             commandLogger.info("new chat action invoked")
             chatWorkspace.beginNewConversation(backend: diffModel)
         }
+        windowActions.goBack = { [weak self] in
+            guard let self else { return }
+            chatWorkspace.goBack(backend: diffModel)
+        }
+        windowActions.goForward = { [weak self] in
+            guard let self else { return }
+            chatWorkspace.goForward(backend: diffModel)
+        }
 #if DEBUG
         windowActions.rebuildAndRelaunch = { [weak self] in
             guard let self else { return }
@@ -440,7 +448,7 @@ final class WorkspaceWindowSession {
             restored.conversationID = ""
             return
         }
-        chatWorkspace.select(conversationID, backend: diffModel)
+        chatWorkspace.select(conversationID, backend: diffModel, recordsHistory: false)
     }
 
     /// Selects a conversation from outside the window, as a banner click
