@@ -24,6 +24,8 @@ final class OttamWindowActions {
     var openTerminal: () -> Void = {}
     var selectAdjacentTool: (Int) -> Void = { _ in }
     var newChat: () -> Void = {}
+    var goBack: () -> Void = {}
+    var goForward: () -> Void = {}
 #if DEBUG
     var rebuildAndRelaunch: () -> Void = {}
 #endif
@@ -38,6 +40,8 @@ final class OttamWindowActions {
     var canOpenTerminal: Bool { session?.canOpenTerminal ?? false }
     var canSelectAdjacentTool: Bool { session?.canSelectAdjacentTool ?? false }
     var canRemoveProject: Bool { session?.contextProjectID != nil }
+    var canGoBack: Bool { session?.chatWorkspace.canGoBack ?? false }
+    var canGoForward: Bool { session?.chatWorkspace.canGoForward ?? false }
 }
 
 struct OttamCommands: Commands {
@@ -125,6 +129,22 @@ struct OttamCommands: Commands {
             }
                 .keyboardShortcut("`", modifiers: .control)
                 .disabled(!(windowActions?.canOpenTerminal ?? false))
+
+            Divider()
+
+            Button("Back") {
+                commandLogger.info("back command invoked")
+                windowActions?.goBack()
+            }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!(windowActions?.canGoBack ?? false))
+
+            Button("Forward") {
+                commandLogger.info("forward command invoked")
+                windowActions?.goForward()
+            }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!(windowActions?.canGoForward ?? false))
 
             Divider()
 
