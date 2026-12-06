@@ -66,12 +66,27 @@ struct NavigationHistoryModelTests {
         model.beginNewConversation(backend: backend)
         // As a first send does: the conversation core made becomes the selection.
         model.apply(conversations: [alpha, beta, gamma].map(summary))
-        model.selectedConversationID = gamma
+        model.selectSubmittedConversation(gamma)
 
         model.goBack(backend: backend)
         #expect(model.currentPlace == .conversation(alpha))
         model.goForward(backend: backend)
         #expect(model.currentPlace == .conversation(gamma))
+    }
+
+    @Test("leaving New Chat while its first send is pending keeps where the user went")
+    func moveDuringPendingSend() {
+        let model = makeModel([alpha, beta])
+        model.select(alpha, backend: backend)
+        model.beginNewConversation(backend: backend)
+        model.select(beta, backend: backend)
+        // Core accepts the send: its conversation takes the selection back.
+        model.apply(conversations: [alpha, beta, gamma].map(summary))
+        model.selectSubmittedConversation(gamma)
+
+        #expect(model.currentPlace == .conversation(gamma))
+        model.goBack(backend: backend)
+        #expect(model.currentPlace == .conversation(beta))
     }
 
     @Test("a conversation no longer listed is skipped")

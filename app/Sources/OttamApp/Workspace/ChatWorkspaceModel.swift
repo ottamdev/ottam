@@ -2912,6 +2912,16 @@ final class ChatWorkspaceModel {
         }
     }
 
+    /// A send selects the conversation it posted to once core accepts it. A
+    /// draft becoming its conversation records nothing; but if the user moved
+    /// elsewhere while the send was pending, the place they left is a visit.
+    func selectSubmittedConversation(_ conversationID: ConversationID) {
+        if currentPlace != .newChat {
+            navigationHistory.visit(from: currentPlace, to: .conversation(conversationID))
+        }
+        selectedConversationID = conversationID
+    }
+
     func recoverAfterCoreReplacement(backend: DiffReviewModel) async {
         // Another Core instance: every cached store and detail is stale. What
         // the reader left open and where stays, and applies after reload.
@@ -3316,7 +3326,7 @@ final class ChatWorkspaceModel {
                 noteNewChatSetup()
             }
             target = conversationID
-            selectedConversationID = conversationID
+            selectSubmittedConversation(conversationID)
             pendingStartConversationID = conversationID
             let run = try await backend.startConversationRun(
                 workspaceID: workspaceID,
