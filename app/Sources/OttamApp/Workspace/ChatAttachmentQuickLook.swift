@@ -1,5 +1,6 @@
 import AppKit
 import OttamBackendClient
+import os
 import QuickLookUI
 import SwiftUI
 
@@ -39,6 +40,11 @@ extension QuickLookImage {
 @MainActor
 @Observable
 final class ChatAttachmentQuickLook {
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "dev.ottam.Ottam",
+        category: "QuickLook"
+    )
+
     /// Card frames in `chatAttachmentRowSpace`, keyed by attachment ID. Written
     /// by each card as it lays out, read once when the panel opens.
     var cardFrames: [String: CGRect] = [:]
@@ -50,7 +56,7 @@ final class ChatAttachmentQuickLook {
     /// the panel fades. Replaces `cardFrames` when set.
     @ObservationIgnored fileprivate var sourceFrame: ((String) -> NSRect?)?
     fileprivate var startIndex = 0
-    fileprivate weak var anchor: QuickLookAnchorView?
+    private(set) weak var anchor: QuickLookAnchorView?
 
     /// Whether the shared panel is up, whoever controls it. Checked without
     /// creating the panel.
@@ -75,14 +81,26 @@ final class ChatAttachmentQuickLook {
         items = images.map(QuickLookPreviewItem.init)
         self.sourceFrame = sourceFrame
         startIndex = boundedIndex
+        if anchor?.window == nil {
+            // The panel can't find an anchor outside the key window, so it
+            // opens empty or not at all. Logged so whatever left the anchor
+            // here shows up in the app's logs.
+            Self.logger.notice("Quick Look anchor is missing or has no window")
+        }
         anchor?.present(toggleCurrentItem: togglesCurrentItem)
     }
 
     /// Installs an AppKit host's anchor. It must live in a view that outlasts
     /// the preview: a reused collection item would drop the panel mid-preview.
+    ///
+    /// SwiftUI can render the same row more than once: a hosted card's height
+    /// measurer renders its own copy, anchor included, outside any window. An
+    /// anchor with no window can't become first responder, so it never takes
+    /// over from one that can; an anchor claims the controller again when it
+    /// enters a window.
     func attach(_ view: QuickLookAnchorView) {
         view.controller = self
-        anchor = view
+        if view.window != nil || anchor?.window == nil { anchor = view }
     }
 }
 
@@ -129,6 +147,11 @@ final class QuickLookAnchorView: NSView, QLPreviewPanelDataSource, QLPreviewPane
     /// flipping before `convert(_:to:)`.
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { controller?.attach(self) }
+    }
 
     func isPresenting(itemID: String) -> Bool {
         guard let panel = QLPreviewPanel.shared(),
