@@ -85,7 +85,7 @@ enum ChatTranscriptAssembler {
                 flushActivities()
                 entries.append(.init(
                     id: childCardID(child),
-                    content: .card(.delegation(delegationPresentation(agent: child.agentName, failed: false, child: child, snapshot: snapshot)))
+                    content: .card(.delegation(delegationPresentation(.init(state: .ended, agent: child.agentName), child: child, snapshot: snapshot)))
                 ))
             }
         }
@@ -324,20 +324,30 @@ enum ChatTranscriptAssembler {
                 ], isActive: false))))
             case .tool:
                 if var delegation = delegationCall(item, snapshot: snapshot, calls: &delegateCalls) {
-                    if case .delegated(let agent, let failed, let child, _) = delegation.kind, child == nil, !failed,
-                       let adopted = adoptedChild(item) {
-                        delegation = delegationPresentation(agent: agent, failed: false, child: adopted, snapshot: snapshot)
+                    if case .delegated(let call, nil, _) = delegation.kind, let adopted = adoptedChild(item) {
+                        delegation = delegationPresentation(call, child: adopted, snapshot: snapshot)
                     }
-                    if case .delegated(_, _, let child?, _) = delegation.kind,
+                    if case .delegated(_, let child?, _) = delegation.kind,
                        !shownChildren.insert(child.conversationID).inserted {
                         // Drawn already where its turn's positions ran ahead
                         // of their start times; the call's card replaces it.
                         entries.removeAll { $0.id == childCardID(child) }
+                        // Or an earlier call, its arguments unread, took it by
+                        // time: the call that names it keeps it.
+                        for index in entries.indices {
+                            guard case .card(.delegation(let earlier)) = entries[index].content,
+                                  case .delegated(let call, let taken?, _) = earlier.kind,
+                                  taken.conversationID == child.conversationID else { continue }
+                            entries[index] = .init(
+                                id: entries[index].id,
+                                content: .card(.delegation(delegationPresentation(call, child: nil, snapshot: snapshot))),
+                                relation: entries[index].relation
+                            )
+                        }
                     }
                     flushActivities()
                     entries.append(.init(id: id + "/delegation", content: .card(.delegation(delegation))))
-                    appendUnclaimedChildren(after: id)
-                    continue
+                    break
                 }
                 guard let tool = item.tool, let activity = toolActivity(item) else { break }
                 if tool.backgroundTask != nil {
@@ -552,34 +562,67 @@ enum ChatTranscriptAssembler {
         guard names.contains(where: { $0.contains("ottam") && $0.hasSuffix("delegate") }) else { return nil }
         // Claude's call carries its input as the item's body; others may
         // carry it as structured arguments.
-        let body = (snapshot.normalizedBodies[item.itemID] ?? item.bodyPreview)
-            .data(using: .utf8)
-            .flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+        let text = snapshot.normalizedBodies[item.itemID] ?? item.bodyPreview
+        let body = text.data(using: .utf8).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
         let input = [body, tool.arguments].compactMap { $0 }
-        // A named agent, an installed agent ad hoc, or else the caller's own.
-        let agent = ["agent", "engine"].lazy.compactMap { name in
+        func argument(_ name: String) -> String? {
             input.lazy.compactMap { ottamField(name, in: $0) }.first
-        }.first ?? snapshot.agentName ?? "an agent"
-        let key = input.lazy.compactMap { ottamField("prompt", in: $0) }.first.map(delegationKey)
-        let child = key.flatMap { key -> ChatDelegatedChild? in
+        }
+        /// A selector core reads: a blank one counts as left out.
+        func selector(_ name: String) -> String? {
+            argument(name).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        let prompt = argument("prompt")
+        // A named agent, an installed agent ad hoc, or else the caller's own:
+        // the agent of the turn that called. Only a call whose arguments are
+        // here can have left both out: Claude announces the call before it
+        // writes them.
+        let agent = selector("agent")
+            ?? selector("engine").map { engine in
+                snapshot.engineNames.first { $0.key.rawValue.caseInsensitiveCompare(engine) == .orderedSame }?.value ?? engine
+            }
+            ?? (prompt == nil ? nil : item.runID.flatMap { snapshot.runEngines[$0] }.flatMap { snapshot.engineNames[$0] }
+                ?? snapshot.agentName ?? "an agent")
+        // Any argument at all, even one core then refuses, means the call
+        // was made. A body still loading past its preview is cut JSON, but
+        // it is there.
+        let hasArguments = input.contains { value in
+            if case .object(let fields) = value { !fields.isEmpty } else { false }
+        } || UInt64(text.utf8.count) < item.bodyByteCount
+        let state: ChatDelegateCall.State = switch tool.status {
+        // Closed before its arguments came, the call never ran.
+        case "failed": hasArguments ? .failed : .stopped
+        case "completed":
+            switch item.runStatus ?? item.runID.flatMap({ snapshot.runStatuses[$0] }) {
+            case nil, .queued, .running: .starting
+            case .completed, .failed, .canceled, .interrupted: .ended
+            }
+        default:
+            if item.completion != .open { .stopped } else { hasArguments ? .starting : .writing }
+        }
+        let call = ChatDelegateCall(state: state, agent: agent, title: argument("title").flatMap { title in
+            let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return title.isEmpty ? nil : title
+        })
+        let child = prompt.map(delegationKey).flatMap { key -> ChatDelegatedChild? in
             // A refused call started none.
             guard tool.status != "failed" else { return nil }
             let index = calls[key, default: 0]
             calls[key] = index + 1
             return snapshot.delegatedChildren[key].flatMap { index < $0.count ? $0[index] : nil }
         }
-        return delegationPresentation(agent: agent, failed: tool.status == "failed" && child == nil, child: child, snapshot: snapshot)
+        return delegationPresentation(call, child: child, snapshot: snapshot)
     }
 
     static func delegationPresentation(
-        agent: String, failed: Bool, child: ChatDelegatedChild?, snapshot: ChatTranscriptSnapshot
+        _ call: ChatDelegateCall, child: ChatDelegatedChild?, snapshot: ChatTranscriptSnapshot
     ) -> ChatDelegationPresentation {
         // A stopped child's card says why, as its latest report does.
         let stopCause = child.flatMap { child in
             snapshot.messages.last { $0.message.note?.childConversationID == child.conversationID }?.message.note?.stopCause
         }
         return ChatDelegationPresentation(
-            kind: .delegated(agent: agent, failed: failed, child: child, stopCause: stopCause),
+            kind: .delegated(call, child: child, stopCause: stopCause),
             agentName: snapshot.agentName
         )
     }

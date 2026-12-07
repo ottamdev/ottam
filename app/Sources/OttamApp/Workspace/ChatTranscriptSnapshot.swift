@@ -29,6 +29,9 @@ struct ChatTranscriptSnapshot: Equatable {
     /// a turn scrolled far enough back may not be here; the trailer then falls
     /// back to the message's own completion state.
     var runStatuses: [ConversationRunID: ConversationRunStatus] = [:]
+    /// The agent each run on the loaded page ran on, so a turn names the
+    /// agent it had even after the conversation switched.
+    var runEngines: [ConversationRunID: EngineID] = [:]
     /// The wire message of each failed run on the loaded page, so the row that
     /// says "Failed" can also say why.
     var runFailures: [ConversationRunID: String] = [:]
@@ -124,6 +127,7 @@ struct ChatTranscriptSnapshot: Equatable {
             && lhs.messages == rhs.messages
             && lhs.liveRun == rhs.liveRun
             && lhs.runStatuses == rhs.runStatuses
+            && lhs.runEngines == rhs.runEngines
             && lhs.runFailures == rhs.runFailures
             && lhs.retryableFailedRunID == rhs.retryableFailedRunID
             && lhs.runUsage == rhs.runUsage
@@ -202,6 +206,10 @@ extension ChatWorkspaceModel {
             liveRun: selectedCanonicalLiveRun,
             runStatuses: Dictionary(
                 (selectedDetail?.runs ?? []).map { ($0.runID, $0.status) },
+                uniquingKeysWith: { first, _ in first }
+            ),
+            runEngines: Dictionary(
+                (selectedDetail?.runs ?? []).map { ($0.runID, $0.engineID) },
                 uniquingKeysWith: { first, _ in first }
             ),
             runFailures: selectedRunFailures,
