@@ -91,13 +91,33 @@ struct ChatDelegationTaskPresentation: Equatable {
     }
 }
 
+/// A `delegate` call, as its card reads until the child is there.
+struct ChatDelegateCall: Equatable {
+    enum State: Equatable {
+        /// The agent is still writing the call's arguments.
+        case writing
+        case starting
+        /// The turn is over and the list has no child: it was deleted.
+        case ended
+        /// The call was dropped before it ran.
+        case stopped
+        /// The tool refused it.
+        case failed
+    }
+
+    var state: State
+    /// Nil until the arguments say which agent.
+    var agent: String?
+    var title: String?
+}
+
 /// Delegation in a transcript: a `delegate` call's child card and the
 /// reports waiting in the parent, and the task atop the child.
 struct ChatDelegationPresentation: Equatable {
     enum Kind: Equatable {
-        /// A `delegate` call; `failed` when the tool refused it. The child
-        /// is there once the conversation list has it.
-        case delegated(agent: String, failed: Bool, child: ChatDelegatedChild?, stopCause: DelegationStopCause?)
+        /// A `delegate` call. The child is there once the conversation list
+        /// has it.
+        case delegated(ChatDelegateCall, child: ChatDelegatedChild?, stopCause: DelegationStopCause?)
         /// Reports and messages no turn has carried while the conversation
         /// is idle: Continue delivers them now. `messages` when none is a
         /// child's final report.
@@ -113,7 +133,7 @@ struct ChatDelegationPresentation: Equatable {
     /// The tile the card shows: a child's, once it exists.
     var avatar: AgentAvatar? {
         switch kind {
-        case .delegated(_, _, let child, _): child?.avatar
+        case .delegated(_, let child, _): child?.avatar
         case .waiting: nil
         case .task(let task): task.avatar
         }
@@ -122,7 +142,7 @@ struct ChatDelegationPresentation: Equatable {
     /// The conversation the card opens.
     var openConversationID: ConversationID? {
         switch kind {
-        case .delegated(_, _, let child, _): child?.conversationID
+        case .delegated(_, let child, _): child?.conversationID
         case .waiting: nil
         case .task(let task): task.parentConversationID
         }
@@ -130,19 +150,37 @@ struct ChatDelegationPresentation: Equatable {
 
     var title: String {
         switch kind {
-        case .delegated(let agent, let failed, let child, _):
-            failed ? "Could not delegate to \(agent)" : child?.title ?? "Delegated to \(agent)"
+        case .delegated(_, let child?, _): child.title
+        case .delegated(let call, nil, _):
+            switch call.state {
+            case .writing, .starting: call.title ?? call.agent.map { "Delegating to \($0)" } ?? "Delegating…"
+            case .ended: call.title ?? call.agent.map { "Delegated to \($0)" } ?? "Delegated"
+            case .stopped: "Delegation stopped"
+            case .failed: call.agent.map { "Could not delegate to \($0)" } ?? "Could not delegate"
+            }
         case .waiting(let count, let messages):
             "\(count) \(messages ? "message" : "report")\(count == 1 ? "" : "s") waiting"
         case .task(let task): task.task.title
         }
     }
 
+    /// A call that started no child, shown as a plain row.
+    var startedNoChild: Bool {
+        guard case .delegated(let call, nil, _) = kind else { return false }
+        return call.state == .failed || call.state == .stopped
+    }
+
     /// The child's state: Working, Approval required, Finished, Failed or
-    /// Stopped and why.
+    /// Stopped and why. Before the child, the call's.
     var state: String? {
-        guard case .delegated(_, let failed, let child, let stopCause) = kind, !failed else { return nil }
-        guard let child else { return "Starting" }
+        guard case .delegated(let call, let child, let stopCause) = kind else { return nil }
+        guard let child else {
+            return switch call.state {
+            case .writing: "Writing the task"
+            case .starting: "Starting"
+            case .ended, .stopped, .failed: nil
+            }
+        }
         if child.needsApproval { return "Approval required" }
         if child.isRunning { return "Working" }
         switch child.activity?.latestRunStatus {
@@ -156,17 +194,19 @@ struct ChatDelegationPresentation: Equatable {
 
     /// "review-bot · Working · 10 commands, 4 reads"
     var subtitle: String? {
-        guard case .delegated(let agent, let failed, let child, _) = kind, !failed else { return nil }
-        return ([child?.agentName ?? agent, state] + [child?.activity?.summary]).compactMap { $0 }.joined(separator: " · ")
+        guard case .delegated(let call, let child, _) = kind, !startedNoChild else { return nil }
+        let parts = [child?.agentName ?? call.agent, state, child?.activity?.summary].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     var isWorking: Bool {
-        ["Starting", "Working", "Approval required"].contains(state)
+        ["Writing the task", "Starting", "Working", "Approval required"].contains(state)
     }
 
     var accessibilityValue: String {
         switch kind {
-        case .delegated(let agent, let failed, _, _): failed ? "failed: \(agent)" : subtitle ?? agent
+        case .delegated(let call, nil, _) where call.state == .failed: "failed: \(call.agent ?? "an agent")"
+        case .delegated: subtitle ?? title
         case .waiting(let count, _): "\(count)"
         case .task(let task): task.task.title
         }
@@ -252,8 +292,8 @@ struct ChatDelegationCard: View {
 
     var body: some View {
         switch presentation.kind {
-        case .delegated(_, true, _, _):
-            Label(presentation.title, systemImage: "exclamationmark.triangle")
+        case .delegated(let call, _, _) where presentation.startedNoChild:
+            Label(presentation.title, systemImage: call.state == .failed ? "exclamationmark.triangle" : "stop.circle")
                 .appFont(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -284,61 +324,76 @@ struct ChatDelegationCard: View {
     }
 
     /// The child a `delegate` call started: its task, agent, state and
-    /// work so far. Clicking it opens the child.
+    /// work so far. Clicking it opens the child. Until there is one it is not
+    /// a button, since a disabled one dims work that is under way.
+    @ViewBuilder
     private var childCard: some View {
-        Button(action: open) {
-            HStack(spacing: 10) {
-                // The child's tile leads once it exists, and its state
-                // moves to the trailing edge.
-                if let avatar = presentation.avatar {
-                    // The size the child's own Task card uses.
-                    AgentAvatarView(avatar: avatar, size: 22)
-                } else {
-                    stateMark
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(presentation.title)
-                        .appFont(.body, .bold)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let subtitle = presentation.subtitle {
-                        Text(subtitle)
-                            .appFont(.callout)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                if presentation.avatar != nil {
-                    stateMark
-                }
-                if presentation.openConversationID != nil {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+        if presentation.openConversationID != nil {
+            Button(action: open) { childCardContent }
+                .buttonStyle(.plain)
+                .help("Open this agent's conversation")
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(presentation.title)
+                .accessibilityIdentifier(AccessibilityID.chatDelegated)
+                .accessibilityValue(presentation.accessibilityValue)
+        } else {
+            childCardContent
+                .accessibilityElement(children: .ignore)
+                // Without a role, AX drops the value.
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityLabel(presentation.title)
+                .accessibilityIdentifier(AccessibilityID.chatDelegated)
+                .accessibilityValue(presentation.accessibilityValue)
         }
-        .buttonStyle(.plain)
-        .disabled(presentation.openConversationID == nil)
-        .help(presentation.openConversationID == nil ? "" : "Open this agent's conversation")
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(presentation.title)
-        .accessibilityIdentifier(AccessibilityID.chatDelegated)
-        .accessibilityValue(presentation.accessibilityValue)
+    }
+
+    private var childCardContent: some View {
+        HStack(spacing: 10) {
+            // The size the child's own Task card uses, kept free until the
+            // child has a tile so nothing moves when it comes.
+            if let avatar = presentation.avatar {
+                AgentAvatarView(avatar: avatar, size: 22)
+            } else {
+                RoundedRectangle(cornerRadius: 22 * 0.24, style: .continuous)
+                    .fill(.quaternary)
+                    .frame(width: 22, height: 22)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(presentation.title)
+                    .appFont(.body, .bold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                // Kept, empty, before the call names its agent, so the card
+                // keeps its height when the child comes.
+                Text(presentation.subtitle ?? " ")
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            stateMark
+            // Hidden, not absent, so the state mark stays put.
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .opacity(presentation.openConversationID == nil ? 0 : 1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder
     private var stateMark: some View {
         switch presentation.state {
+        case nil:
+            // Its slot stays, so the title's width does not change.
+            Color.clear.frame(width: 16, height: 16)
         case "Approval required":
             Circle().fill(.orange).frame(width: 8, height: 8).frame(width: 16)
-        case "Starting", "Working":
+        case "Writing the task", "Starting", "Working":
             Circle().fill(Color.accentColor).frame(width: 8, height: 8).frame(width: 16)
         case "Finished":
             Image(systemName: "checkmark.circle").foregroundStyle(.green).frame(width: 16)

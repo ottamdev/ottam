@@ -1025,8 +1025,10 @@ struct ChatTranscriptAssemblerTests {
                           arguments: .null, locations: [], partialMetadata: false, payloads: [])
         var snapshot = ChatTranscriptSnapshot()
         let starting = ChatTranscriptAssembler.delegationCall(item, snapshot: snapshot)
-        #expect(starting == ChatDelegationPresentation(kind: .delegated(agent: "review-bot", failed: false, child: nil, stopCause: nil)))
-        #expect(starting?.title == "Delegated to review-bot")
+        #expect(starting == ChatDelegationPresentation(
+            kind: .delegated(.init(state: .starting, agent: "review-bot"), child: nil, stopCause: nil)
+        ))
+        #expect(starting?.title == "Delegating to review-bot")
         #expect(starting?.subtitle == "review-bot · Starting")
 
         let activity = DelegationActivity(latestRunStatus: .running, commands: 10, reads: 1, edits: 0, searches: 0,
@@ -1173,12 +1175,130 @@ struct ChatTranscriptAssemblerTests {
         }
         var snapshot = ChatTranscriptSnapshot()
         let engine = ChatTranscriptAssembler.delegationCall(call(#"{"engine":"codex","prompt":"Review it"}"#), snapshot: snapshot)
-        #expect(engine?.title == "Delegated to codex")
+        #expect(engine?.title == "Delegating to codex")
+        snapshot.engineNames = [EngineID("codex"): "Codex"]
+        let installed = ChatTranscriptAssembler.delegationCall(call(#"{"engine":"codex","prompt":"Review it"}"#), snapshot: snapshot)
+        #expect(installed?.title == "Delegating to Codex")
         let unknown = ChatTranscriptAssembler.delegationCall(call(#"{"prompt":"Review it"}"#), snapshot: snapshot)
-        #expect(unknown?.title == "Delegated to an agent")
+        #expect(unknown?.title == "Delegating to an agent")
         snapshot.agentName = "Claude Code"
         let own = ChatTranscriptAssembler.delegationCall(call(#"{"prompt":"Review it"}"#), snapshot: snapshot)
-        #expect(own?.title == "Delegated to Claude Code")
+        #expect(own?.title == "Delegating to Claude Code")
+        // The caller's own is the agent of the turn that called, though the
+        // conversation has switched since.
+        var earlier = call(#"{"prompt":"Review it"}"#)
+        earlier.runID = ConversationRunID("run-codex")
+        snapshot.runEngines = [ConversationRunID("run-codex"): EngineID("codex")]
+        #expect(ChatTranscriptAssembler.delegationCall(earlier, snapshot: snapshot)?.title == "Delegating to Codex")
+    }
+
+    @Test("a call that names its child keeps it from an earlier call that took it by time")
+    func namedChildBeatsAdoption() {
+        func call(_ id: String, position: UInt64, createdAt: String, body: String, byteCount: UInt64? = nil)
+            -> ConversationTranscriptItem {
+            var item = TranscriptFixture.item(id, position: position, body: body)
+            item.kind = .tool
+            item.createdAt = createdAt
+            if let byteCount { item.bodyByteCount = byteCount }
+            item.tool = .init(name: "mcp__ottam__delegate", title: "mcp__ottam__delegate", status: "completed",
+                              arguments: .null, locations: [], partialMetadata: false, payloads: [])
+            return item
+        }
+        var snapshot = TranscriptFixture.snapshot()
+        snapshot.normalizedItems = [
+            // Its arguments are still loading, and its own child was deleted.
+            call("cut", position: 1, createdAt: "2026-08-21T10:00:01.000Z",
+                 body: #"{"engine":"opencode","prompt":"Lint the"#, byteCount: 8192),
+            call("named", position: 2, createdAt: "2026-08-21T10:00:02.000Z",
+                 body: #"{"engine":"opencode","prompt":"Count"}"#),
+            TranscriptFixture.item("answer", position: 3, body: "Started it."),
+        ]
+        snapshot.delegatedChildren[ChatTranscriptAssembler.delegationKey("Count")] = [
+            ChatDelegatedChild(conversationID: ConversationID("counter"), agentName: "OpenCode", title: "Count",
+                               fromRunID: ConversationRunID("run-1"), createdAt: "2026-08-21T10:00:02.500Z"),
+        ]
+        let cards = ChatTranscriptAssembler.plan(snapshot).compactMap { entry -> (String, ConversationID?)? in
+            guard case .card(.delegation(let card)) = entry.content else { return nil }
+            return (entry.id, card.openConversationID)
+        }
+        #expect(cards.map(\.0) == ["cut/delegation", "named/delegation"])
+        #expect(cards.map(\.1) == [nil, ConversationID("counter")])
+    }
+
+    @Test("a delegate call names no agent until its arguments come, and says how it ended without a child")
+    func delegateCallBeforeItsChild() {
+        func card(
+            _ body: String, status: String, completion: TranscriptCompletion, byteCount: UInt64? = nil,
+            runStatus: ConversationRunStatus = .running
+        ) -> ChatDelegationPresentation? {
+            var item = TranscriptFixture.item("call", body: body)
+            item.kind = .tool
+            item.completion = completion
+            item.runStatus = runStatus
+            if let byteCount { item.bodyByteCount = byteCount }
+            item.tool = .init(name: "mcp__ottam__delegate", title: "mcp__ottam__delegate", status: status,
+                              arguments: .null, locations: [], partialMetadata: false, payloads: [])
+            var snapshot = ChatTranscriptSnapshot()
+            snapshot.agentName = "Claude Code"
+            snapshot.engineNames = [EngineID("opencode"): "OpenCode"]
+            return ChatTranscriptAssembler.delegationCall(item, snapshot: snapshot)
+        }
+        let input = #"{"engine":"opencode","prompt":"Count","title":"Line count"}"#
+
+        // Claude announces the call with no arguments, or empty ones.
+        for body in ["", "{}"] {
+            let writing = card(body, status: "pending", completion: .open)
+            #expect(writing?.title == "Delegating…")
+            #expect(writing?.subtitle == "Writing the task")
+            #expect(writing?.isWorking == true)
+        }
+        let starting = card(input, status: "pending", completion: .open)
+        #expect(starting?.title == "Line count")
+        #expect(starting?.subtitle == "OpenCode · Starting")
+        // Arguments past the preview are here, but unread until they load.
+        let loading = card(#"{"engine":"opencode","prompt":"Cou"#, status: "pending", completion: .open, byteCount: 8192)
+        #expect(loading?.title == "Delegating…")
+        #expect(loading?.subtitle == "Starting")
+
+        // The adapter closes a call the turn's end cut off as failed.
+        for stopped in [
+            card("", status: "failed", completion: .partial, runStatus: .canceled),
+            card(input, status: "pending", completion: .partial, runStatus: .canceled),
+        ] {
+            #expect(stopped?.title == "Delegation stopped")
+            #expect(stopped?.subtitle == nil)
+            #expect(stopped?.isWorking == false)
+        }
+        #expect(card(input, status: "failed", completion: .partial)?.title == "Could not delegate to OpenCode")
+        // Core refused arguments that left out the prompt: the call was made.
+        #expect(card(#"{"engine":"opencode"}"#, status: "failed", completion: .partial)?.title
+            == "Could not delegate to OpenCode")
+        // Core reads a blank selector as left out, and so does the card.
+        let blank = card(#"{"agent":" ","engine":"opencode","prompt":"Count"}"#, status: "pending", completion: .open)
+        #expect(blank?.subtitle == "OpenCode · Starting")
+
+        // The child was deleted after its turn.
+        let ended = card(input, status: "completed", completion: .complete, runStatus: .completed)
+        #expect(ended?.title == "Line count")
+        #expect(ended?.subtitle == "OpenCode")
+        #expect(ended?.isWorking == false)
+    }
+
+    @Test("a turn that ends on a delegate call keeps its trailer")
+    func delegateCallLastInTurn() {
+        var item = TranscriptFixture.item("call", body: "")
+        item.kind = .tool
+        item.completion = .partial
+        item.runStatus = .canceled
+        item.tool = .init(name: "mcp__ottam__delegate", title: "mcp__ottam__delegate", status: "pending",
+                          arguments: .null, locations: [], partialMetadata: false, payloads: [])
+        var snapshot = TranscriptFixture.snapshot()
+        snapshot.normalizedItems = [item]
+        let entries = ChatTranscriptAssembler.plan(snapshot)
+        #expect(entries.contains { $0.id == "call/delegation" })
+        #expect(entries.contains {
+            if case .card(.turnTrailer) = $0.content { true } else { false }
+        })
     }
 
     @Test("calls that repeat a prompt take its children in order; a refused one takes none")
