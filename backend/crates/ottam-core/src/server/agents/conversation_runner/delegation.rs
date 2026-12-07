@@ -57,6 +57,12 @@ const NOTE_EXCERPT_CHARS: usize = 400;
 const REPORT_PROMPT_CHARS: usize = 8_000;
 /// How often a working child's card in its parent refreshes, at most.
 const ACTIVITY_REFRESH: Duration = Duration::from_secs(1);
+/// How long `delegate` waits for an agent it has not seen to list its
+/// models and modes: a cold adapter start, with room to spare.
+const CHOICES_WAIT: Duration = Duration::from_secs(20);
+/// The most models a failed child's note lists, so the list stays well
+/// inside `REPORT_PROMPT_CHARS`.
+const LISTED_MODELS: usize = 60;
 /// How long shutdown waits for stopped children's notes.
 const RUN_END_GRACE: Duration = Duration::from_secs(2);
 /// The longest task title kept.
@@ -85,6 +91,8 @@ struct DelegationTarget {
     avatar_seed: Option<u32>,
     /// The named agent's id; none ad hoc.
     named_agent_id: Option<String>,
+    /// Whether finding it waited on a probe of the agent's choices.
+    probed: bool,
 }
 
 /// A seed for an ad-hoc child's tile, so two children of one agent look
@@ -100,7 +108,8 @@ fn random_avatar_seed() -> u32 {
 }
 
 /// The id of the model or mode `wanted` names, by id or display name. An
-/// agent whose choices core hasn't seen yet gets `wanted` as given.
+/// agent whose choices core still hasn't seen after `learn_choices` gets
+/// `wanted` as given.
 fn pick_choice<'a>(
     wanted: &str,
     choices: impl Iterator<Item = (&'a str, &'a str)>,
@@ -401,6 +410,19 @@ impl ConversationRunCoordinator {
             .map(|run| run.context.run_id.clone())
     }
 
+    /// The running run of `caller`'s own agent session, if it has one.
+    async fn callers_run(&self, caller: &McpCaller) -> Option<ConversationRunID> {
+        let session = caller.session_id.as_ref()?;
+        self.active_runs()
+            .await
+            .values()
+            .find(|run| {
+                run.context.conversation_id == caller.conversation_id
+                    && run.session_id.as_ref() == Some(session)
+            })
+            .map(|run| run.context.run_id.clone())
+    }
+
     /// The conversation's running run's agent and session, if it has one.
     async fn working_run(
         &self,
@@ -645,6 +667,10 @@ impl ConversationRunCoordinator {
             ),
         };
         let catalog = self.delegation.catalog.get();
+        let probed = match catalog {
+            Some(catalog) => self.learn_choices(catalog, &definition, request).await,
+            None => false,
+        };
         let model_id = match &request.model {
             Some(model) => {
                 let models = catalog
@@ -688,8 +714,79 @@ impl ConversationRunCoordinator {
             instructions: String::new(),
             avatar_seed: Some(random_avatar_seed()),
             named_agent_id: None,
+            probed,
             definition,
         })
+    }
+
+    /// Asks `definition`'s agent for its models and modes when the call
+    /// names one core has not seen yet, as for an agent never run in this
+    /// home. Unchecked, a wrong name would fail the child instead of the
+    /// call. A probe that fails or runs past `CHOICES_WAIT` leaves the name
+    /// as given; the child's failure then reaches the parent. Whether it
+    /// waited on a probe.
+    async fn learn_choices(
+        &self,
+        catalog: &Arc<ModelCatalogService>,
+        definition: &AgentDefinition,
+        request: &DelegateRequest,
+    ) -> bool {
+        let agent_id = &definition.agent_id;
+        let unknown_model = request.model.is_some() && catalog.models_for(agent_id).is_empty();
+        let unknown_mode = request.mode.is_some()
+            && catalog
+                .session_selects_for(agent_id)
+                .is_none_or(|selects| selects.modes.is_empty());
+        // An agent probed lately that still lists none has none to give.
+        if !(unknown_model || unknown_mode) || catalog.recently_attempted(agent_id) {
+            return false;
+        }
+        match tokio::time::timeout(CHOICES_WAIT, catalog.probe_now(&self.registry, agent_id)).await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(kind = ?error.kind, "delegate could not read an agent's choices");
+            }
+            Err(_) => tracing::warn!("delegate stopped waiting for an agent's choices"),
+        }
+        true
+    }
+
+    /// A failed run's error message. An agent that refused a model it
+    /// does not offer adds its models, so the parent can pick one.
+    fn failure_reason(&self, run: &ConversationRunSummary) -> Option<String> {
+        let message = run
+            .error
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|message| !message.is_empty())?;
+        let refused = run.error.get("kind").and_then(serde_json::Value::as_str)
+            == Some("selectionUnavailable");
+        let models = self
+            .delegation
+            .catalog
+            .get()
+            .filter(|_| refused)
+            .map(|catalog| catalog.models_for(&AgentId(run.engine_id.0.clone())))
+            .unwrap_or_default();
+        // A refused mode leaves the model among them: no list then.
+        let unknown_model = run
+            .model_id
+            .as_ref()
+            .is_some_and(|model| !models.iter().any(|option| &option.model_id == model));
+        if !unknown_model || models.is_empty() {
+            return Some(message.to_owned());
+        }
+        let mut listed: Vec<String> = models
+            .iter()
+            .take(LISTED_MODELS)
+            .map(|option| format!("{} ({})", option.display_name, option.model_id))
+            .collect();
+        if models.len() > LISTED_MODELS {
+            listed.push(format!("and {} more", models.len() - LISTED_MODELS));
+        }
+        Some(format!("{message} Its models are: {}.", listed.join(", ")))
     }
 
     async fn named_target(&self, agent: &str) -> Result<DelegationTarget, String> {
@@ -733,6 +830,7 @@ impl ConversationRunCoordinator {
             instructions: named.instructions.trim().to_owned(),
             avatar_seed: None,
             named_agent_id: Some(named.id),
+            probed: false,
             definition,
         })
     }
@@ -762,8 +860,19 @@ impl ConversationRunCoordinator {
             .chat(&caller.workspace_id)
             .ok_or("Ottam cannot delegate right now")?;
         let parent = caller.conversation_id.clone();
-        let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
+        let calling_run = self.callers_run(&caller).await;
+        // Outside the lock: reading an agent's choices may wait on a probe.
         let target = self.delegation_target(&chat, &caller, &request).await?;
+        let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
+        // A turn stopped while a probe ran has no one to start a child for,
+        // and `stop_children` could not see this one.
+        if target.probed && calling_run.is_some() && self.callers_run(&caller).await != calling_run
+        {
+            return Err(
+                "Your turn ended before the delegated agent started, so nothing was started."
+                    .to_owned(),
+            );
+        }
         let DelegateRequest {
             title,
             prompt,
@@ -1677,12 +1786,19 @@ impl ConversationRunCoordinator {
             // note is only a record.
             let record_only = stop_cause == Some(DelegationStopCause::ParentAgent);
             let deferred = user_drove && !waits_for_user && !record_only;
+            // A failed turn's error is what its parent needs to try again.
+            let failure = (state == DelegationNoteState::Failed)
+                .then(|| self.failure_reason(run))
+                .flatten();
             let note = DelegationNote {
                 child_conversation_id: conversation.clone(),
                 child_name: name,
                 kind: DelegationNoteKind::Report,
                 state,
-                excerpt: if report.trim().is_empty() {
+                // A failed turn's last words seldom say why; its error does.
+                excerpt: if let Some(reason) = &failure {
+                    excerpt(reason, NOTE_EXCERPT_CHARS)
+                } else if report.trim().is_empty() {
                     match state {
                         DelegationNoteState::Completed => "Finished with no final message.",
                         DelegationNoteState::Failed => "The turn failed.",
@@ -1697,7 +1813,14 @@ impl ConversationRunCoordinator {
                 run_id: Some(run_id.clone()),
                 stop_cause,
             };
-            let body = excerpt(&report, REPORT_PROMPT_CHARS);
+            let body = match failure {
+                Some(reason) if report.trim().is_empty() => format!("Why it failed: {reason}"),
+                Some(reason) => format!(
+                    "Why it failed: {reason}\n\nIts last message before that:\n\n{}",
+                    excerpt(&report, REPORT_PROMPT_CHARS)
+                ),
+                None => excerpt(&report, REPORT_PROMPT_CHARS),
+            };
             let posted = chat.post_note(&parent, &note, body, record_only).await;
             // The child's card shows how its turn ended, and a deferred
             // report's child offers Send to Parent.

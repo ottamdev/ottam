@@ -254,7 +254,12 @@ sharing a config home see one another through `ListAgents`/`SendMessage`, and
 the switches that turn that off are too broad, so Ottam steers by text.
 
 `delegate` takes a [named agent](#named-agents) or an engine/model/mode, never
-both; neither means the caller's own agent and latest model. A parent has at
+both; neither means the caller's own agent and latest model. A model or mode
+must name one of the agent's choices, by id or display name, or the call fails
+and lists them. For an agent whose choices core has not seen, `delegate` probes
+it first (`CHOICES_WAIT`, skipped within the probe backoff); if the agent still
+lists none, the name is passed as given and a refusal fails the child instead.
+A child is started only while the turn that called `delegate` runs. A parent has at
 most `MAX_WORKING_CHILDREN` working children. `message_child` runs an idle
 child at once and a working child at its turn end. `stop_child` cancels the
 child with stop cause `parentAgent` and wakes no one.
@@ -262,7 +267,8 @@ child with stop cause `parentAgent` and wakes no one.
 ### Push-Back And Notes
 
 When a child run ends, or it calls `message_parent`, core adds a note to the
-parent. If the parent is idle and no other child works, core starts a run
+parent. A failed run's note carries its run error, and for a model the agent
+does not offer, the agent's models, so the parent can retry. If the parent is idle and no other child works, core starts a run
 from a hidden `noteDelivery` message with origin `user` (autonomous runs never
 prompt). Otherwise notes batch until the parent's run ends, a user message
 arrives (notes go before its text), or the user presses Continue
