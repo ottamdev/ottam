@@ -492,6 +492,8 @@ struct FakeFactory {
     created: StdMutex<Vec<Arc<FakeConversationAdapter>>>,
     /// Shared with every adapter, so a release reaches one not yet created.
     pause_release: Arc<tokio::sync::Semaphore>,
+    /// The models adapters created from now on advertise, as a probe reads.
+    offered_models: StdMutex<Vec<crate::agent::AgentModelOption>>,
 }
 
 impl FakeFactory {
@@ -508,7 +510,21 @@ impl FakeFactory {
             steering,
             created: StdMutex::new(Vec::new()),
             pause_release: Arc::new(tokio::sync::Semaphore::new(0)),
+            offered_models: StdMutex::new(Vec::new()),
         })
+    }
+
+    fn offer_models(&self, ids: &[&str]) {
+        *self
+            .offered_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = ids
+            .iter()
+            .map(|id| crate::agent::AgentModelOption {
+                model_id: (*id).to_owned(),
+                display_name: id.to_uppercase(),
+            })
+            .collect();
     }
 
     fn adapters(&self) -> Vec<Arc<FakeConversationAdapter>> {
@@ -530,6 +546,16 @@ impl AdapterFactory for FakeFactory {
                 self.steering,
             )
         });
+        let offered = self
+            .offered_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if !offered.is_empty() {
+            adapter
+                .status_tx
+                .send_modify(|status| status.models = offered);
+        }
         self.created
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -821,6 +847,13 @@ impl HarnessAdapter for FakeConversationAdapter {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push(config.model_id.clone());
+            // A real adapter refuses an unoffered model as the session starts.
+            if config.model_id.as_deref() == Some("unavailable") {
+                return Err(HarnessError::new(
+                    HarnessErrorKind::SelectionUnavailable,
+                    "model unavailable",
+                ));
+            }
             let id = self.next_session.fetch_add(1, Ordering::Relaxed);
             let session_id = crate::agent::HarnessSessionId(format!(
                 "fake-{}-session-{id}",
@@ -8773,6 +8806,99 @@ async fn an_unknown_engine_names_the_installed_agents() {
         ambiguous.starts_with("More than one installed agent is called test agent"),
         "{ambiguous}"
     );
+    harness.bridge.shutdown().await;
+}
+
+/// An agent core has not seen lists its models before `delegate` checks
+/// the name it was given, so a wrong one fails the call, not a child.
+#[tokio::test]
+async fn delegate_reads_an_unseen_agents_models_before_checking_one() {
+    let harness = delegation_harness().await;
+    harness.factory.offer_models(&["gpt-5", "deepseek-v4.1-flash"]);
+    let request = |model: &str| crate::mcp::DelegateRequest {
+        engine: Some("codex".into()),
+        model: Some(model.into()),
+        prompt: "Count the lines".into(),
+        ..Default::default()
+    };
+    let refused = harness
+        .delegate_with(request("deepseek v4.1 flash"))
+        .await
+        .expect_err("refused");
+    assert_eq!(
+        refused,
+        "Test Agent offers no model called deepseek v4.1 flash. Its models are: \
+         GPT-5 (gpt-5), DEEPSEEK-V4.1-FLASH (deepseek-v4.1-flash)."
+    );
+    assert!(harness.child_ids().await.is_empty());
+    harness
+        .delegate_with(request("deepseek-v4.1-flash"))
+        .await
+        .expect("delegates");
+    let child = harness.child_ids().await.pop().expect("a child");
+    assert_eq!(
+        harness.runs_of(&child).await[0].model_id.as_deref(),
+        Some("deepseek-v4.1-flash")
+    );
+    harness.bridge.shutdown().await;
+}
+
+/// A child whose agent refused its model tells its parent why, and which
+/// models the agent has, so the parent can try again.
+#[tokio::test]
+async fn a_failed_child_tells_its_parent_why() {
+    let harness = delegation_harness().await;
+    harness
+        .env
+        .database
+        .run("test.namedAgentModel", |connection| {
+            use crate::storage::repositories::NamedAgentRepository;
+            let named =
+                NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
+            NamedAgentRepository::update(
+                connection,
+                &crate::storage::repositories::NamedAgentRecord {
+                    model_id: Some("unavailable".into()),
+                    ..named
+                },
+            )
+        })
+        .await
+        .expect("sets the named agent's model");
+    harness.bridge.model_catalog().record(
+        &AgentId::new("codex"),
+        vec![crate::agent::AgentModelOption {
+            model_id: "gpt-5".into(),
+            display_name: "GPT-5".into(),
+        }],
+        None,
+        None,
+        None,
+        None,
+    );
+    harness.delegate("Review it").await.expect("delegates");
+    let notes = harness.wait_for_notes(1).await;
+    let why = "model unavailable Its models are: GPT-5 (gpt-5).";
+    assert_eq!(notes[0].state, ottam_protocol::DelegationNoteState::Failed);
+    assert_eq!(notes[0].excerpt, why);
+    // The parent was idle, so the note went straight to its agent.
+    let prompt = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let prompt = harness
+                .factory
+                .adapters()
+                .iter()
+                .flat_map(|adapter| adapter.recorded_prompts())
+                .find(|prompt| prompt.contains("review-bot failed"));
+            if let Some(prompt) = prompt {
+                break prompt;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the parent hears of the failure");
+    assert!(prompt.contains(&format!("Why it failed: {why}")), "{prompt}");
     harness.bridge.shutdown().await;
 }
 

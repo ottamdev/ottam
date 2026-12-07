@@ -813,7 +813,7 @@ impl ModelCatalogService {
 
     /// True when a probe was attempted (any outcome) within the backoff window,
     /// so a failed or empty probe isn't retried on every `engine.list` poll.
-    fn recently_attempted(&self, agent_id: &AgentId) -> bool {
+    pub(crate) fn recently_attempted(&self, agent_id: &AgentId) -> bool {
         self.last_attempt
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
