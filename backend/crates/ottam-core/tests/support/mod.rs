@@ -20,8 +20,10 @@ const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
 /// flush whatever else the disk owes, such as the binary cargo just linked, so
 /// a healthy start can take seconds. Neither core nor the app bounds this wait.
 const STARTUP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Catches a core that never exits, not a slow one: its own adapter, MCP, and
-/// transcript shutdown budgets can add up to about 10s.
+/// Generous for the current fixtures, but not a bound core promises: it stops
+/// adapters in turn and waits for a sign-in refresh, 30s in a managed home and
+/// without limit in a shared one. A test that shuts down during a refresh
+/// needs its own deadline.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(unix)]
