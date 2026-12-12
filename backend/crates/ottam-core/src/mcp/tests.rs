@@ -486,6 +486,62 @@ async fn no_served_servers_means_no_entries_and_no_token() {
     proxy.finish().await;
 }
 
+#[tokio::test]
+async fn proxy_finish_drops_endpoints_held_by_unclosed_stateful_sessions() {
+    struct DropSignalEndpoint {
+        inner: CallerEchoEndpoint,
+        _dropped: tokio::sync::mpsc::UnboundedSender<()>,
+    }
+
+    impl McpEndpoint for DropSignalEndpoint {
+        fn info(&self) -> ServerConfig {
+            self.inner.info()
+        }
+
+        fn list_tools(
+            &self,
+            caller: McpCaller,
+            request: Option<PaginatedRequestParams>,
+        ) -> BoxFuture<'_, Result<ListToolsResult, ErrorData>> {
+            self.inner.list_tools(caller, request)
+        }
+
+        fn call_tool(
+            &self,
+            caller: McpCaller,
+            request: CallToolRequestParams,
+            context: RequestContext<RoleServer>,
+        ) -> BoxFuture<'_, Result<CallToolResponse, ErrorData>> {
+            self.inner.call_tool(caller, request, context)
+        }
+    }
+
+    let (dropped_tx, mut dropped_rx) = tokio::sync::mpsc::unbounded_channel();
+    let proxy = McpProxy::start(McpTokens::default())
+        .await
+        .expect("proxy listens");
+    proxy.sessions().routes().insert(
+        "echo",
+        Arc::new(DropSignalEndpoint {
+            inner: CallerEchoEndpoint,
+            _dropped: dropped_tx,
+        }),
+    );
+
+    let adapter = SessionsAdapter::new();
+    let (grant, url, authorization) = grant_for(&proxy, &adapter, "chat-a");
+    let _session = initialize(&url, &authorization).await;
+    // Drop local grant and proxy without HTTP DELETE; finish() must close the
+    // spawned stateful session worker so every Arc<dyn McpEndpoint> drops.
+    drop(grant);
+    proxy.finish().await;
+
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(2), dropped_rx.recv())
+        .await
+        .expect("stateful session worker drops endpoint promptly on finish");
+    assert!(closed.is_none());
+}
+
 mod config {
     use crate::mcp::secrets::{MemorySecretStore, SecretStore};
     use crate::mcp::McpServers;
