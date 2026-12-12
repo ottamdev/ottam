@@ -72,7 +72,7 @@ public extension UIScenarioDefinition {
             required: [AccessibilityID.chatComposer]
         ))
 
-        try await context.pressControl(named: "Tools", waitForText: "Tools")
+        try await showTools(context)
         try await context.waitFor(.exists(pickTerminal), timeout: 10)
         try await context.press(pickTerminal)
         try await context.waitFor(.exists(terminal), timeout: 10)
@@ -83,7 +83,7 @@ public extension UIScenarioDefinition {
         ))
 
         // New Chat resets Worktree to off and hides the base-branch picker.
-        try await context.pressControl(named: "New Chat", waitForText: "New Chat")
+        try await pressNewChat(context)
         try await waitForChat(context)
         try await context.waitFor(.valueEquals(worktree, "0"), timeout: 10)
         try await context.assert(.notExists(worktreeBaseBranch))

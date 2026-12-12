@@ -64,7 +64,7 @@ public extension UIScenarioDefinition {
         try await waitForChat(context)
         // Terminal now lives in Tools. Leave the conversation to reset its
         // transcript before reloading the saved details without the adapter.
-        try await context.pressControl(named: "New Chat", waitForText: "New Chat")
+        try await pressNewChat(context)
         try await context.waitFor(.notExists(group), timeout: 10)
         try await context.selectListRow(named: title, waitForText: title)
         try await context.waitFor(.exists(group), timeout: 20)

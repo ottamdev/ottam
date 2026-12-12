@@ -53,7 +53,7 @@ public extension UIScenarioDefinition {
         ))
 
         // Stop ends a task that is still running.
-        try await context.pressControl(named: "New Chat", waitForText: "New Chat")
+        try await pressNewChat(context)
         try await context.waitFor(.notExists(state), timeout: 10)
         try context.armACP(.asyncTasksFollowUp, reply: "Never sent: the task is stopped first.")
         try await context.setValue("Run sleep 300 in the background", on: composer)

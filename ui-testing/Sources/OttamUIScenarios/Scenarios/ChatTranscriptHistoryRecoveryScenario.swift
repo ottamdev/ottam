@@ -23,7 +23,7 @@ public extension UIScenarioDefinition {
         try await context.press(submit)
         try await context.waitForACPPromptCount(1, timeout: 20)
         try await context.waitFor(.valueEquals(submit, "ready"), timeout: 30)
-        try await context.pressControl(named: "Tools", waitForText: "Tools")
+        try await showTools(context)
         try await context.waitFor(.exists(pane), timeout: 10)
         try await Task.sleep(for: .seconds(1))
         try await context.selectListRow(named: "New Chat", waitForText: "New Chat")
@@ -37,7 +37,7 @@ public extension UIScenarioDefinition {
         try await Task.sleep(for: .seconds(8))
         try await context.capture(routeCapture(id: "history-returned-with-pane",
             required: [AccessibilityID.chatTranscript, AccessibilityID.conversationTools, "chat.plan.activity"]))
-        try await context.pressControl(named: "Tools", waitForText: "Tools")
+        try await hideTools(context)
         try await context.waitFor(.notExists(pane), timeout: 10)
         // AX removes the pane before the captured backing surfaces settle.
         // A later capture must include all retained rows without resizing.

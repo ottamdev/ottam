@@ -42,7 +42,7 @@ public extension UIScenarioDefinition {
         ))
 
         // A draft has no gauge.
-        try await context.pressControl(named: "New Chat", waitForText: "New Chat")
+        try await pressNewChat(context)
         try await context.waitFor(.notExists(gauge), timeout: 10)
 
         // Stop finalizes at once; the agent's cancelled answer brings the

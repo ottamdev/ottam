@@ -42,7 +42,7 @@ public extension UIScenarioDefinition {
         // A conversation without tabs shows the tool picker, and no tabs.
         try await context.focus(composer)
         try await context.waitFor(.focused(composer, true), timeout: 5)
-        try await context.pressControl(named: "Tools", waitForText: "Tools")
+        try await showTools(context)
         try await context.waitFor(.exists(pickReview), timeout: 10)
         try await context.assert(.focused(composer, true))
         try await context.assert(.notExists(tabs))
@@ -74,9 +74,9 @@ public extension UIScenarioDefinition {
         ))
 
         // Shown again, the pane slides open with Review already in it.
-        try await context.pressControl(named: "Tools", waitForText: "Tools")
+        try await hideTools(context)
         try await context.waitFor(.notExists(pane), timeout: 10)
-        try await context.pressControl(named: "Tools", waitForText: "Tools")
+        try await showTools(context)
         try await context.waitFor(.exists(review), timeout: 10)
         try await context.waitFor(.exists(tabs), timeout: 5)
 
@@ -111,7 +111,7 @@ public extension UIScenarioDefinition {
         try await context.waitFor(.exists(terminal), timeout: 10)
 
         // A new chat has no tools; the first conversation's pane comes back with it.
-        try await context.pressControl(named: "New Chat", waitForText: "New Chat")
+        try await pressNewChat(context)
         try await waitForChat(context)
         try await context.waitFor(.notExists(pane), timeout: 10)
         try await context.selectListRow(named: "Tools A", waitForText: "Tools A")
@@ -119,7 +119,7 @@ public extension UIScenarioDefinition {
         try await context.waitFor(.exists(terminal), timeout: 10)
         try await context.assert(.identifierCountEquals(tab, 1))
 
-        try await context.pressControl(named: "Tools", waitForText: "Tools")
+        try await hideTools(context)
         try await context.waitFor(.notExists(pane), timeout: 10)
         try await context.waitFor(.notExists(tabs), timeout: 5)
         try await context.capture(routeCapture(
