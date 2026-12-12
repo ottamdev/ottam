@@ -3100,17 +3100,17 @@ fn omp_definition() -> AgentDefinition {
 /// Antigravity ships one Go executable per platform as a GitHub release
 /// tarball. The digests are GitHub's asset digests, matched against fresh
 /// downloads; Google publishes none of its own.
-pub(crate) const AGY_VERSION: &str = "1.5.20";
+pub(crate) const AGY_VERSION: &str = "1.5.29";
 const AGY_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_mac_arm64.tar.gz",
-        "361b26b1425890022e53d38c8ad5744fe769ead87cc1ec81c722f2c8d1ee7d2e",
+        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_mac_arm64.tar.gz",
+        "66fd36a9d337ab7328d1c5fc617724c2bc1e4cd42918c4cb59dcaa8e4c26e664",
     ),
     (
         "x86_64",
-        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_mac_x64.tar.gz",
-        "57f24d7068cf49f023759a3f930cd9aabc40e973b754d300d2a7191bbec1e13a",
+        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_mac_x64.tar.gz",
+        "3a7daf4897fca675e52cba96a81a94feb8f62d78812b22c27d80621f3acecf5d",
     ),
 ];
 
@@ -3182,7 +3182,7 @@ fn agy_definition() -> AgentDefinition {
         // command, so it carries the home argument.
         terminal_login_args: None,
         mcp_connections: McpConnections::PerSession,
-        // At 1.5.20 every `session/new` writes `conversations/<id>.db` and
+        // At 1.5.29 every `session/new` writes `conversations/<id>.db` and
         // there is no `session/delete`. The Keychain sign-in makes a scratch
         // home list the same models.
         catalog_probe: ProbeCleanup::ScratchSessionDir("--gemini-dir"),
@@ -4486,10 +4486,10 @@ mod tests {
         assert_eq!(definition.catalog_probe, ProbeCleanup::ScratchSessionDir("--gemini-dir"));
         assert_eq!(definition.terminal_login_args, None);
         let adapter = definition.adapter.as_ref().unwrap();
-        assert_eq!(adapter.version, "1.5.20");
+        assert_eq!(adapter.version, "1.5.29");
         let binary = adapter.binary().unwrap();
         assert_eq!(binary.command, "agy");
-        assert!(binary.artifacts.iter().all(|artifact| artifact.url.contains("/1.5.20/")
+        assert!(binary.artifacts.iter().all(|artifact| artifact.url.contains("/1.5.29/")
             && artifact.archive
                 == BinaryArchive::Tgz {
                     member: "antigravity".into()

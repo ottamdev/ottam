@@ -271,8 +271,8 @@ impl AgentDefinition {
             super::registry::CLAUDE_AGENT_ID => &["default", "plan"],
             super::registry::CODEX_AGENT_ID => &["read-only"],
             super::registry::OPENCODE_AGENT_ID | super::registry::OMP_AGENT_ID => &["plan"],
-            // agy's `default` asks before edits and commands (its mode list
-            // and the recorded permission requests at 1.5.20).
+            // agy's `default` asks before commands (and per settings, edits;
+            // see its mode list and the recorded permission request at 1.5.29).
             super::registry::AGY_AGENT_ID => &["default", "plan"],
             _ => &[],
         }
