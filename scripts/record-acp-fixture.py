@@ -272,7 +272,7 @@ def copy_database(source: Path, target: Path):
     """A consistent copy through SQLite's backup, opening the source read-only."""
     if not source.exists():
         fail(f"{source} is missing; sign the CLI in first")
-    reader = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    reader = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
     writer = sqlite3.connect(target)
     try:
         reader.backup(writer)

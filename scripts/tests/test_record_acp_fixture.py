@@ -308,6 +308,31 @@ class ManagedHome(unittest.TestCase):
                              [("refresh",)])
             source_db.close()
 
+    def test_copy_database_handles_uri_special_characters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "home#1?2"
+            source.mkdir()
+            self._create_db(source / "agent.db", credential="uri-token", account="uri-refresh")
+
+            home = Path(directory) / "agents/omp/home"
+            home.mkdir(parents=True)
+            managed = {"home": str(home),
+                       "environment": {"PI_CODING_AGENT_DIR": str(home)}}
+            spec = {"root": str(Path(directory) / "missing"), "copy": ["agent.db"],
+                    "prune": {"agent.db": ["DELETE FROM account"]}}
+            recorder.seed_home(managed, spec, source_override=source)
+
+            copied = sqlite3.connect(home / "agent.db")
+            self.assertEqual(copied.execute("SELECT value FROM credential").fetchall(),
+                             [("uri-token",)])
+            self.assertEqual(copied.execute("SELECT value FROM account").fetchall(), [])
+            copied.close()
+
+            source_db = sqlite3.connect(source / "agent.db")
+            self.assertEqual(source_db.execute("SELECT value FROM account").fetchall(),
+                             [("uri-refresh",)])
+            source_db.close()
+
 
 class Coverage(unittest.TestCase):
     def test_compare_names_what_the_new_recording_lost(self):
