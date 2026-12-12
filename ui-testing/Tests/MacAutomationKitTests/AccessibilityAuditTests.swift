@@ -278,6 +278,32 @@ final class PressControlPolicyTests: XCTestCase {
         }
         XCTAssertFalse(waited)
     }
+
+    func testThrowingPerformPressPropagatesWithoutWaiting() {
+        var waited = false
+        XCTAssertThrowsError(
+            try AXAutomation.performPressWithRecovery(
+                observeBefore: { .absent },
+                performPress: { throw HarnessAutomationError.elementSearchTimedOut("New Chat") },
+                waitAfter: { waited = true }
+            )
+        ) { error in
+            guard case let HarnessAutomationError.elementSearchTimedOut(name) = error else {
+                return XCTFail("Expected elementSearchTimedOut, got \(error)")
+            }
+            XCTAssertEqual(name, "New Chat")
+        }
+        XCTAssertFalse(waited)
+    }
+
+    func testBenignMissingAttributeClassification() {
+        XCTAssertTrue(AXAutomation.isBenignMissingAttribute(.attributeUnsupported))
+        XCTAssertTrue(AXAutomation.isBenignMissingAttribute(.noValue))
+        XCTAssertFalse(AXAutomation.isBenignMissingAttribute(.cannotComplete))
+        XCTAssertFalse(AXAutomation.isBenignMissingAttribute(.invalidUIElement))
+        XCTAssertFalse(AXAutomation.isBenignMissingAttribute(.failure))
+        XCTAssertFalse(AXAutomation.isBenignMissingAttribute(.apiDisabled))
+    }
 }
 
 private func auditCapture(children: [NormalizedAXNode]) -> AXTreeCapture {

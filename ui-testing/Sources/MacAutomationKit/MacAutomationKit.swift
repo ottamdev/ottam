@@ -319,7 +319,10 @@ public enum AXAutomation {
                         )
                     },
                     performPress: {
-                        AXUIElementPerformAction(element, kAXPressAction as CFString)
+                        if Date() > deadline {
+                            throw HarnessAutomationError.elementSearchTimedOut(name)
+                        }
+                        return AXUIElementPerformAction(element, kAXPressAction as CFString)
                     },
                     waitAfter: {
                         try waitForExactText(expectedText, from: application, deadline: deadline)
@@ -332,13 +335,17 @@ public enum AXAutomation {
         throw HarnessAutomationError.unsupportedAction("press named \(name)")
     }
 
+    public static func isBenignMissingAttribute(_ error: AXError) -> Bool {
+        error == .attributeUnsupported || error == .noValue
+    }
+
     public static func performPressWithRecovery(
         observeBefore: () -> AXExactTextPresence,
-        performPress: () -> AXError,
+        performPress: () throws -> AXError,
         waitAfter: () throws -> Void
     ) throws {
         let presenceBefore = observeBefore()
-        let result = performPress()
+        let result = try performPress()
         if result == .success {
             try waitAfter()
             return
@@ -466,13 +473,24 @@ public enum AXAutomation {
         return nil
     }
 
-    private static func exactTextMatches(_ element: AXUIElement, text: String) -> Bool {
-        let values = [
-            rawStringAttribute(kAXDescriptionAttribute, element: element),
-            rawStringAttribute(kAXTitleAttribute, element: element),
-            rawStringAttribute(kAXValueAttribute, element: element),
+    private static func exactTextMatches(
+        _ element: AXUIElement,
+        text: String
+    ) -> (matched: Bool, complete: Bool) {
+        let attributes = [
+            kAXDescriptionAttribute,
+            kAXTitleAttribute,
+            kAXValueAttribute,
         ]
-        return values.contains(text)
+        var allComplete = true
+        for attribute in attributes {
+            let read = readRawStringAttribute(attribute, element: element)
+            if read.value == text {
+                return (true, true)
+            }
+            allComplete = allComplete && read.complete
+        }
+        return (false, allComplete)
     }
 
     private static func exactTextPresence(
@@ -481,7 +499,11 @@ public enum AXAutomation {
         maxNodes: Int,
         deadline: Date
     ) -> AXExactTextPresence {
-        for scope in namedSearchScopes(root) {
+        let discovery = namedSearchScopes(root)
+        guard discovery.complete else {
+            return .incomplete
+        }
+        for scope in discovery.scopes {
             let result = searchElement(from: scope, maxNodes: maxNodes, deadline: deadline) { element in
                 exactTextMatches(element, text: text)
             }
@@ -505,9 +527,9 @@ public enum AXAutomation {
         deadline: Date,
         accepting accepts: (AXUIElement) -> Bool = { _ in true }
     ) throws -> AXUIElement? {
-        for scope in namedSearchScopes(root) {
+        for scope in namedSearchScopes(root).scopes {
             if let element = firstElement(from: scope, maxNodes: maxNodes, deadline: deadline, where: { element in
-                exactTextMatches(element, text: text) && accepts(element)
+                exactTextMatches(element, text: text).matched && accepts(element)
             }) {
                 return element
             }
@@ -524,7 +546,7 @@ public enum AXAutomation {
         maxNodes: Int,
         deadline: Date
     ) throws -> AXUIElement? {
-        for scope in namedSearchScopes(root) {
+        for scope in namedSearchScopes(root).scopes {
             if let element = firstElement(from: scope, maxNodes: maxNodes, deadline: deadline, where: { element in
                 let values = [
                     rawStringAttribute(kAXDescriptionAttribute, element: element),
@@ -551,38 +573,43 @@ public enum AXAutomation {
     /// returns whichever match sits shallowest. Named searches cover the
     /// focused window, main window, remaining windows, and menu bar once each
     /// without re-scanning duplicated graphs on the application element.
-    private static func namedSearchScopes(_ root: AXUIElement) -> [[AXUIElement]] {
+    private static func namedSearchScopes(_ root: AXUIElement) -> (scopes: [[AXUIElement]], complete: Bool) {
         var seen: [AXUIElement] = []
         var scopes: [[AXUIElement]] = []
-        func appendIfNew(_ element: AXUIElement?) {
-            guard let element, !seen.contains(where: { CFEqual($0, element) }) else {
+        var complete = true
+        func appendIfNew(_ read: (element: AXUIElement?, complete: Bool)) {
+            complete = complete && read.complete
+            guard let element = read.element, !seen.contains(where: { CFEqual($0, element) }) else {
                 return
             }
             seen.append(element)
             scopes.append([element])
         }
-        appendIfNew(elementAttribute(kAXFocusedWindowAttribute, element: root))
-        appendIfNew(elementAttribute(kAXMainWindowAttribute, element: root))
-        for window in elementsAttribute(kAXWindowsAttribute, element: root) {
-            appendIfNew(window)
+        appendIfNew(readElementAttribute(kAXFocusedWindowAttribute, element: root))
+        appendIfNew(readElementAttribute(kAXMainWindowAttribute, element: root))
+        let windowsRead = readElementsAttribute(kAXWindowsAttribute, element: root)
+        complete = complete && windowsRead.complete
+        for window in windowsRead.elements {
+            appendIfNew((window, true))
         }
-        appendIfNew(elementAttribute(kAXMenuBarAttribute, element: root))
+        appendIfNew(readElementAttribute(kAXMenuBarAttribute, element: root))
         if scopes.isEmpty {
             scopes.append([root])
         }
-        return scopes
+        return (scopes, complete)
     }
 
     private static func searchElement(
         from roots: [AXUIElement],
         maxNodes: Int,
         deadline: Date,
-        where matches: (AXUIElement) -> Bool
+        where matches: (AXUIElement) -> (matched: Bool, complete: Bool)
     ) -> (element: AXUIElement?, completed: Bool) {
         var queue = roots
         var nextIndex = 0
         var visited = 0
         var visitedElements: [AXUIElement] = []
+        var allReadsComplete = true
         while nextIndex < queue.count, visited < maxNodes, Date() <= deadline {
             let element = queue[nextIndex]
             nextIndex += 1
@@ -591,17 +618,21 @@ public enum AXAutomation {
             }
             visitedElements.append(element)
             visited += 1
-            if matches(element) {
+            let match = matches(element)
+            if match.matched {
                 return (element, true)
             }
-            queue.append(contentsOf: childElements(element))
+            allReadsComplete = allReadsComplete && match.complete
+            let childrenRead = readElementsAttribute(kAXChildrenAttribute, element: element)
+            allReadsComplete = allReadsComplete && childrenRead.complete
+            queue.append(contentsOf: childrenRead.elements)
         }
         while nextIndex < queue.count,
               visitedElements.contains(where: { CFEqual($0, queue[nextIndex]) })
         {
             nextIndex += 1
         }
-        return (nil, nextIndex == queue.count && Date() <= deadline)
+        return (nil, allReadsComplete && nextIndex == queue.count && Date() <= deadline)
     }
 
     private static func firstElement(
@@ -610,7 +641,9 @@ public enum AXAutomation {
         deadline: Date,
         where matches: (AXUIElement) -> Bool
     ) -> AXUIElement? {
-        searchElement(from: roots, maxNodes: maxNodes, deadline: deadline, where: matches).element
+        searchElement(from: roots, maxNodes: maxNodes, deadline: deadline) {
+            (matches($0), true)
+        }.element
     }
 
     private static func waitForExactText(
@@ -652,59 +685,86 @@ public enum AXAutomation {
         elementsAttribute(kAXChildrenAttribute, element: element)
     }
 
+    private static func readElementAttribute(
+        _ name: String,
+        element: AXUIElement
+    ) -> (element: AXUIElement?, complete: Bool) {
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(
+            element,
+            name as CFString,
+            &value
+        )
+        guard error == .success else {
+            return (nil, isBenignMissingAttribute(error))
+        }
+        guard let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID()
+        else {
+            return (nil, true)
+        }
+        return ((value as! AXUIElement), true)
+    }
+
     private static func elementAttribute(
         _ name: String,
         element: AXUIElement
     ) -> AXUIElement? {
+        readElementAttribute(name, element: element).element
+    }
+
+    private static func readElementsAttribute(
+        _ name: String,
+        element: AXUIElement
+    ) -> (elements: [AXUIElement], complete: Bool) {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
+        let error = AXUIElementCopyAttributeValue(
             element,
             name as CFString,
             &value
-        ) == .success,
-        let value,
-        CFGetTypeID(value) == AXUIElementGetTypeID()
-        else {
-            return nil
+        )
+        guard error == .success else {
+            return ([], isBenignMissingAttribute(error))
         }
-        return (value as! AXUIElement)
+        return (value as? [AXUIElement] ?? [], true)
     }
 
     private static func elementsAttribute(
         _ name: String,
         element: AXUIElement
     ) -> [AXUIElement] {
+        readElementsAttribute(name, element: element).elements
+    }
+
+    private static func readRawStringAttribute(
+        _ name: String,
+        element: AXUIElement
+    ) -> (value: String?, complete: Bool) {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element,
-            name as CFString,
-            &value
-        ) == .success else {
-            return []
+        let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        guard error == .success else {
+            return (nil, isBenignMissingAttribute(error))
         }
-        return value as? [AXUIElement] ?? []
+        guard let value else {
+            return (nil, true)
+        }
+        if let string = value as? String {
+            return (string, true)
+        }
+        if CFGetTypeID(value) == CFBooleanGetTypeID() {
+            return (CFBooleanGetValue((value as! CFBoolean)) ? "true" : "false", true)
+        }
+        if let number = value as? NSNumber {
+            return (number.stringValue, true)
+        }
+        return (nil, true)
     }
 
     private static func rawStringAttribute(
         _ name: String,
         element: AXUIElement
     ) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success,
-              let value
-        else {
-            return nil
-        }
-        if let string = value as? String {
-            return string
-        }
-        if CFGetTypeID(value) == CFBooleanGetTypeID() {
-            return CFBooleanGetValue((value as! CFBoolean)) ? "true" : "false"
-        }
-        if let number = value as? NSNumber {
-            return number.stringValue
-        }
-        return nil
+        readRawStringAttribute(name, element: element).value
     }
 
     private static func stringAttribute(
