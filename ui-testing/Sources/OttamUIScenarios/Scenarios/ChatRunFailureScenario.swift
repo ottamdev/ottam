@@ -36,7 +36,7 @@ public extension UIScenarioDefinition {
         try await context.capture(routeCapture(id: "failure-details", required: [AccessibilityID.chatRunFailureDetails]))
         try await context.terminateOwnedCore(expectReplacement: true)
         try await waitForChat(context)
-        try await context.pressControl(named: "New Chat", waitForText: "New Chat")
+        try await pressNewChat(context)
         try await context.selectListRow(named: title, waitForText: title)
         try await waitForChat(context)
         try await context.waitFor(.exists(retry), timeout: 20)

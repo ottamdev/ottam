@@ -22,7 +22,7 @@ public extension UIScenarioDefinition {
         let submit = context.element(id: AccessibilityID.chatSubmit)
         let worktree = context.element(id: AccessibilityID.chatWorktreeToggle)
         func openNewChat() async throws {
-            try await context.pressControl(named: "New Chat", waitForText: "New Chat")
+            try await pressNewChat(context)
             try await context.waitFor(.exists(worktree), timeout: 10)
         }
         func open(_ title: String) async throws {

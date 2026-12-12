@@ -680,6 +680,22 @@ func waitForChat(_ context: any UIScenarioContext) async throws {
     )
 }
 
+// These toolbar presses wait for text only the press brings up: AppKit can
+// report one as failed after running it (see `AXAutomation.pressControl`).
+
+func pressNewChat(_ context: any UIScenarioContext) async throws {
+    try await context.pressControl(named: "New Chat", waitForText: "What do you want to work on?")
+}
+
+/// The Workspace menu's command names the pane's other state.
+func showTools(_ context: any UIScenarioContext) async throws {
+    try await context.pressControl(named: "Tools", waitForText: "Hide Tools")
+}
+
+func hideTools(_ context: any UIScenarioContext) async throws {
+    try await context.pressControl(named: "Tools", waitForText: "Show Tools")
+}
+
 private func chatLaunch(
     nativeSteering: Bool = false,
     coreLifecycle: Bool = false,

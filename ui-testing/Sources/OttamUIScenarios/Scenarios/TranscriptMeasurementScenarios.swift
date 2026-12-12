@@ -239,16 +239,7 @@ public extension UIScenarioDefinition {
         try await waitForMeasurementHarnessReady()
         for (conversation, title) in titles.enumerated() {
             if conversation > 0 {
-                // The press can report an AX failure after it has already
-                // switched to the draft; pressing New Chat again is harmless.
-                for attempt in 1...3 {
-                    do {
-                        try await context.pressControl(named: "New Chat", waitForText: "New Chat")
-                        break
-                    } catch where attempt < 3 {
-                        try await Task.sleep(for: .seconds(1))
-                    }
-                }
+                try await pressNewChat(context)
             }
             for (index, turn) in turns.enumerated() {
                 try context.armStreamedACP(

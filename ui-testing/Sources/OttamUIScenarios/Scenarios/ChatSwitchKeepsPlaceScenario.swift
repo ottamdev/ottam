@@ -23,7 +23,7 @@ public extension UIScenarioDefinition {
         let plan = context.element(id: "chat.plan.activity")
         let kept = "Keep my place"
         func start(_ title: String, _ behavior: ACPPromptBehavior, reply: String, prompts: Int) async throws {
-            try await context.pressControl(named: "New Chat", waitForText: "New Chat")
+            try await pressNewChat(context)
             try context.armACP(behavior, reply: reply)
             try await context.setValue(title, on: composer)
             try await context.press(submit)
@@ -63,7 +63,7 @@ public extension UIScenarioDefinition {
         // Core replacement drops every cached store but not what was open.
         try await context.terminateOwnedCore(expectReplacement: true)
         try await waitForChat(context)
-        try await context.pressControl(named: "New Chat", waitForText: "New Chat")
+        try await pressNewChat(context)
         try await open(kept)
         try await context.waitFor(.exists(plan), timeout: 20)
         try await context.capture(routeCapture(id: "switch-core-replaced", required: ["chat.plan.activity"]))
