@@ -33,9 +33,9 @@ whole turn. `cost` is not surfaced. Plan usage is account-wide
 (`agent/plan_usage.rs`): live from Claude's `_claude/rateLimit.unifiedWindows`,
 else a probe of the bundled CLI (Claude `get_usage`, Codex
 `account/rateLimits/read`) that makes no transcript, rollout or model call.
-Codex 2.14+ also pushes the unstable quota RFD's `quota/status_update`,
-which core claims unread (`QUOTA_STATUS_UPDATE` in `agent/acp/actor.rs`) while
-`agent/plan_usage.rs` owns plan limits.
+Codex 2.14+ and Claude 0.117+ also push the unstable quota RFD's
+`quota/status_update`, which core claims unread (`QUOTA_STATUS_UPDATE` in
+`agent/acp/actor.rs`) while `agent/plan_usage.rs` owns plan limits.
 Per-model weekly caps come only from the probe; windows key by kind and model,
 not label. Live Claude values are 0–1, the probe's 0–100. Antigravity has no
 plan usage: core runs agy only as `agy acp`, whose answers carry the plan tier

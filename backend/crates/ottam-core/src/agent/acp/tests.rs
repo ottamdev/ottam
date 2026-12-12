@@ -112,7 +112,7 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
     for (agent, recording) in [
         (
             "claude",
-            include_str!("../fixtures/claude-agent-acp-0.113.0.json"),
+            include_str!("../fixtures/claude-agent-acp-0.117.1.json"),
         ),
         ("codex", include_str!("../fixtures/codex-acp-2.14.0.json")),
         ("opencode", include_str!("../fixtures/opencode-2.4.4.json")),
@@ -234,7 +234,7 @@ fn recorded_air_sessions_decode_with_the_pinned_schema() {
     let mut auth_methods = Vec::new();
     let recordings = [
         include_str!("../fixtures/codex-acp-2.14.0.json"),
-        include_str!("../fixtures/claude-agent-acp-0.113.0.json"),
+        include_str!("../fixtures/claude-agent-acp-0.117.1.json"),
     ];
     for message in recordings
         .into_iter()
@@ -261,7 +261,7 @@ fn recorded_air_sessions_decode_with_the_pinned_schema() {
             }
             // Claude's standard-form duplicate, which core claims unread.
             (Some(super::actor::STANDARD_AUTH_STATUS_UPDATE), _) => {}
-            // Codex's unprompted quota RFD notification, which core claims unread.
+            // Unprompted quota RFD notification (Codex/Claude), claimed unread.
             (Some(super::actor::QUOTA_STATUS_UPDATE), _) => {}
             (None, Some(0)) => {
                 let response =
@@ -767,7 +767,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
     };
     let recorded = [
         include_str!("../fixtures/codex-acp-2.14.0.json"),
-        include_str!("../fixtures/claude-agent-acp-0.113.0.json"),
+        include_str!("../fixtures/claude-agent-acp-0.117.1.json"),
         include_str!("../fixtures/opencode-2.4.4.json"),
         include_str!("../fixtures/omp-19.4.0.json"),
         include_str!("../fixtures/agy-acp-1.5.20.json"),
@@ -844,7 +844,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
             ),
             // Claimed unread: Claude sends it beside `_auth/status_update`.
             Some(super::actor::STANDARD_AUTH_STATUS_UPDATE) => continue,
-            // Claimed unread: Codex pushes it unprompted; plan_usage.rs owns Codex limits.
+            // Claimed unread: Codex/Claude push it unprompted; plan_usage.rs owns plan limits.
             Some(super::actor::QUOTA_STATUS_UPDATE) => continue,
             Some(method) => panic!("no handler claims {method}"),
             None => continue,
