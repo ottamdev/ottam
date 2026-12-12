@@ -46,6 +46,10 @@ pub(super) const COMMAND_CAPACITY: usize = 64;
 /// The auth-status RFD's notification. Core reads the `_` form; once a
 /// connection has sent that, the standard form is its duplicate.
 pub(super) const STANDARD_AUTH_STATUS_UPDATE: &str = "auth/status_update";
+/// The quota RFD's notification. `codex-acp` 2.14+ and `claude-agent-acp`
+/// 0.117+ push it without a client capability; `agent/plan_usage.rs` owns plan
+/// limits, so core claims it unread.
+pub(super) const QUOTA_STATUS_UPDATE: &str = "quota/status_update";
 
 /// Connection-scoped identity reported by Claude and Codex ACP. Unknown future
 /// kinds carry no verdict; never retain or log account details from the payload.
@@ -941,6 +945,13 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                 Dispatch::Notification(notification)
                     if notification.method == STANDARD_AUTH_STATUS_UPDATE
                         && auth_status_seen.load(std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    Ok(Handled::Yes)
+                }
+                // Codex and Claude push the unstable quota RFD's notification
+                // unprompted; `agent/plan_usage.rs` reads plan limits separately.
+                Dispatch::Notification(notification)
+                    if notification.method == QUOTA_STATUS_UPDATE =>
                 {
                     Ok(Handled::Yes)
                 }
@@ -1973,14 +1984,14 @@ async fn close_held_session(
 
 /// How long Stop waits between closing children and closing their root. A
 /// closed child's report wakes the root well within a second (OpenCode
-/// 2.4.4), and closing the root interrupts only a turn already running: one
+/// 2.5.1), and closing the root interrupts only a turn already running: one
 /// closed before the wake leaves the woken turn to run to its end.
 #[cfg(not(test))]
 const STOP_WAKE_SETTLE: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const STOP_WAKE_SETTLE: Duration = Duration::from_millis(1);
 
-/// Stop for an agent whose subagents outlive the turn (OpenCode 2.4.4):
+/// Stop for an agent whose subagents outlive the turn (OpenCode 2.5.1):
 /// `session/cancel` ends only the ACP prompt. A background child runs on, and
 /// its report, even a cancelled one, wakes the parent for a turn of its own
 /// that no cancel reaches. `session/close` interrupts whatever a session is

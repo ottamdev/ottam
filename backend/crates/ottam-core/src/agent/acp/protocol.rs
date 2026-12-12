@@ -662,9 +662,9 @@ pub(crate) fn reword_refresh_lock_failure(
     }
 }
 
-/// oh-my-pi rejects a prompt while its session is still busy instead of
-/// queueing it (#10707), with `-32003` and `data.reason` `session_busy`
-/// (`utils/src/acp/transport.ts`).
+/// Pre-19.4.1 oh-my-pi rejected a prompt while its session was still busy
+/// instead of queueing it (#10707), with `-32003` and `data.reason`
+/// `session_busy` (`utils/src/acp/transport.ts`); kept for busy rejections.
 const SESSION_BUSY_ERROR_CODE: i32 = -32003;
 
 fn is_remote_session_busy(error: &agent_client_protocol::Error) -> bool {

@@ -238,17 +238,20 @@ class Framing(unittest.TestCase):
 
 
 class ManagedHome(unittest.TestCase):
+    def _create_db(self, path: Path, credential="token", account="refresh"):
+        database = sqlite3.connect(path)
+        database.execute("CREATE TABLE credential (value TEXT)")
+        database.execute("CREATE TABLE account (value TEXT)")
+        database.execute("INSERT INTO credential VALUES (?)", (credential,))
+        database.execute("INSERT INTO account VALUES (?)", (account,))
+        database.commit()
+        database.close()
+
     def test_seeds_core_s_home_with_only_the_pruned_database(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "cli"
             source.mkdir()
-            database = sqlite3.connect(source / "opencode.db")
-            database.execute("CREATE TABLE credential (value TEXT)")
-            database.execute("CREATE TABLE account (value TEXT)")
-            database.execute("INSERT INTO credential VALUES ('token')")
-            database.execute("INSERT INTO account VALUES ('refresh')")
-            database.commit()
-            database.close()
+            self._create_db(source / "opencode.db")
             (source / "other.json").write_text("{}")
             home = Path(directory) / "agents/opencode/home"
             home.mkdir(parents=True)
@@ -266,6 +269,68 @@ class ManagedHome(unittest.TestCase):
             source_db = sqlite3.connect(source / "opencode.db")
             self.assertEqual(source_db.execute("SELECT value FROM account").fetchall(),
                              [("refresh",)])
+            source_db.close()
+
+    def test_optional_copy_and_source_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            default_source = Path(directory) / "default"
+            override_source = Path(directory) / "override"
+            default_source.mkdir()
+            override_source.mkdir()
+            self._create_db(override_source / "agent.db", credential="override-token")
+
+            home_missing_opt = Path(directory) / "agents/omp-missing/home"
+            home_missing_opt.mkdir(parents=True)
+            managed = {"home": str(home_missing_opt),
+                       "environment": {"PI_CODING_AGENT_DIR": str(home_missing_opt)}}
+            spec = {"root": str(default_source), "copy": ["agent.db"],
+                    "optional_copy": ["config.yml"],
+                    "prune": {"agent.db": ["DELETE FROM account"]}}
+            env = recorder.seed_home(managed, spec, source_override=override_source)
+            self.assertEqual(env, managed["environment"])
+            self.assertFalse((home_missing_opt / "config.yml").exists())
+            copied = sqlite3.connect(home_missing_opt / "agent.db")
+            self.assertEqual(copied.execute("SELECT value FROM credential").fetchall(),
+                             [("override-token",)])
+            self.assertEqual(copied.execute("SELECT value FROM account").fetchall(), [])
+            copied.close()
+
+            (override_source / "config.yml").write_text("model: test\n")
+            home_with_opt = Path(directory) / "agents/omp-present/home"
+            home_with_opt.mkdir(parents=True)
+            managed_opt = {"home": str(home_with_opt),
+                           "environment": {"PI_CODING_AGENT_DIR": str(home_with_opt)}}
+            recorder.seed_home(managed_opt, spec, source_override=override_source)
+            self.assertEqual((home_with_opt / "config.yml").read_text(), "model: test\n")
+
+            source_db = sqlite3.connect(override_source / "agent.db")
+            self.assertEqual(source_db.execute("SELECT value FROM account").fetchall(),
+                             [("refresh",)])
+            source_db.close()
+
+    def test_copy_database_handles_uri_special_characters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "home#1?2"
+            source.mkdir()
+            self._create_db(source / "agent.db", credential="uri-token", account="uri-refresh")
+
+            home = Path(directory) / "agents/omp/home"
+            home.mkdir(parents=True)
+            managed = {"home": str(home),
+                       "environment": {"PI_CODING_AGENT_DIR": str(home)}}
+            spec = {"root": str(Path(directory) / "missing"), "copy": ["agent.db"],
+                    "prune": {"agent.db": ["DELETE FROM account"]}}
+            recorder.seed_home(managed, spec, source_override=source)
+
+            copied = sqlite3.connect(home / "agent.db")
+            self.assertEqual(copied.execute("SELECT value FROM credential").fetchall(),
+                             [("uri-token",)])
+            self.assertEqual(copied.execute("SELECT value FROM account").fetchall(), [])
+            copied.close()
+
+            source_db = sqlite3.connect(source / "agent.db")
+            self.assertEqual(source_db.execute("SELECT value FROM account").fetchall(),
+                             [("uri-refresh",)])
             source_db.close()
 
 

@@ -118,8 +118,10 @@ SCENARIOS = {
         "files": REPO_FILES,
         "home": {
             "root": "~/.omp/agent",
-            # config.yml picks the default model; it holds no credentials.
-            "copy": ["agent.db", "config.yml"],
+            "copy": ["agent.db"],
+            # config.yml picks the default model; it holds no credentials and
+            # may be absent on a fresh managed profile.
+            "optional_copy": ["config.yml"],
             # A refreshed OAuth copy would rotate the user's real token.
             "prune": {"agent.db": [
                 "DELETE FROM auth_credentials WHERE credential_type != 'api_key'",
@@ -270,7 +272,7 @@ def copy_database(source: Path, target: Path):
     """A consistent copy through SQLite's backup, opening the source read-only."""
     if not source.exists():
         fail(f"{source} is missing; sign the CLI in first")
-    reader = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    reader = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
     writer = sqlite3.connect(target)
     try:
         reader.backup(writer)
@@ -279,16 +281,25 @@ def copy_database(source: Path, target: Path):
         reader.close()
 
 
-def seed_home(managed: dict, home: dict) -> dict:
+def seed_home(managed: dict, home: dict, source_override: Path | None = None) -> dict:
     """Copy the CLI's credentials into the managed home core laid out, and
     return core's launch environment for it."""
     root = Path(managed["home"])
-    source = Path(os.path.expanduser(home["root"]))
-    for name in home["copy"]:
+    source = (source_override.expanduser()
+              if source_override is not None
+              else Path(os.path.expanduser(home["root"])))
+
+    def copy_entry(name: str):
         if name.endswith(".db"):
             copy_database(source / name, root / name)
         else:
             shutil.copyfile(source / name, root / name)
+
+    for name in home["copy"]:
+        copy_entry(name)
+    for name in home.get("optional_copy", ()):
+        if (source / name).exists():
+            copy_entry(name)
     for name, statements in home.get("prune", {}).items():
         database = sqlite3.connect(root / name)
         try:
@@ -619,7 +630,8 @@ def play(adapter: Adapter, scenario: dict, initialize: dict, workspace: Path, ti
 
 
 def record(agent: str, scenario: dict, spec: dict, initialize: dict, timeout: float,
-           scratch: Path, stderr_path: Path | None = None, model: str | None = None) -> tuple:
+           scratch: Path, stderr_path: Path | None = None, model: str | None = None,
+           home_from: Path | None = None) -> tuple:
     workspace = scratch / "workspace"
     for name, content in scenario["files"].items():
         path = workspace / name
@@ -634,11 +646,13 @@ def record(agent: str, scenario: dict, spec: dict, initialize: dict, timeout: fl
         env["PATH"] = f"{fetch_binary(spec['binary'], scratch)}{os.pathsep}{env['PATH']}"
     home = None
     arguments = spec["arguments"]
+    if home_from is not None and not scenario.get("home"):
+        fail(f"--home-from applies only to managed-profile agents, not {agent}")
     if scenario.get("home"):
         if not spec.get("managed"):
             fail(f"core laid out no managed profile for {agent}")
         home = Path(spec["managed"]["home"])
-        env.update(seed_home(spec["managed"], scenario["home"]))
+        env.update(seed_home(spec["managed"], scenario["home"], source_override=home_from))
         # A home argument (agy's `--gemini-dir`) rides the profile's launch.
         arguments = spec["managed"]["arguments"]
     refresh_lock = None
@@ -665,6 +679,9 @@ def main() -> int:
                         help="keep the adapter's unscrubbed stderr here, for diagnosis only")
     parser.add_argument("--model", help="select this model in each session instead of the "
                                         "agent's default (a value of its model select)")
+    parser.add_argument("--home-from", type=Path,
+                        help="copy managed-profile credentials from this directory instead of the "
+                             "CLI's default home")
     options = parser.parse_args()
 
     scenario = SCENARIOS[options.agent]
@@ -674,7 +691,8 @@ def main() -> int:
         inputs = recording_inputs(agents)
         spec = inputs["agents"][options.agent]
         frames, workspace, home = record(options.agent, scenario, spec, inputs["initialize"],
-                                         options.timeout, scratch, options.stderr, options.model)
+                                         options.timeout, scratch, options.stderr, options.model,
+                                         options.home_from)
         hidden = secrets(frames)
         node = node_binary()
         user_home = str(Path.home())

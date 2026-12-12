@@ -33,6 +33,9 @@ whole turn. `cost` is not surfaced. Plan usage is account-wide
 (`agent/plan_usage.rs`): live from Claude's `_claude/rateLimit.unifiedWindows`,
 else a probe of the bundled CLI (Claude `get_usage`, Codex
 `account/rateLimits/read`) that makes no transcript, rollout or model call.
+Codex 2.14+ and Claude 0.117+ also push the unstable quota RFD's
+`quota/status_update`, which core claims unread (`QUOTA_STATUS_UPDATE` in
+`agent/acp/actor.rs`) while `agent/plan_usage.rs` owns plan limits.
 Per-model weekly caps come only from the probe; windows key by kind and model,
 not label. Live Claude values are 0–1, the probe's 0–100. Antigravity has no
 plan usage: core runs agy only as `agy acp`, whose answers carry the plan tier
@@ -207,17 +210,18 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
 - Oh-My-Pi 19 runs MCP tools as shell commands (`mcp__<server>_<tool>`
   under its `bash` tool), so they reach core as `execute` calls, never as
   file changes. `agent/acp/xd_devices.rs` rewrote the `xd://` devices omp
-  used before 19 and sees none at the pin. At 19.4 it connects only the MCP
+  used before 19 and sees none at the pin. At 19.5 it connects only the MCP
   servers ACP hands it, is not forked despite advertising `session/fork`,
-  sends no `async_task_*`, and rejects a prompt while busy (`-32003`,
-  `session_busy`) instead of queueing, so the runner resends. Its subagents
-  start none of their own (`task.maxRecursionDepth` defaults to 1).
+  sends no `async_task_*`, and instead of rejecting a prompt while busy
+  (`-32003`, `session_busy`) as before 19.4.1, cancels the active prompt and
+  queues the new one (core keeps its `session_busy` retry path). Its
+  subagents start none of their own (`task.maxRecursionDepth` defaults to 1).
 - Antigravity (`agy acp`) has no home variable: `--gemini-dir` moves its
   state, and its Google sign-in stays in the Keychain for every home, so
   managed profiles share the Mac's login (`SignInScope::Mac`). Sessions read
   the Keychain item (service `gemini`, account `antigravity`) directly, and
   the catalog probe's session is what shows it exists; only a session's
-  `-32000` "Authentication required" shows it stopped working. The 1.5.20
+  `-32000` "Authentication required" shows it stopped working. The 1.5.29
   binary reads as saving a login to a file token in the managed home while a
   keyring-timeout marker is under an hour old, and to the Keychain otherwise,
   replacing the CLI's token; no completed login has confirmed which. Ottam
@@ -231,7 +235,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   default sign-in is its `terminal-login`: the launch plus `--login`. Models
   arrive as `configOptions` selects (family, thinking level), which core
   reads, and again as legacy `models` ids with the effort baked in, which it
-  ignores. At 1.5.20 a bare `session/new` writes a conversation, so the probe
+  ignores. At 1.5.29 a bare `session/new` writes a conversation, so the probe
   runs on a scratch `--gemini-dir`. A CLI setup is always the default
   `~/.gemini`, launched with no `--gemini-dir`. Detection never runs the
   user's `agy` (it updates itself), and counts only a Keychain sign-in: a

@@ -62,6 +62,7 @@ type RouteService = StreamableHttpService<RouteHandler, LocalSessionManager>;
 #[derive(Clone)]
 struct Route {
     service: RouteService,
+    session_manager: Arc<LocalSessionManager>,
     endpoint: Arc<dyn McpEndpoint>,
     sessions: DownstreamSessions,
 }
@@ -158,6 +159,7 @@ impl McpRoutes {
             .enforce_origin_validation()
             .with_cancellation_token(self.shutdown.child_token());
         let sessions = DownstreamSessions::default();
+        let session_manager = Arc::new(LocalSessionManager::default());
         let service = StreamableHttpService::new(
             {
                 let (endpoint, sessions) = (Arc::clone(&endpoint), sessions.clone());
@@ -168,13 +170,14 @@ impl McpRoutes {
                     })
                 }
             },
-            Arc::new(LocalSessionManager::default()),
+            Arc::clone(&session_manager),
             config,
         );
         self.write().insert(
             name.into(),
             Route {
                 service,
+                session_manager,
                 endpoint,
                 sessions,
             },
@@ -206,6 +209,29 @@ impl McpRoutes {
     /// Drop every route not in `names`.
     pub(crate) fn retain(&self, names: &std::collections::BTreeSet<String>) {
         self.write().retain(|name, _| names.contains(name));
+    }
+
+    /// End every stateful HTTP session on every route and drop the routes.
+    ///
+    /// `rmcp`'s `StreamableHttpService` spawns one detached worker per stateful
+    /// session without wiring `cancellation_token` into `LocalSessionManager`,
+    /// so a client that exits without `DELETE` leaves that worker holding its
+    /// endpoint (and core's outbound sender on `computer`) forever.
+    pub(crate) async fn close_all(&self) {
+        let routes: Vec<Route> = std::mem::take(&mut *self.write()).into_values().collect();
+        for route in routes {
+            let handles: Vec<_> = route
+                .session_manager
+                .sessions
+                .write()
+                .await
+                .drain()
+                .map(|(_, handle)| handle)
+                .collect();
+            for handle in handles {
+                let _ = handle.close().await;
+            }
+        }
     }
 
     /// A handle that does not keep the routes, for what their own
@@ -449,6 +475,7 @@ impl McpProxy {
         self.sessions.tokens.revoke_all();
         self.shutdown.cancel();
         let _ = self.task.await;
+        self.sessions.routes.close_all().await;
     }
 }
 
