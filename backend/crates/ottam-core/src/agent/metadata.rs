@@ -277,7 +277,7 @@ mod tests {
             include_str!("fixtures/claude-agent-acp-0.117.1.json"),
             include_str!("fixtures/codex-acp-2.14.0.json"),
             include_str!("fixtures/omp-19.4.0.json"),
-            include_str!("fixtures/opencode-2.4.4.json"),
+            include_str!("fixtures/opencode-2.5.1.json"),
             include_str!("fixtures/agy-acp-1.5.20.json"),
         ];
         let mut checked = 0;
