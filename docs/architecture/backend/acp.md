@@ -210,11 +210,12 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
 - Oh-My-Pi 19 runs MCP tools as shell commands (`mcp__<server>_<tool>`
   under its `bash` tool), so they reach core as `execute` calls, never as
   file changes. `agent/acp/xd_devices.rs` rewrote the `xd://` devices omp
-  used before 19 and sees none at the pin. At 19.4 it connects only the MCP
+  used before 19 and sees none at the pin. At 19.5 it connects only the MCP
   servers ACP hands it, is not forked despite advertising `session/fork`,
-  sends no `async_task_*`, and rejects a prompt while busy (`-32003`,
-  `session_busy`) instead of queueing, so the runner resends. Its subagents
-  start none of their own (`task.maxRecursionDepth` defaults to 1).
+  sends no `async_task_*`, and instead of rejecting a prompt while busy
+  (`-32003`, `session_busy`) as before 19.4.1, cancels the active prompt and
+  queues the new one (core keeps its `session_busy` retry path). Its
+  subagents start none of their own (`task.maxRecursionDepth` defaults to 1).
 - Antigravity (`agy acp`) has no home variable: `--gemini-dir` moves its
   state, and its Google sign-in stays in the Keychain for every home, so
   managed profiles share the Mac's login (`SignInScope::Mac`). Sessions read

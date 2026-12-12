@@ -3003,17 +3003,17 @@ fn opencode_definition() -> AgentDefinition {
 /// assets; the digests are the release's own `SHA256SUMS.txt`. omp changes
 /// ACP behavior in patch releases, so a bump re-records
 /// `fixtures/omp-<version>.json` and goes through the roster spec.
-const OMP_VERSION: &str = "19.4.0";
+const OMP_VERSION: &str = "19.5.1";
 const OMP_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v19.4.0/omp-darwin-arm64",
-        "67b2cce774bd353c4d402a6ea1710ca3050603feeec60c2ac54ad453514bea62",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-darwin-arm64",
+        "1aed978fbff8fe8e735f0be59574be14ed9731037dfce09c16c9470ca974401f",
     ),
     (
         "x86_64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v19.4.0/omp-darwin-x64",
-        "90ae7c792429986fa153ecaa77549f89585862d27cf33c2feb3f63b0d58a0be6",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-darwin-x64",
+        "8e1867dadaf86c2249ef1cf42455726f505d9208ca051396da17418013ac4298",
     ),
 ];
 
@@ -3088,12 +3088,11 @@ fn omp_definition() -> AgentDefinition {
         // stores the one picked, and exits.
         terminal_login_args: Some(&["login"]),
         mcp_connections: McpConnections::PerSession,
-        // At 19.4.0 every `session/new` writes a `.jsonl` under the agent
-        // directory's `sessions/`. omp has no `session/delete`, ignores
-        // `--no-session` in ACP, and records a handle in
+        // At 19.5.1 every `session/new` writes a `.jsonl` under the session
+        // directory (removed on `session/close` only while still empty,
+        // leaving an empty project subdir). omp has no `session/delete`,
+        // ignores `--no-session` in ACP, and records a handle in
         // `acp-session-handles.json` only for a switched or forked session.
-        // 19.4 also keeps an empty `sessions/.project-move.lock` in the
-        // agent directory, not a session.
         catalog_probe: ProbeCleanup::ScratchSessionDir("--session-dir"),
     }
 }
