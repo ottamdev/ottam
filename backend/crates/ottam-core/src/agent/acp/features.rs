@@ -2,7 +2,7 @@
 //! agent advertised, and what Ottam's client implements.
 //!
 //! Rows were swept from `agent-client-protocol-schema` 1.4 (`src/v1`) and
-//! last re-swept at 1.22 (`agent-client-protocol` 5.6): the method-name constants,
+//! last re-swept at 1.25 (`agent-client-protocol` 5.9): the method-name constants,
 //! the `SessionUpdate` variants, the agent and client request/notification
 //! enums, the capability structs, and the vendor `_meta` namespaces
 //! `crate::agent::metadata` already knows. Re-run that sweep when the
@@ -76,6 +76,9 @@ pub enum AcpFeature {
     /// `providers/list`, `providers/set`, `providers/disable`.
     #[serde(rename = "providers")]
     Providers,
+    /// `quota/status` and `quota/status_update`.
+    #[serde(rename = "quota")]
+    Quota,
 
     // Agent methods the client calls that have no capability flag.
     #[serde(rename = "authenticate")]
@@ -174,6 +177,9 @@ pub enum AcpFeature {
     /// `cursor_update` session updates.
     #[serde(rename = "session.cursors")]
     SessionCursors,
+    /// `session/rewind` and `session_rewound` session updates.
+    #[serde(rename = "session.rewind")]
+    SessionRewind,
 
     // Extensions outside the schema: adapter `_meta` conventions and AIR.
     /// Terminal auth methods, plus the `terminal-auth` `_meta` flag that
@@ -320,6 +326,7 @@ impl AcpFeature {
         Self::AuthLogout,
         Self::AuthStatus,
         Self::Providers,
+        Self::Quota,
         Self::Authenticate,
         Self::SessionNew,
         Self::SessionPrompt,
@@ -354,6 +361,7 @@ impl AcpFeature {
         Self::Subagents,
         Self::SessionPromptSuggestions,
         Self::SessionCursors,
+        Self::SessionRewind,
         Self::AuthTerminal,
         Self::TerminalOutputMeta,
         Self::AuthStatusUpdate,
@@ -401,7 +409,8 @@ impl AcpFeature {
             | Self::SessionTitle
             | Self::AuthLogout
             | Self::AuthStatus
-            | Self::Providers => AgentCapability,
+            | Self::Providers
+            | Self::Quota => AgentCapability,
             Self::Authenticate
             | Self::SessionNew
             | Self::SessionPrompt
@@ -435,7 +444,8 @@ impl AcpFeature {
             | Self::SessionNotices
             | Self::Subagents
             | Self::SessionPromptSuggestions
-            | Self::SessionCursors => ClientCapability,
+            | Self::SessionCursors
+            | Self::SessionRewind => ClientCapability,
             Self::AuthTerminal
             | Self::TerminalOutputMeta
             | Self::AuthStatusUpdate
@@ -463,9 +473,9 @@ impl AcpFeature {
 
     /// The SDK layer. Feature names are cargo features of the schema crate;
     /// `enabled` mirrors `agent-client-protocol` in `ottam-core/Cargo.toml`.
-    /// `agent-client-protocol` 5.6 (schema 1.22) forwards every v1 unstable
-    /// feature. Plan operations, subagent sessions, compaction, notices, and
-    /// client system prompts are stable there.
+    /// `agent-client-protocol` 5.9 (schema 1.25) forwards every v1 unstable
+    /// feature. Auth status, speed config category, and session titles are
+    /// stable there.
     pub fn sdk_status(self) -> SdkStatus {
         use SdkStatus::*;
         match self {
@@ -485,6 +495,10 @@ impl AcpFeature {
                 feature: "unstable_llm_providers",
                 enabled: false,
             },
+            Self::Quota => Unstable {
+                feature: "unstable_quota",
+                enabled: false,
+            },
             Self::SessionArchive => Unstable {
                 feature: "unstable_session_archive",
                 enabled: false,
@@ -497,20 +511,16 @@ impl AcpFeature {
                 feature: "unstable_session_options",
                 enabled: false,
             },
-            Self::SessionTitle => Unstable {
-                feature: "unstable_session_set_title",
-                enabled: false,
-            },
-            Self::AuthStatus => Unstable {
-                feature: "unstable_auth_status",
-                enabled: false,
-            },
             Self::SessionPromptSuggestions => Unstable {
                 feature: "unstable_prompt_suggestions",
                 enabled: false,
             },
             Self::SessionCursors => Unstable {
                 feature: "unstable_session_cursors",
+                enabled: false,
+            },
+            Self::SessionRewind => Unstable {
+                feature: "unstable_session_rewind",
                 enabled: false,
             },
             Self::TerminalOutputMeta
@@ -623,6 +633,7 @@ pub const CLIENT_FEATURES: &[(AcpFeature, ClientSupport)] = {
         (AuthLogout, Unsupported),
         (AuthStatus, Unsupported),
         (Providers, Unsupported),
+        (Quota, Unsupported),
         (Authenticate, Supported),
         (SessionNew, Supported),
         (SessionPrompt, Supported),
@@ -663,6 +674,7 @@ pub const CLIENT_FEATURES: &[(AcpFeature, ClientSupport)] = {
         (Subagents, Supported),
         (SessionPromptSuggestions, Unsupported),
         (SessionCursors, Unsupported),
+        (SessionRewind, Unsupported),
         (AuthTerminal, Supported),
         (TerminalOutputMeta, Supported),
         (AuthStatusUpdate, Supported),
@@ -818,7 +830,9 @@ pub(super) fn advertised_features(
             AcpFeature::SessionSystemPrompt,
             session.system_prompt.is_some(),
         ),
+        (AcpFeature::SessionTitle, session.title.is_some()),
         (AcpFeature::AuthLogout, capabilities.auth.logout.is_some()),
+        (AcpFeature::AuthStatus, capabilities.auth.status.is_some()),
         // `authenticate` is a baseline method; a non-empty `authMethods`
         // list says sign-in is needed, not that the method exists, so it
         // gets no entry.
@@ -925,6 +939,7 @@ mod tests {
         assert!(capabilities.get("plan").is_none());
         assert!(capabilities.pointer("/session/promptSuggestions").is_none());
         assert!(capabilities.pointer("/session/cursors").is_none());
+        assert!(capabilities.pointer("/session/rewind").is_none());
         // Opt-in update families the adapters gate on these flags: absent,
         // so both keep their pre-RFD text fallbacks.
         assert!(capabilities.pointer("/session/compaction").is_none());
@@ -1020,6 +1035,7 @@ mod tests {
                 "loadSession": true,
                 "promptCapabilities": {"image": true, "embeddedContext": true},
                 "sessionCapabilities": {"delete": {}},
+                "auth": {"status": {}},
                 "_meta": {"authStatus": {}}
             },
             "authMethods": [{"id": "claude-login", "name": "Log in", "type": "terminal", "args": ["/login"]}],
@@ -1038,6 +1054,8 @@ mod tests {
             (AcpFeature::SessionDelete, true),
             (AcpFeature::SessionList, false),
             (AcpFeature::SessionFork, false),
+            (AcpFeature::SessionTitle, false),
+            (AcpFeature::AuthStatus, true),
             (AcpFeature::AuthTerminal, true),
             (AcpFeature::AuthStatusUpdate, true),
             (AcpFeature::SessionSteering, true),
