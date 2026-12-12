@@ -184,8 +184,15 @@ struct ChatDraftTests {
             let store = ChatDraftStore(defaults: defaults)
             store.draft(workspaceID: workspace, conversationID: alpha).text = "last words"
         }
-        try await Task.sleep(for: .seconds(1))
-        #expect(ChatDraftStore(defaults: defaults).draft(workspaceID: workspace, conversationID: alpha).text == "last words")
+        func savedText() -> String {
+            ChatDraftStore(defaults: defaults).draft(workspaceID: workspace, conversationID: alpha).text
+        }
+        // The save's delay starts only once the main actor is free, so a busy
+        // runner can outlast any fixed wait.
+        for _ in 0..<300 where savedText().isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(savedText() == "last words")
     }
 
     @Test("New Chat's message comes back with the worktree and branch it was written for")
