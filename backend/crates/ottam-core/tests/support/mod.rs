@@ -20,6 +20,11 @@ const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
 /// flush whatever else the disk owes, such as the binary cargo just linked, so
 /// a healthy start can take seconds. Neither core nor the app bounds this wait.
 const STARTUP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Generous for the current fixtures, but not a bound core promises: it stops
+/// adapters in turn and waits for a sign-in refresh, 30s in a managed home and
+/// without limit in a shared one. A test that shuts down during a refresh
+/// needs its own deadline.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(unix)]
 #[must_use = "keep the guard alive until the held fixture may proceed"]
@@ -1129,10 +1134,18 @@ impl CoreProcess {
         self.exited = true;
     }
 
+    /// Close stdin and expect a clean exit. A core that outlives the deadline
+    /// fails the test, and the unwind's `Drop` kills it. Waiting forever would
+    /// instead leave it orphaned once something kills the test process.
     pub fn shutdown(mut self) {
-        drop(self.stdin.take());
-        let status = self.child.wait().expect("waits for ottam-core");
-        self.exited = true;
+        self.close_stdin();
+        let Some(status) = self.wait_for_exit(SHUTDOWN_TIMEOUT) else {
+            panic!(
+                "ottam-core still running {SHUTDOWN_TIMEOUT:?} after stdin closed\nstderr:\n{}\ncore log:\n{}",
+                self.stderr_text(),
+                self.log_text()
+            );
+        };
         assert!(
             status.success(),
             "ottam-core exited with {status}\nstderr:\n{}",
