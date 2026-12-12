@@ -150,6 +150,12 @@ public struct AXCaptureLimits: Sendable {
     }
 }
 
+public enum AXExactTextPresence: Equatable, Sendable {
+    case present
+    case absent
+    case incomplete
+}
+
 public enum AXAutomation {
     public static func captureTree(
         pid: pid_t,
@@ -296,19 +302,57 @@ public enum AXAutomation {
         var candidate: AXUIElement? = control
         while let element = candidate {
             if actionNames(element).contains(kAXPressAction as String) {
-                let result = AXUIElementPerformAction(
-                    element,
-                    kAXPressAction as CFString
-                )
-                guard result == .success else {
-                    throw HarnessAutomationError.accessibilityFailure(result.rawValue)
+                if Date() > deadline {
+                    throw HarnessAutomationError.elementSearchTimedOut(name)
                 }
-                try waitForExactText(expectedText, from: application, deadline: deadline)
+                let precheckDeadline = min(
+                    deadline,
+                    Date().addingTimeInterval(min(timeout / 4, 1.0))
+                )
+                try performPressWithRecovery(
+                    observeBefore: {
+                        exactTextPresence(
+                            text: expectedText,
+                            from: application,
+                            maxNodes: 1_000,
+                            deadline: precheckDeadline
+                        )
+                    },
+                    performPress: {
+                        AXUIElementPerformAction(element, kAXPressAction as CFString)
+                    },
+                    waitAfter: {
+                        try waitForExactText(expectedText, from: application, deadline: deadline)
+                    }
+                )
                 return
             }
             candidate = elementAttribute(kAXParentAttribute, element: element)
         }
         throw HarnessAutomationError.unsupportedAction("press named \(name)")
+    }
+
+    public static func performPressWithRecovery(
+        observeBefore: () -> AXExactTextPresence,
+        performPress: () -> AXError,
+        waitAfter: () throws -> Void
+    ) throws {
+        let presenceBefore = observeBefore()
+        let result = performPress()
+        if result == .success {
+            try waitAfter()
+            return
+        }
+        // AppKit can run a toolbar button's action and still report `.failure`.
+        // Only exhaustive absence beforehand plus the text appearing afterward proves it ran.
+        guard result == .failure, presenceBefore == .absent else {
+            throw HarnessAutomationError.accessibilityFailure(result.rawValue)
+        }
+        do {
+            try waitAfter()
+        } catch HarnessAutomationError.elementSearchTimedOut {
+            throw HarnessAutomationError.accessibilityFailure(result.rawValue)
+        }
     }
 
     private struct CaptureState {
@@ -422,6 +466,35 @@ public enum AXAutomation {
         return nil
     }
 
+    private static func exactTextMatches(_ element: AXUIElement, text: String) -> Bool {
+        let values = [
+            rawStringAttribute(kAXDescriptionAttribute, element: element),
+            rawStringAttribute(kAXTitleAttribute, element: element),
+            rawStringAttribute(kAXValueAttribute, element: element),
+        ]
+        return values.contains(text)
+    }
+
+    private static func exactTextPresence(
+        text: String,
+        from root: AXUIElement,
+        maxNodes: Int,
+        deadline: Date
+    ) -> AXExactTextPresence {
+        for scope in namedSearchScopes(root) {
+            let result = searchElement(from: scope, maxNodes: maxNodes, deadline: deadline) { element in
+                exactTextMatches(element, text: text)
+            }
+            if result.element != nil {
+                return .present
+            }
+            if !result.completed {
+                return .incomplete
+            }
+        }
+        return Date() <= deadline ? .absent : .incomplete
+    }
+
     /// Breadth-first across every window, so the shallowest match wins. Callers
     /// that need a particular kind of match pass `accepting`; otherwise an
     /// unrelated element with the same label in another window can shadow it.
@@ -434,12 +507,7 @@ public enum AXAutomation {
     ) throws -> AXUIElement? {
         for scope in namedSearchScopes(root) {
             if let element = firstElement(from: scope, maxNodes: maxNodes, deadline: deadline, where: { element in
-                let values = [
-                    rawStringAttribute(kAXDescriptionAttribute, element: element),
-                    rawStringAttribute(kAXTitleAttribute, element: element),
-                    rawStringAttribute(kAXValueAttribute, element: element),
-                ]
-                return values.contains(text) && accepts(element)
+                exactTextMatches(element, text: text) && accepts(element)
             }) {
                 return element
             }
@@ -481,21 +549,36 @@ public enum AXAutomation {
     /// Labels are not unique across windows (each workspace window has its
     /// own New Chat row), and a breadth-first walk of every window
     /// returns whichever match sits shallowest. Named searches cover the
-    /// focused window on its own first; the whole application is the fallback.
+    /// focused window, main window, remaining windows, and menu bar once each
+    /// without re-scanning duplicated graphs on the application element.
     private static func namedSearchScopes(_ root: AXUIElement) -> [[AXUIElement]] {
-        let everything = elementsAttribute(kAXWindowsAttribute, element: root) + [root]
-        guard let focused = elementAttribute(kAXFocusedWindowAttribute, element: root) else {
-            return [everything]
+        var seen: [AXUIElement] = []
+        var scopes: [[AXUIElement]] = []
+        func appendIfNew(_ element: AXUIElement?) {
+            guard let element, !seen.contains(where: { CFEqual($0, element) }) else {
+                return
+            }
+            seen.append(element)
+            scopes.append([element])
         }
-        return [[focused], everything]
+        appendIfNew(elementAttribute(kAXFocusedWindowAttribute, element: root))
+        appendIfNew(elementAttribute(kAXMainWindowAttribute, element: root))
+        for window in elementsAttribute(kAXWindowsAttribute, element: root) {
+            appendIfNew(window)
+        }
+        appendIfNew(elementAttribute(kAXMenuBarAttribute, element: root))
+        if scopes.isEmpty {
+            scopes.append([root])
+        }
+        return scopes
     }
 
-    private static func firstElement(
+    private static func searchElement(
         from roots: [AXUIElement],
         maxNodes: Int,
         deadline: Date,
         where matches: (AXUIElement) -> Bool
-    ) -> AXUIElement? {
+    ) -> (element: AXUIElement?, completed: Bool) {
         var queue = roots
         var nextIndex = 0
         var visited = 0
@@ -509,11 +592,25 @@ public enum AXAutomation {
             visitedElements.append(element)
             visited += 1
             if matches(element) {
-                return element
+                return (element, true)
             }
             queue.append(contentsOf: childElements(element))
         }
-        return nil
+        while nextIndex < queue.count,
+              visitedElements.contains(where: { CFEqual($0, queue[nextIndex]) })
+        {
+            nextIndex += 1
+        }
+        return (nil, nextIndex == queue.count && Date() <= deadline)
+    }
+
+    private static func firstElement(
+        from roots: [AXUIElement],
+        maxNodes: Int,
+        deadline: Date,
+        where matches: (AXUIElement) -> Bool
+    ) -> AXUIElement? {
+        searchElement(from: roots, maxNodes: maxNodes, deadline: deadline, where: matches).element
     }
 
     private static func waitForExactText(
@@ -530,7 +627,9 @@ public enum AXAutomation {
             ) != nil {
                 return
             }
-            Thread.sleep(forTimeInterval: 0.05)
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { break }
+            Thread.sleep(forTimeInterval: min(0.05, remaining))
         }
         throw HarnessAutomationError.elementSearchTimedOut(text)
     }

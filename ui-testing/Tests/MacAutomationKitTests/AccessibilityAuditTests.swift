@@ -1,3 +1,4 @@
+import ApplicationServices
 import MacAutomationKit
 import XCTest
 
@@ -186,6 +187,96 @@ final class AccessibilityAuditTests: XCTestCase {
 
         XCTAssertEqual(report.blockingIssueCount, 0)
         XCTAssertEqual(report.exceptionCount, 1)
+    }
+}
+
+final class PressControlPolicyTests: XCTestCase {
+    func testSuccessAcceptsAnyPrecheckPresenceAndRunsWait() throws {
+        for presence in [AXExactTextPresence.present, .absent, .incomplete] {
+            var waited = false
+            try AXAutomation.performPressWithRecovery(
+                observeBefore: { presence },
+                performPress: { .success },
+                waitAfter: { waited = true }
+            )
+            XCTAssertTrue(waited)
+        }
+    }
+
+    func testSuccessTimeoutPropagatesElementSearchTimedOut() {
+        XCTAssertThrowsError(
+            try AXAutomation.performPressWithRecovery(
+                observeBefore: { .absent },
+                performPress: { .success },
+                waitAfter: { throw HarnessAutomationError.elementSearchTimedOut("What do you want to work on?") }
+            )
+        ) { error in
+            guard case let HarnessAutomationError.elementSearchTimedOut(text) = error else {
+                return XCTFail("Expected elementSearchTimedOut, got \(error)")
+            }
+            XCTAssertEqual(text, "What do you want to work on?")
+        }
+    }
+
+    func testFailureWithAbsentTextRecoversWhenWaitSucceeds() throws {
+        var waited = false
+        try AXAutomation.performPressWithRecovery(
+            observeBefore: { .absent },
+            performPress: { .failure },
+            waitAfter: { waited = true }
+        )
+        XCTAssertTrue(waited)
+    }
+
+    func testFailureWithAbsentTextPreservesAXFailureOnWaitTimeout() {
+        XCTAssertThrowsError(
+            try AXAutomation.performPressWithRecovery(
+                observeBefore: { .absent },
+                performPress: { .failure },
+                waitAfter: { throw HarnessAutomationError.elementSearchTimedOut("Hide Tools") }
+            )
+        ) { error in
+            guard case let HarnessAutomationError.accessibilityFailure(code) = error else {
+                return XCTFail("Expected accessibilityFailure, got \(error)")
+            }
+            XCTAssertEqual(code, AXError.failure.rawValue)
+        }
+    }
+
+    func testFailureWithPresentOrIncompleteTextThrowsWithoutWaiting() {
+        for presence in [AXExactTextPresence.present, .incomplete] {
+            var waited = false
+            XCTAssertThrowsError(
+                try AXAutomation.performPressWithRecovery(
+                    observeBefore: { presence },
+                    performPress: { .failure },
+                    waitAfter: { waited = true }
+                )
+            ) { error in
+                guard case let HarnessAutomationError.accessibilityFailure(code) = error else {
+                    return XCTFail("Expected accessibilityFailure, got \(error)")
+                }
+                XCTAssertEqual(code, AXError.failure.rawValue)
+            }
+            XCTAssertFalse(waited)
+        }
+    }
+
+    func testOtherAXErrorThrowsWithoutWaitingEvenWhenAbsent() {
+        var waited = false
+        XCTAssertThrowsError(
+            try AXAutomation.performPressWithRecovery(
+                observeBefore: { .absent },
+                performPress: { .cannotComplete },
+                waitAfter: { waited = true }
+            )
+        ) { error in
+            guard case let HarnessAutomationError.accessibilityFailure(code) = error else {
+                return XCTFail("Expected accessibilityFailure, got \(error)")
+            }
+            XCTAssertEqual(code, AXError.cannotComplete.rawValue)
+        }
+        XCTAssertFalse(waited)
     }
 }
 
