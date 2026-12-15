@@ -354,6 +354,7 @@ impl ChatEnv {
                     attachment_ids: Vec::new(),
                 }),
                 None,
+                None,
             )
             .await
             .expect("creates conversation");

@@ -3,9 +3,9 @@
 //! the server's: see [`OttamTools`] and `docs/architecture/backend/mcp.md`
 //! § Delegation.
 //!
-//! Every call returns at once. A delegated child's report reaches its parent
-//! later, as a note, so no tool waits on a child and no harness's tool
-//! timeout applies.
+//! No call waits on a child: its report reaches its parent later, as a note.
+//! The slowest, a `delegate` that cuts a worktree, waits on git, whose
+//! deadline is shorter than any harness's tool timeout.
 
 use super::proxy::McpEndpoint;
 use super::tokens::McpCaller;
@@ -57,6 +57,8 @@ pub(crate) struct DelegateRequest {
     /// first line does.
     pub(crate) title: Option<String>,
     pub(crate) prompt: String,
+    /// Run the child in a new worktree of its own, not the caller's folder.
+    pub(crate) worktree: bool,
 }
 
 /// What the tools do, given the conversation that called. An `Err` is the
@@ -238,7 +240,8 @@ fn parent_tools(targets: &DelegationTargets) -> Vec<Tool> {
                     "model": {"type": "string", "description": "A model the engine offers, by id or name. By default the engine's own, or yours when it runs on your agent."},
                     "mode": {"type": "string", "description": "A mode the engine offers, by id or name. By default its read-only mode; Oh-My-Pi's is a planning workflow, so it starts in `default` (asks before shell commands, not edits) unless you ask before acting. If you ask before acting, only a mode that asks too."},
                     "title": {"type": "string", "description": "A short name for the task, under 60 characters, shown to the user."},
-                    "prompt": {"type": "string", "description": "The task, with the context it needs."}
+                    "prompt": {"type": "string", "description": "The task, with the context it needs."},
+                    "worktree": {"type": "boolean", "description": "Run the agent in its own new git worktree, cut from your last commit without uncommitted changes. Only when the user asks, or when it would edit the same files as other running work. Use relative paths in the prompt."}
                 },
                 "required": ["prompt"]
             })),
@@ -338,6 +341,7 @@ fn delegate_request(request: &CallToolRequestParams) -> Result<DelegateRequest, 
         mode: optional("mode"),
         title: optional("title"),
         prompt: string_argument(request, "prompt")?,
+        worktree: flag_argument(request, "worktree")?,
     };
     if delegation.agent.is_some()
         && (delegation.engine.is_some() || delegation.model.is_some() || delegation.mode.is_some())
@@ -366,6 +370,23 @@ fn number_argument(request: &CallToolRequestParams, name: &str) -> Result<Option
         .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
         .map(Some)
         .ok_or_else(|| format!("`{name}` must be a whole number"))
+}
+
+/// A true or false argument, false when absent, which some agents send as a
+/// string.
+fn flag_argument(request: &CallToolRequestParams, name: &str) -> Result<bool, String> {
+    let value = request
+        .arguments
+        .as_ref()
+        .and_then(|arguments| arguments.get(name));
+    match value {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(value) => value
+            .as_str()
+            .and_then(|text| text.trim().to_ascii_lowercase().parse().ok())
+            .ok_or_else(|| format!("`{name}` must be true or false")),
+    }
 }
 
 impl McpEndpoint for OttamEndpoint {

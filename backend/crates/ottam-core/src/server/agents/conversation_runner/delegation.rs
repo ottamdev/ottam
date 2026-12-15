@@ -20,10 +20,11 @@ use crate::core_error::CoreError;
 use crate::mcp::{OttamTools, DelegateRequest, DelegationTargets, McpCaller};
 use crate::server::attention::{Ended, Settle};
 use crate::server::chat::{
-    ChatService, ChildLink, DelegatedChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
+    ChatService, ChildLink, DelegatedChild, NewChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
     HISTORY_MAX_ENTRIES,
 };
 use crate::server::text::excerpt;
+use crate::server::worktrees::{CreatedCheckout, WorktreeBase, WorktreeProject};
 use crate::storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
 use crate::storage::Database;
 use ottam_protocol::{
@@ -33,7 +34,7 @@ use ottam_protocol::{
     ConversationRunSummary, ConversationSendToParentResult, ConversationStartRunParams,
     DelegationNote, DelegationNoteKind, DelegationNoteState, DelegationStopCause, DelegationTask,
     EngineID, ProtocolNotification, RunOrigin, WorkingRootAvailability, WorkingRootSelection,
-    WorkspaceID, DELEGATION_ACK_DIRECTIVE, METHOD_CONVERSATION_LIST_CHANGED,
+    WorkingRootSummary, WorkspaceID, DELEGATION_ACK_DIRECTIVE, METHOD_CONVERSATION_LIST_CHANGED,
 };
 use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -65,6 +66,9 @@ const CHOICES_WAIT: Duration = Duration::from_secs(20);
 const LISTED_MODELS: usize = 60;
 /// How long shutdown waits for stopped children's notes.
 const RUN_END_GRACE: Duration = Duration::from_secs(2);
+/// What a `delegate` call hears when its turn stopped before the child began.
+const TURN_ENDED: &str =
+    "Your turn ended before the delegated agent started, so nothing was started.";
 /// The longest task title kept.
 const TITLE_CHARS: usize = 60;
 /// How much of a child's latest report `list_children` quotes.
@@ -864,19 +868,19 @@ impl ConversationRunCoordinator {
         // Outside the lock: reading an agent's choices may wait on a probe.
         let target = self.delegation_target(&chat, &caller, &request).await?;
         let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
-        // A turn stopped while a probe ran has no one to start a child for,
-        // and `stop_children` could not see this one.
-        if target.probed && calling_run.is_some() && self.callers_run(&caller).await != calling_run
-        {
-            return Err(
-                "Your turn ended before the delegated agent started, so nothing was started."
-                    .to_owned(),
-            );
+        // A turn stopped while a probe or a checkout ran has no one to start
+        // a child for, and `stop_children` could not see this one.
+        let turn_ended = || async {
+            calling_run.is_some() && self.callers_run(&caller).await != calling_run
+        };
+        if target.probed && turn_ended().await {
+            return Err(TURN_ENDED.to_owned());
         }
         let DelegateRequest {
             title,
             prompt,
             mode: request_mode,
+            worktree: wants_worktree,
             ..
         } = request;
         let definition = &target.definition;
@@ -947,31 +951,32 @@ impl ConversationRunCoordinator {
             instructions: target.instructions.clone(),
             started_by_engine_id: Some(EngineID(caller.agent_id.0.clone())),
         };
-        let created = chat
-            .create_conversation(
-                selection,
-                Vec::new(),
-                Some(format!("{}: {}", target.name, task.title)),
-                Some(ConversationInitialMessage {
-                    body,
-                    idempotency_key: uuid::Uuid::now_v7().to_string(),
-                    attachment_ids: Vec::new(),
-                }),
-                // The child works where its parent does, a worktree included.
-                None,
+        let checkout = if wants_worktree {
+            let created = self
+                .cut_child_worktree(&caller.workspace_id, &root, &task.title)
+                .await?;
+            if turn_ended().await {
+                created.discard().await;
+                return Err(TURN_ENDED.to_owned());
+            }
+            Some(created)
+        } else {
+            None
+        };
+        let own_worktree = checkout.as_ref().map_or_else(String::new, |created| {
+            format!(
+                " It works in its own worktree, on branch `{}` at `{}`.",
+                created.worktree.branch, created.canonical_path
             )
-            .await
-            .map_err(|error| error.message)?;
-        let child = created.conversation.conversation.conversation_id.clone();
-        let input = created
-            .initial_input
-            .ok_or("the delegated conversation has no first message")?;
-        // The turn that called `delegate`, so clients can show the child
-        // there even when the agent's transcript does not name the call.
-        let from_run = self.active_run_id(&parent).await;
-        chat.mark_delegated(
-            &child,
-            ChildLink {
+        });
+        let title = Some(format!("{}: {}", target.name, task.title));
+        let message = Some(ConversationInitialMessage {
+            body,
+            idempotency_key: uuid::Uuid::now_v7().to_string(),
+            attachment_ids: Vec::new(),
+        });
+        let link = Some(NewChild {
+            link: ChildLink {
                 parent: parent.clone(),
                 agent_name: target.name.clone(),
                 task_title: task.title.clone(),
@@ -979,12 +984,30 @@ impl ConversationRunCoordinator {
                 always_allow_tool_actions: approves,
                 avatar_seed: target.avatar_seed,
                 named_agent_id: target.named_agent_id.clone(),
-                from_run,
+                // The turn that called `delegate`, so clients can show the
+                // child there even when the agent's transcript does not name
+                // the call.
+                from_run: self.active_run_id(&parent).await,
             },
-            Some((input.message_id.clone(), task)),
-        )
-        .await
+            task,
+        });
+        let created = match checkout {
+            Some(checkout) => {
+                checkout
+                    .record(&chat, selection, Vec::new(), title, message, link)
+                    .await
+            }
+            // The child works where its parent does, a worktree included.
+            None => {
+                chat.create_conversation(selection, Vec::new(), title, message, None, link)
+                    .await
+            }
+        }
         .map_err(|error| error.message)?;
+        let child = created.conversation.conversation.conversation_id.clone();
+        let input = created
+            .initial_input
+            .ok_or("the delegated conversation has no first message")?;
         self.notify_list_changed(&caller.workspace_id);
         let started = match Self::run_root(&chat, &child).await {
             Ok((root, project_id)) => {
@@ -1015,16 +1038,47 @@ impl ConversationRunCoordinator {
             }
             return Err(format!(
                 "Ottam opened a conversation for {} ({}), but its agent could not \
-                 start: {}",
-                target.name, child.0, error.message
+                 start: {}.{own_worktree}",
+                target.name,
+                child.0,
+                error.message.trim_end_matches('.')
             ));
         }
         Ok(format!(
-            "Delegated to {} in conversation {}. It is working now. Its report will \
-             arrive in this conversation as a new message when it finishes, so do not \
-             wait or poll for it: continue with other work, or end your turn.",
+            "Delegated to {} in conversation {}. It is working now.{own_worktree} Its \
+             report will arrive in this conversation as a new message when it finishes, \
+             so do not wait or poll for it: continue with other work, or end your turn.",
             target.name, child.0
         ))
+    }
+
+    /// Cut a worktree for a child from what its parent has checked out, which
+    /// may itself be a worktree.
+    async fn cut_child_worktree(
+        &self,
+        workspace_id: &WorkspaceID,
+        parent_root: &WorkingRootSummary,
+        task_title: &str,
+    ) -> Result<CreatedCheckout, String> {
+        let project_id = parent_root.project_id.as_ref().ok_or(
+            "This conversation has no git project to make a worktree from; leave `worktree` out.",
+        )?;
+        let host = self
+            .delegation
+            .host
+            .get()
+            .ok_or("Ottam cannot delegate right now")?;
+        let project = WorktreeProject::load(&host.database, workspace_id, project_id)
+            .await
+            .map_err(|error| error.message)?;
+        project
+            .cut(
+                host.database.home().to_path_buf(),
+                Some(task_title.to_owned()),
+                WorktreeBase::Checkout(parent_root.canonical_path.clone()),
+            )
+            .await
+            .map_err(|error| format!("Ottam could not make the worktree: {}", error.message))
     }
 
     async fn list_children(&self, caller: McpCaller) -> Result<String, String> {
@@ -2154,8 +2208,9 @@ impl ConversationRunCoordinator {
         children: ConversationDeleteChildren,
     ) -> Result<(ConversationDeleteResult, Vec<ReleasedWorktree>), CoreError> {
         let delegated = chat.children(conversation).await?;
-        // A parent and its children share a worktree, so with children
-        // deleted it is the last child's delete that releases it.
+        // Each worktree is released by the delete of the last conversation in
+        // it: a child's own by that child's, and one the parent shares with
+        // its children by the last of them.
         let (mut result, mut released) = self.delete_conversation(chat, conversation).await?;
         for child in &delegated {
             match children {

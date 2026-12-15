@@ -1,5 +1,5 @@
-//! Managed worktrees. Core cuts a branch off a project's primary checkout,
-//! checks it out under `$OTTAM_HOME/worktrees`, records it as a non-primary
+//! Managed worktrees. Core cuts a branch in a project's repository, for a new
+//! chat or a delegated child that asks for one, checks it out under `$OTTAM_HOME/worktrees`, records it as a non-primary
 //! ProjectSource, and removes it when the last conversation working in it
 //! goes or the user removes it.
 //!
@@ -7,7 +7,7 @@
 //! transaction fails. Removal is database then filesystem: the archived row
 //! is what owes the removal, so a failure is retried on the next launch.
 
-use super::chat::NewWorktreeSource;
+use super::chat::{ChatService, NewChild, NewWorktreeSource};
 use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::{AgentServer, ConnectionId};
@@ -18,9 +18,9 @@ use crate::storage::models::{ManagedWorktree, ProjectId, ProjectSourceId, Worksp
 use crate::storage::repositories::{ProjectRepository, ReleasedWorktree, WorkspaceRepository};
 use crate::storage::{worktrees_root, Database};
 use ottam_protocol::{
-    ConversationCreateParams, ConversationID, ConversationListChangedParams, ProjectSourceID,
-    ProtocolNotification, ProtocolRequest, RequestID, WorkingRootSelection,
-    WorktreeRemoval, WorktreeRemoveResult, WorktreeSourceParams, WorktreeStatusResult,
+    ConversationCreateParams, ConversationCreateResult, ConversationID, ConversationInitialMessage,
+    ConversationListChangedParams, ProjectID, ProjectSourceID, ProtocolNotification,
+    ProtocolRequest, RequestID, WorkingRootSelection, WorkspaceID, WorktreeRemoval, WorktreeRemoveResult, WorktreeSourceParams, WorktreeStatusResult,
     METHOD_CONVERSATION_LIST_CHANGED,
 };
 use serde_json::Value;
@@ -36,33 +36,147 @@ const BRANCH_WORDS_MAX_CHARS: usize = 32;
 /// Tries at a free branch and directory name before giving up.
 const NAME_ATTEMPTS: usize = 8;
 
+/// The project a new worktree is cut in.
+pub(super) struct WorktreeProject {
+    name: String,
+    primary_path: String,
+    /// Every path and branch a worktree row of the project holds, archived or
+    /// not: a name is never handed out twice.
+    taken: (Vec<String>, Vec<String>),
+}
+
+/// What a new worktree's branch starts at.
+pub(super) enum WorktreeBase {
+    /// An exact `refs/heads/…` or `refs/remotes/…` ref.
+    Ref(String),
+    /// The current commit, and branch if on one, of the project's primary
+    /// checkout.
+    Primary,
+    /// The same of the checkout at this path, which may be another worktree.
+    Checkout(String),
+}
+
+impl WorktreeProject {
+    pub(super) async fn load(
+        database: &Database,
+        workspace_id: &WorkspaceID,
+        project_id: &ProjectID,
+    ) -> Result<Self, CoreError> {
+        let (Ok(workspace_id), Ok(project_id)) = (
+            WorkspaceId::try_from(workspace_id.0.as_str()),
+            ProjectId::try_from(project_id.0.as_str()),
+        ) else {
+            return Err(invalid_id("invalidID"));
+        };
+        database
+            .run("worktree.base", move |connection| {
+                let membership = WorkspaceRepository::membership(connection, &workspace_id, &project_id)?;
+                if membership.removed_at.is_some() {
+                    return Err(crate::storage::StorageError::new(
+                        "storageConstraint",
+                        "the selected Project is not an active member of the Workspace",
+                    )
+                    .recoverable(true));
+                }
+                Ok(Self {
+                    name: ProjectRepository::get_project(connection, &project_id)?.display_name,
+                    primary_path: ProjectRepository::primary_source(connection, &project_id)?
+                        .canonical_path,
+                    taken: ProjectRepository::worktree_names_in_use(connection, &project_id)?,
+                })
+            })
+            .await
+            .map_err(CoreError::from)
+    }
+
+    /// Cut a worktree named after `words`. It is on disk and not recorded:
+    /// the caller owes it a [`CreatedCheckout::record`] or a
+    /// [`CreatedCheckout::discard`].
+    pub(super) async fn cut(
+        self,
+        home: PathBuf,
+        words: Option<String>,
+        base: WorktreeBase,
+    ) -> Result<CreatedCheckout, CoreError> {
+        git::run_blocking("worktreeAdd", move || {
+            create_checkout(&home, &self, words.as_deref(), &base)
+        })
+        .await
+        .inspect_err(|error| tracing::warn!(kind = error.kind, "worktree checkout failed"))
+    }
+}
+
 /// A checkout Core made and has not recorded yet.
 pub(super) struct CreatedCheckout {
     pub canonical_path: String,
-    pub primary_path: String,
+    primary_path: String,
     pub worktree: ManagedWorktree,
 }
 
-/// `git worktree add` a new `ottam/<words>-<hex>` branch off `base_ref` (or
-/// the primary checkout's HEAD when omitted) into
+impl CreatedCheckout {
+    /// Create the conversation that works in this checkout, or take the
+    /// checkout down when that fails.
+    pub(super) async fn record(
+        self,
+        chat: &ChatService,
+        working_root: WorkingRootSelection,
+        context_project_ids: Vec<ProjectID>,
+        title: Option<String>,
+        message: Option<ConversationInitialMessage>,
+        child: Option<NewChild>,
+    ) -> Result<ConversationCreateResult, CoreError> {
+        let source = NewWorktreeSource {
+            canonical_path: self.canonical_path.clone(),
+            worktree: self.worktree.clone(),
+        };
+        let recorded = chat
+            .create_conversation(
+                working_root,
+                context_project_ids,
+                title,
+                message,
+                Some(source),
+                child,
+            )
+            .await;
+        if let Err(error) = &recorded {
+            tracing::warn!(kind = error.kind, "worktree conversation was not recorded");
+            self.discard().await;
+        }
+        recorded
+    }
+
+    pub(super) async fn discard(self) {
+        let _ = git::run_blocking("worktreeDiscard", move || {
+            discard_checkout(&self);
+            Ok(())
+        })
+        .await;
+    }
+}
+
+/// `git worktree add` a new `ottam/<words>-<hex>` branch off `base` into
 /// `$OTTAM_HOME/worktrees/<project>/<words>-<hex>`.
-/// `taken` is every path and branch a worktree row of the project holds,
-/// archived or not: a name is never handed out twice.
-pub(super) fn create_checkout(
+fn create_checkout(
     home: &Path,
-    project_name: &str,
-    primary_path: &str,
-    taken: &(Vec<String>, Vec<String>),
-    message: Option<&str>,
-    base_ref: Option<&str>,
+    project: &WorktreeProject,
+    words: Option<&str>,
+    base: &WorktreeBase,
 ) -> Result<CreatedCheckout, CoreError> {
+    let primary_path = project.primary_path.as_str();
+    let taken = &project.taken;
     // Before anything touches the disk, so a missing ref or repository with no
     // commits leaves nothing behind. Without an explicit base, the branch the
-    // primary checkout is on is what Review later compares against; its
-    // commit is read from that ref, so the two always agree.
+    // base checkout is on is what Review later compares against; its commit is
+    // read from that ref, so the two always agree.
+    let (base_ref, base_path) = match base {
+        WorktreeBase::Ref(reference) => (Some(reference.as_str()), primary_path),
+        WorktreeBase::Primary => (None, primary_path),
+        WorktreeBase::Checkout(path) => (None, path.as_str()),
+    };
     let reference = match base_ref {
         Some(reference) => Some(reference.to_string()),
-        None => git::current_branch_ref(primary_path)?,
+        None => git::current_branch_ref(base_path)?,
     };
     let resolved = match reference.as_deref() {
         Some(reference) => git::resolve_commit(primary_path, reference)?,
@@ -81,18 +195,18 @@ pub(super) fn create_checkout(
         // A detached HEAD, or a branch that moved away between the reads.
         (None, _, _) => (
             None,
-            git::head_commit(primary_path)?.ok_or_else(|| {
+            git::head_commit(base_path)?.ok_or_else(|| {
                 CoreError::new(
                     "worktreeNoCommits",
                     "This repository has no commits yet. Make a first commit, then start a worktree chat.",
                 )
-                .with_path(primary_path)
+                .with_path(base_path)
                 .recoverable(true)
             })?,
         ),
     };
-    let words = slug(message.unwrap_or_default(), "chat");
-    let project_dir = worktrees_root(home).join(slug(project_name, "project"));
+    let words = slug(words.unwrap_or_default(), "chat");
+    let project_dir = worktrees_root(home).join(slug(&project.name, "project"));
     std::fs::create_dir_all(&project_dir).map_err(|error| {
         CoreError::new(
             "worktreeCreateFailed",
@@ -192,7 +306,7 @@ pub(super) fn create_checkout(
 
 /// Undo a checkout whose conversation was never recorded, or that
 /// `git worktree add` left half made.
-pub(super) fn discard_checkout(created: &CreatedCheckout) {
+fn discard_checkout(created: &CreatedCheckout) {
     let path = PathBuf::from(&created.canonical_path);
     if path.exists() && git::worktree_remove(&created.primary_path, &path).is_err() {
         if let Err(error) = std::fs::remove_dir_all(&path) {
@@ -468,33 +582,11 @@ impl AgentServer {
                 .recoverable(true),
             ));
         };
-        let (Ok(workspace_id), Ok(project_id)) = (
-            WorkspaceId::try_from(params.workspace_id.0.as_str()),
-            ProjectId::try_from(project_id.0.as_str()),
-        ) else {
-            return Some(core_error_response(request_id, -32000, invalid_id("invalidID")));
-        };
-        let base = self
-            .database
-            .run("worktree.base", move |connection| {
-                let membership = WorkspaceRepository::membership(connection, &workspace_id, &project_id)?;
-                if membership.removed_at.is_some() {
-                    return Err(crate::storage::StorageError::new(
-                        "storageConstraint",
-                        "the selected Project is not an active member of the Workspace",
-                    )
-                    .recoverable(true));
-                }
-                let project = ProjectRepository::get_project(connection, &project_id)?;
-                let primary = ProjectRepository::primary_source(connection, &project_id)?;
-                let taken = ProjectRepository::worktree_names_in_use(connection, &project_id)?;
-                Ok((project.display_name, primary.canonical_path, taken))
-            })
-            .await;
-        let (project_name, primary_path, taken) = match base {
-            Ok(base) => base,
-            Err(error) => return Some(core_error_response(request_id, -32000, error.into())),
-        };
+        let project =
+            match WorktreeProject::load(&self.database, &params.workspace_id, project_id).await {
+                Ok(project) => project,
+                Err(error) => return Some(core_error_response(request_id, -32000, error)),
+            };
         let chat = self.chat_service(&params.workspace_id);
         let home = self.database.home().to_path_buf();
         let Some(lane) = self.worktree_lane.as_mut() else {
@@ -506,36 +598,22 @@ impl AgentServer {
         };
         let id = request_id.clone();
         let spawned = lane.spawn(origin, async move {
-            let message = params.message.as_ref().map(|message| message.body.clone());
-            let base_ref = params.worktree_base_ref.clone();
-            let created = git::run_blocking("worktreeAdd", move || {
-                create_checkout(
-                    &home,
-                    &project_name,
-                    &primary_path,
-                    &taken,
-                    message.as_deref(),
-                    base_ref.as_deref(),
-                )
-            })
-            .await;
-            let created = match created {
+            let words = params.message.as_ref().map(|message| message.body.clone());
+            let base = params
+                .worktree_base_ref
+                .map_or(WorktreeBase::Primary, WorktreeBase::Ref);
+            let created = match project.cut(home, words, base).await {
                 Ok(created) => created,
-                Err(error) => {
-                    tracing::warn!(kind = error.kind, "worktree checkout failed");
-                    return core_error_response(id, -32000, error);
-                }
+                Err(error) => return core_error_response(id, -32000, error),
             };
-            let recorded = chat
-                .create_conversation(
+            let recorded = created
+                .record(
+                    &chat,
                     params.working_root,
                     params.context_project_ids,
                     params.title,
                     params.message,
-                    Some(NewWorktreeSource {
-                        canonical_path: created.canonical_path.clone(),
-                        worktree: created.worktree.clone(),
-                    }),
+                    None,
                 )
                 .await;
             match recorded {
@@ -547,15 +625,7 @@ impl AgentServer {
                     );
                     success_response(id, result)
                 }
-                Err(error) => {
-                    tracing::warn!(kind = error.kind, "worktree conversation was not recorded");
-                    let _ = git::run_blocking("worktreeDiscard", move || {
-                        discard_checkout(&created);
-                        Ok(())
-                    })
-                    .await;
-                    core_error_response(id, -32000, error)
-                }
+                Err(error) => core_error_response(id, -32000, error),
             }
         });
         if spawned.is_err() {
@@ -569,7 +639,7 @@ impl AgentServer {
     }
 
     /// Close what works in released worktrees, then remove their folders off
-    /// the dispatcher and answer with the first removal.
+    /// the dispatcher and answer with what became of each.
     pub(super) fn finish_worktree_release<F>(
         &mut self,
         origin: ConnectionId,
@@ -578,7 +648,7 @@ impl AgentServer {
         respond: F,
     ) -> Option<Value>
     where
-        F: FnOnce(RequestID, Option<WorktreeRemoval>) -> Value + Clone + Send + 'static,
+        F: FnOnce(RequestID, Vec<WorktreeRemoval>) -> Value + Clone + Send + 'static,
     {
         for worktree in &released {
             let source_id = ProjectSourceID(worktree.source.id.to_string());
@@ -589,42 +659,44 @@ impl AgentServer {
             self.source_roots.remove(&source_id);
         }
         if released.is_empty() {
-            return Some(respond(request_id, None));
+            return Some(respond(request_id, Vec::new()));
         }
         let home = self.database.home().to_path_buf();
         let database = self.database.clone();
-        let busy = "Ottam was busy with other worktrees and removes this one on its next launch.";
+        let pending = owed_removals(
+            &released,
+            "Ottam was busy with other worktrees and removes this one on its next launch.",
+        );
         let Some(lane) = self.worktree_lane.as_mut() else {
-            return Some(respond(request_id, released.first().map(|first| owed_removal(first, busy))));
+            return Some(respond(request_id, pending));
         };
-        let pending = released.first().map(|first| owed_removal(first, busy));
-        let first = released.first().cloned();
         let id = request_id.clone();
         let respond_later = respond.clone();
         let spawned = lane.spawn(origin, async move {
             let respond = respond_later;
+            let removing = released.clone();
             let removals = git::run_blocking("worktreeRemove", move || {
-                Ok(released
+                Ok(removing
                     .iter()
                     .map(|released| remove_checkout(&home, released))
                     .collect::<Vec<_>>())
             })
             .await;
-            let removal = match removals {
+            let removals = match removals {
                 Ok(removals) => {
                     for (removal, settled) in &removals {
                         record_settled(&database, removal, *settled).await;
                     }
-                    removals.into_iter().next().map(|(removal, _)| removal)
+                    removals.into_iter().map(|(removal, _)| removal).collect()
                 }
-                // The row is archived already, so the folder is owed.
+                // The rows are archived already, so the folders are owed.
                 Err(error) => {
                     tracing::warn!(kind = error.kind, "the worktree removal task failed");
                     let retry = format!("{}. Ottam tries again on its next launch.", error.message);
-                    first.as_ref().map(|first| owed_removal(first, &retry))
+                    owed_removals(&released, &retry)
                 }
             };
-            respond(id, removal)
+            respond(id, removals)
         });
         if spawned.is_err() {
             // The archived row still owes the removal; the next launch
@@ -777,7 +849,7 @@ impl AgentServer {
             origin,
             request.id,
             vec![released],
-            |id, removal| match removal {
+            |id, removals| match removals.into_iter().next() {
                 Some(removal) => success_response(id, WorktreeRemoveResult { removal }),
                 None => error_response(id, -32000, "the worktree was not released"),
             },
@@ -851,17 +923,21 @@ impl AgentServer {
     }
 }
 
-/// A removal that did not run (no room on the lane, or its task failed): the
-/// row is archived, the folder is still there, and the next launch removes it.
-fn owed_removal(released: &ReleasedWorktree, message: &str) -> WorktreeRemoval {
-    WorktreeRemoval {
-        project_source_id: ProjectSourceID(released.source.id.to_string()),
-        branch: released.worktree.branch.clone(),
-        path: released.source.canonical_path.clone(),
-        removed: false,
-        branch_kept: true,
-        message: Some(message.to_string()),
-    }
+/// Removals that did not run (no room on the lane, or their task failed): the
+/// rows are archived, the folders are still there, and the next launch removes
+/// them.
+fn owed_removals(released: &[ReleasedWorktree], message: &str) -> Vec<WorktreeRemoval> {
+    released
+        .iter()
+        .map(|released| WorktreeRemoval {
+            project_source_id: ProjectSourceID(released.source.id.to_string()),
+            branch: released.worktree.branch.clone(),
+            path: released.source.canonical_path.clone(),
+            removed: false,
+            branch_kept: true,
+            message: Some(message.to_string()),
+        })
+        .collect()
 }
 
 #[cfg(test)]

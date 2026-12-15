@@ -96,9 +96,133 @@ struct WorktreeTextTests {
     @Test("a parent whose children share its worktree: Delete All removes it, keeping them keeps it")
     func parentWithChildren() {
         let text = WorktreeText.conversationDeletion(worktree(conversations: 2), deletedChildren: 1)
-        #expect(text.hasPrefix("It works in the worktree ottam/fix-login-3f2a, and so do its delegated conversations. "))
-        #expect(text.contains("Delete All removes the worktree with them: this removes its folder"))
-        #expect(text.hasSuffix("Keeping them keeps the worktree."))
+        #expect(text.hasPrefix("It works in the worktree ottam/fix-login-3f2a, and so does 1 delegated conversation. "))
+        #expect(text.contains("Delete All removes the worktree too: this removes its folder"))
+        #expect(text.hasSuffix("Keeping that conversation keeps the worktree."))
+
+        let several = WorktreeText.conversationDeletion(worktree(conversations: 3), deletedChildren: 2)
+        #expect(several.contains(", and so do 2 delegated conversations. Delete All removes the worktree too: "))
+        #expect(several.hasSuffix("Keeping them keeps the worktree."))
+    }
+
+    /// Children of one parent, each in a worktree of its own, and what Core
+    /// says of those worktrees.
+    private func ownWorktrees(
+        _ statuses: (changes: Int, commits: Int, unbranched: Int)...
+    ) -> (worktrees: [WorktreeConfirmation], children: [ConversationSummary]) {
+        let alpha = Fixture.project("alpha")
+        let children = statuses.indices.map { Fixture.worktreeConversation("task-\($0)", in: alpha) }
+        let worktrees = zip(statuses, children).enumerated().map { index, pair in
+            WorktreeConfirmation(WorktreeStatusResult(
+                projectSourceID: pair.1.workingRoot.sourceID!,
+                branch: "ottam/task-\(index)",
+                path: pair.1.workingRoot.canonicalPath,
+                uncommittedChanges: pair.0.changes,
+                commits: pair.0.commits,
+                branchKept: pair.0.commits > 0,
+                unbranchedCommits: pair.0.unbranched,
+                conversationCount: 1
+            ))
+        }
+        return (worktrees, children)
+    }
+
+    @Test("Delete All says what goes with a delegated child's own worktree")
+    func childWithItsOwnWorktree() {
+        let (worktrees, children) = ownWorktrees((changes: 2, commits: 1, unbranched: 0))
+        #expect(
+            WorktreeText.delegatedDeletion(children, worktrees: worktrees)
+                == "It has 1 delegated conversation. Delete All removes it too, with the worktree ottam/task-0 and "
+                + "2 uncommitted changes. The branch is kept with its 1 commit. "
+                + "If you keep it, any running work stops and it moves to the top level of the sidebar."
+        )
+        let plain = "It has 1 delegated conversation. Delete All removes it too. "
+            + "If you keep it, any running work stops and it moves to the top level of the sidebar."
+        #expect(WorktreeText.delegatedDeletion(children, worktrees: []) == plain)
+        // Another conversation works in it too, so it stays.
+        let shared = uncounted(conversations: 2)
+        let child = Fixture.worktreeConversation("fix", in: Fixture.project("alpha"))
+        #expect(WorktreeText.delegatedDeletion([child], worktrees: [shared]) == plain)
+
+        let detached = ownWorktrees((changes: 0, commits: 0, unbranched: 1))
+        #expect(
+            WorktreeText.delegatedDeletion(detached.children, worktrees: detached.worktrees).contains(
+                ", with the worktree ottam/task-0, which has no uncommitted changes. "
+                    + "1 commit that no branch holds is kept under refs/ottam/removed/task-0. If you keep it, "
+            )
+        )
+        #expect(
+            WorktreeText.delegatedDeletion([child], worktrees: [uncounted(conversations: 1)]).contains(
+                ", with the worktree ottam/fix-login-3f2a and any uncommitted changes; Ottam could not count them. "
+                    + "A branch is deleted too unless it has new commits, and commits no branch holds are kept "
+                    + "under refs/ottam/removed/fix-login-3f2a. "
+            )
+        )
+    }
+
+    @Test("Delete All adds up several delegated children's worktrees")
+    func childrenWithTheirOwnWorktrees() {
+        let (worktrees, children) = ownWorktrees(
+            (changes: 2, commits: 1, unbranched: 0),
+            (changes: 3, commits: 0, unbranched: 1),
+            (changes: 0, commits: 4, unbranched: 0)
+        )
+        #expect(
+            WorktreeText.delegatedDeletion(children, worktrees: worktrees)
+                == "It has 3 delegated conversations. Delete All removes them too, with 3 worktrees and "
+                + "5 uncommitted changes. 2 branches with commits are kept. "
+                + "1 commit that no branch holds is kept under refs/ottam/removed. "
+                + "If you keep them, any running work stops and they move to the top level of the sidebar."
+        )
+        let clean = ownWorktrees((changes: 0, commits: 0, unbranched: 0), (changes: 0, commits: 0, unbranched: 0))
+        #expect(
+            WorktreeText.delegatedDeletion(clean.children, worktrees: clean.worktrees)
+                == "It has 2 delegated conversations. Delete All removes them too, with 2 worktrees, which have no "
+                + "uncommitted changes. "
+                + "If you keep them, any running work stops and they move to the top level of the sidebar."
+        )
+
+        // One uncounted worktree leaves no honest total.
+        let unknown = WorktreeConfirmation(uncounted: children[1].workingRoot, conversations: children)!
+        #expect(
+            WorktreeText.delegatedDeletion(children, worktrees: [worktrees[0], unknown])
+                == "It has 3 delegated conversations. Delete All removes them too, with 2 worktrees and any "
+                + "uncommitted changes; Ottam could not count them all. A branch is deleted too unless it has new "
+                + "commits, and commits no branch holds are kept under refs/ottam/removed. "
+                + "If you keep them, any running work stops and they move to the top level of the sidebar."
+        )
+    }
+
+    @Test("several removals make one notice, and a failed one is still told")
+    func removalNotices() {
+        func removal(_ name: String, removed: Bool = true, branchKept: Bool, message: String? = nil) -> WorktreeRemoval {
+            WorktreeRemoval(
+                projectSourceID: ProjectSourceID("source-\(name)"),
+                branch: "ottam/\(name)",
+                path: "/tmp/worktrees/alpha/\(name)",
+                removed: removed,
+                branchKept: branchKept,
+                message: message
+            )
+        }
+        #expect(WorktreeText.removalNotice([]) == nil)
+        #expect(WorktreeText.removalNotice([removal("a", branchKept: false), removal("b", branchKept: false)]) == nil)
+        #expect(
+            WorktreeText.removalNotice([removal("a", branchKept: false), removal("b", branchKept: true)])
+                == "Removed 2 worktrees. The branch ottam/b is kept."
+        )
+        #expect(
+            WorktreeText.removalNotice([removal("a", branchKept: true)])
+                == "Removed the worktree. Its branch ottam/a is kept."
+        )
+        #expect(
+            WorktreeText.removalNotice([
+                removal("a", branchKept: true),
+                removal("b", branchKept: true),
+                removal("c", removed: false, branchKept: true, message: "Permission denied."),
+            ]) == "Removed 2 worktrees. The branches ottam/a, ottam/b are kept. "
+                + "Could not remove the worktree at /tmp/worktrees/alpha/c: Permission denied."
+        )
     }
 
     @Test("when Core cannot count, both alerts still say the folder and its changes go")
@@ -126,11 +250,11 @@ struct WorktreeTextTests {
         )
         #expect(
             WorktreeText.conversationDeletion(shared, deletedChildren: 1)
-                == "It works in the worktree ottam/fix-login-3f2a, and so do its delegated conversations. "
-                + "Delete All removes the worktree with them: this removes its folder and any uncommitted "
+                == "It works in the worktree ottam/fix-login-3f2a, and so does 1 delegated conversation. "
+                + "Delete All removes the worktree too: this removes its folder and any uncommitted "
                 + "changes in it; Ottam could not count them. The branch is deleted too unless it has new commits, "
                 + "and commits no branch holds are kept under refs/ottam/removed/fix-login-3f2a. "
-                + "Keeping them keeps the worktree."
+                + "Keeping that conversation keeps the worktree."
         )
 
         // A root with no worktree has nothing to confirm.

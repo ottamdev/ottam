@@ -247,8 +247,11 @@ conversation linked to its parent.
 Parent-only: `delegate`, `message_child`, `list_children`, `stop_child`
 (`PARENT_ONLY`). Children get `message_parent`. Both get the history tools and
 `get_conversation_info`. Delegation is one level deep; a call outside the
-caller's role is refused. Every tool returns at once and none waits on a
-child, so no harness MCP timeout applies. Tool text says children are
+caller's role is refused. No tool waits on a child. The slowest call, a
+`delegate` that cuts a worktree, waits on git, whose deadline
+(`WORKTREE_TIMEOUT`) is under every harness's MCP timeout; one parent's
+`delegate` calls queue, so several slow checkouts together can pass it, and
+those children still start. Tool text says children are
 unreachable through the agent's own agent tools (`NOT_PEERS`): Claude sessions
 sharing a config home see one another through `ListAgents`/`SendMessage`, and
 the switches that turn that off are too broad, so Ottam steers by text.
@@ -263,6 +266,15 @@ A child is started only while the turn that called `delegate` runs. A parent has
 most `MAX_WORKING_CHILDREN` working children. `message_child` runs an idle
 child at once and a working child at its turn end. `stop_child` cancels the
 child with stop cause `parentAgent` and wakes no one.
+
+A child works in its parent's folder, a worktree included. With `worktree`
+it gets a new [worktree](persistence.md#worktree-sources) of its own, cut from
+its parent's current commit. Isolated work is a new conversation, never a live
+session moved between folders (2026-12-06), because ACP cannot change a
+session's folder and adapters disagree on a reload in another one. The flag's
+text limits it to when the user asks or files would conflict (2026-12-13), so
+small tasks make no worktrees. A worktree that cannot be made, or a turn
+stopped while git checks it out, starts no child and leaves no checkout.
 
 ### Push-Back And Notes
 

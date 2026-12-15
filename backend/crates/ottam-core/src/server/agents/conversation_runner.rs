@@ -3178,7 +3178,7 @@ impl ConversationRunCoordinator {
             ConversationDeleteResult {
                 conversation_id: conversation_id.clone(),
                 harness_session_cleanup,
-                worktree: None,
+                worktrees: Vec::new(),
             },
             released,
         ))

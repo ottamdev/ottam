@@ -1790,8 +1790,9 @@ mod proxied {
                     .agent
                     .or(request.engine)
                     .unwrap_or_else(|| "own".to_owned());
+                let place = if request.worktree { " in a worktree" } else { "" };
                 Ok(format!(
-                    "{agent} from {}: {}",
+                    "{agent} from {}{place}: {}",
                     caller.conversation_id.0, request.prompt
                 ))
             })
@@ -2544,6 +2545,16 @@ mod proxied {
                         .await
                         .expect("completes"),
                     "own from conversation-session-1: Review it"
+                );
+                // Any agent may run in a worktree, a named one too.
+                assert_eq!(
+                    chat.call(
+                        "delegate",
+                        json!({"agent": "review-bot", "prompt": "Review it", "worktree": true})
+                    )
+                    .await
+                    .expect("completes"),
+                    "review-bot from conversation-session-1 in a worktree: Review it"
                 );
                 assert!(chat
                     .call(

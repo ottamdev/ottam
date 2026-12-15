@@ -215,11 +215,13 @@ parallel one. Core cuts it on a new branch under `$OTTAM_HOME/worktrees`
 (2026-11-18), so Ottam owns its lifetime and never writes beside the user's
 checkout: omitting `worktreeBaseRef` cuts from the primary checkout's current
 HEAD, while an explicit `refs/heads/…` or `refs/remotes/…` ref is resolved
-verbatim by exact ref before recording `worktree_base_commit`. The ref the
-commit came from, explicit or the branch the primary checkout was on, is
-recorded as `worktree_base_ref` (2026-12-01) so Review can compare against
-the base branch as it moves. It is NULL for a detached HEAD and for rows that
-predate it; Review then falls back to the default branch, then to
+verbatim by exact ref before recording `worktree_base_commit`. A delegated
+child's is cut from its parent's checkout instead, which may be a worktree
+(2026-12-13), so the child starts from the work it was handed. The ref the
+commit came from, explicit or the branch that checkout was on, is recorded
+as `worktree_base_ref` (2026-12-01) so Review can compare against the base
+branch as it moves. It is NULL for a detached HEAD and for rows that predate
+it; Review then falls back to the default branch, then to
 `worktree_base_commit` (`diff::resolve_source_base`).
 
 - Nothing under `$OTTAM_HOME/worktrees` opens as a project, recorded or not,
@@ -259,9 +261,10 @@ predate it; Review then falls back to the default branch, then to
   project's checkout gone there is no repository to keep them in.
 - Deleting the last conversation on a worktree removes it, in that
   deletion's transaction (2026-11-18, revised 2026-11-20); `worktree.remove`
-  leaves the conversations, which read as detached. Each confirmation says
-  what goes and what is kept, with counts left unknown when Core cannot
-  read them.
+  leaves the conversations, which read as detached. Deleting a parent with its
+  children can remove several, and the result reports each. Each confirmation
+  says what goes and what is kept, children's worktrees included, with counts
+  left unknown when Core cannot read them.
 - A failed removal's message is the only place a retry is promised; the app
   adds none.
 
