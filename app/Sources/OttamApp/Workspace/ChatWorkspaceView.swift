@@ -1488,11 +1488,23 @@ private struct ChatSessionSelector: View {
             page = .root
             isPresented = true
         } label: {
-            ChatLandingPill(systemImage: "gearshape", text: pillText)
+            // Steps down as the composer narrows rather than overflowing it:
+            // the engine name goes first, then all text. The popover and the
+            // accessibility label keep the full wording.
+            ViewThatFits(in: .horizontal) {
+                ChatLandingPill(systemImage: "gearshape", text: pillText)
+                if let detailText {
+                    ChatLandingPill(systemImage: "gearshape", text: detailText)
+                }
+                ChatLandingPill(systemImage: "gearshape", text: nil)
+            }
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        // Outranks the row's spacer, so the pill takes the free room before
+        // it steps down.
+        .layoutPriority(1)
         .help("Agent, model, effort, and mode for this chat")
+        .accessibilityLabel(pillText)
         .accessibilityIdentifier(AccessibilityID.chatEngineMenu)
         // `.top`: the composer sits in the window's lower half, so the popover
         // opens upward — same reasoning as the sidebar identity popover.
@@ -1505,10 +1517,19 @@ private struct ChatSessionSelector: View {
     /// worth a glance. Unresolved defaults stay off the pill — "Default"
     /// says nothing — and the mode appears only when explicitly chosen, so
     /// the everyday state stays short.
-    private var pillText: String {
-        if model.selectedAgentRemoved { return "Agent removed" }
-        if model.selectedProfileRemoved { return "Agent removed · Choose a profile" }
-        guard let engine = model.selectedEngine else { return "Custom" }
+    private var pillText: String { pillParts.joined(separator: " · ") }
+
+    /// The pill without the engine name, for a narrow composer; nil when
+    /// the engine name is all it says.
+    private var detailText: String? {
+        let details = pillParts.dropFirst()
+        return details.isEmpty ? nil : details.joined(separator: " · ")
+    }
+
+    private var pillParts: [String] {
+        if model.selectedAgentRemoved { return ["Agent removed"] }
+        if model.selectedProfileRemoved { return ["Agent removed · Choose a profile"] }
+        guard let engine = model.selectedEngine else { return ["Custom"] }
         var parts = [engine.displayName]
         if !model.availableModels.isEmpty, !isDefaultish(model.selectedModelLabel) {
             parts.append(model.selectedModelLabel)
@@ -1521,7 +1542,7 @@ private struct ChatSessionSelector: View {
         if let modeID = model.effectiveModeID, modeID != model.selectedEngine?.defaultModeID {
             parts.append(model.selectedModeLabel)
         }
-        return parts.joined(separator: " · ")
+        return parts
     }
 
     private func isDefaultish(_ label: String) -> Bool {
@@ -2204,15 +2225,18 @@ private struct ChatQueuedMessagesButton: View {
 
 private struct ChatLandingPill: View {
     let systemImage: String
-    let text: String
+    /// Nil draws the glyph and chevron alone.
+    let text: String?
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: systemImage)
                 .font(.system(size: 12))
-            Text(text)
-                .appFont(.callout)
-                .lineLimit(1)
+            if let text {
+                Text(text)
+                    .appFont(.callout)
+                    .lineLimit(1)
+            }
             Image(systemName: "chevron.down")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.tertiary)

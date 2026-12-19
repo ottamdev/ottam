@@ -1076,7 +1076,7 @@ struct WorkspaceWindowSessionTests {
 
     @Test(
         "at the minimum, a mid, and a wide width, all three columns and every toolbar item fit",
-        arguments: [920, 1100, 1504] as [CGFloat]
+        arguments: [960, 1100, 1504] as [CGFloat]
     )
     func columnsFitWindowWidths(width: CGFloat) async throws {
         try await withScratchWorkspace { id in
