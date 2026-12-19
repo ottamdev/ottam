@@ -2670,11 +2670,10 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             sign_in_proof: SignInProof::Session,
             terminal_login_args: None,
             mcp_connections: McpConnections::PerSession,
-            // At 0.117.1 a transcript appears only with the first prompt; the
+            // At 0.118.1 a transcript appears only with the first prompt; the
             // adapter spreads `claudeCode.options` into the CLI's query
-            // options, so this keeps even that from being written. A bare
-            // `session/new` still makes an empty `projects/<cwd>/memory/`
-            // for the probe's fixed cwd.
+            // options, so this keeps even that from being written. The probe
+            // leaves nothing under `projects/`.
             catalog_probe: ProbeCleanup::SessionMeta(|| {
                 serde_json::Map::from_iter([(
                     "claudeCode".to_string(),
@@ -2724,7 +2723,7 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             sign_in_proof: SignInProof::Session,
             terminal_login_args: None,
             mcp_connections: McpConnections::PerSession,
-            // At 2.14.1 the rollout file is written with the first prompt, so
+            // At 2.16.1 the rollout file is written with the first prompt, so
             // a bare `session/new` stores no thread.
             catalog_probe: ProbeCleanup::Nothing,
         },
@@ -2993,7 +2992,7 @@ fn opencode_definition() -> AgentDefinition {
         sign_in_proof: SignInProof::Session,
         terminal_login_args: None,
         mcp_connections: McpConnections::PerDirectory,
-        // At 2.5.1 every `session/new` stores a session row, and
+        // At 2.6.4 every `session/new` stores a session row, and
         // `session/delete` removes it.
         catalog_probe: ProbeCleanup::DeleteSession,
     }
@@ -3088,7 +3087,7 @@ fn omp_definition() -> AgentDefinition {
         // stores the one picked, and exits.
         terminal_login_args: Some(&["login"]),
         mcp_connections: McpConnections::PerSession,
-        // At 19.5.1 every `session/new` writes a `.jsonl` under the session
+        // At 19.8.4 every `session/new` writes a `.jsonl` under the session
         // directory (removed on `session/close` only while still empty,
         // leaving an empty project subdir). omp has no `session/delete`,
         // ignores `--no-session` in ACP, and records a handle in
@@ -3182,7 +3181,7 @@ fn agy_definition() -> AgentDefinition {
         // command, so it carries the home argument.
         terminal_login_args: None,
         mcp_connections: McpConnections::PerSession,
-        // At 1.5.29 every `session/new` writes `conversations/<id>.db` and
+        // At 1.6.1 every `session/new` writes `conversations/<id>.db` and
         // there is no `session/delete`. The Keychain sign-in makes a scratch
         // home list the same models.
         catalog_probe: ProbeCleanup::ScratchSessionDir("--gemini-dir"),
