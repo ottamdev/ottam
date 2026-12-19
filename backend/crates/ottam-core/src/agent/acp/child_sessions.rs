@@ -769,15 +769,15 @@ mod tests {
     #[test]
     fn the_recorded_session_threads_each_child_and_its_resumed_run() {
         let frames: Vec<Value> =
-            serde_json::from_str(include_str!("../fixtures/opencode-2.5.1.json")).unwrap();
+            serde_json::from_str(include_str!("../fixtures/opencode-2.6.4.json")).unwrap();
         let children = ChildSessions::new(TAGS);
         let out = replay(&children, &frames);
-        let root = "ses_d96e6f6abffexnPGJUAgD0vS7f";
-        let a = "ses_d96e6dcfcffeah0oJwtsNqJ8Yo";
-        let b = "ses_d96e6dcfcffdq6srAPigTvvAqv";
+        let root = "ses_d7183bddeffeRXTtaiAT9tkUkW";
+        let a = "ses_d7183a15dffenJo6tRNxY2CeIA";
+        let b = "ses_d7183a15cffeQKbOvPY0nt7N3z";
         let b2 = format!("{b}:generation:2");
-        let story_root = "ses_d96e43739ffelRMIKlpEzcOKB0";
-        let story = "ses_d96e41378ffezmrvC6RYz7n70P";
+        let story_root = "ses_d71812760ffeDWmkDCX3AW5wVH";
+        let story = "ses_d71810e2affd4YC4Ld3eomRwQp";
         let announced: Vec<_> = out
             .iter()
             .filter_map(|(session, update)| match update {
@@ -801,20 +801,20 @@ mod tests {
                 .map(|(session, child, name, _)| (*session, *child, *name))
                 .collect::<Vec<_>>(),
             [
-                (root, a, Some("Read a.txt")),
                 (root, b, Some("Read b.txt")),
+                (root, a, Some("Read a.txt")),
                 (root, b2.as_str(), Some("Read b.txt")),
                 (story_root, story, Some("Story")),
             ]
         );
         // The resumed run carries the follow-up's prompt, not the child's first.
-        let (first, resumed) = (announced[1].3, announced[2].3);
+        let (first, resumed) = (announced[0].3, announced[2].3);
         assert!(resumed.is_some() && resumed != first, "{first:?} {resumed:?}");
         assert_eq!(
             ended(&out),
             [
-                (a.to_owned(), SubagentThreadState::Completed),
                 (b.to_owned(), SubagentThreadState::Completed),
+                (a.to_owned(), SubagentThreadState::Completed),
                 (b2.clone(), SubagentThreadState::Completed),
                 (story.to_owned(), SubagentThreadState::Completed),
             ]
