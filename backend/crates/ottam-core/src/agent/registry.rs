@@ -3003,17 +3003,17 @@ fn opencode_definition() -> AgentDefinition {
 /// assets; the digests are the release's own `SHA256SUMS.txt`. omp changes
 /// ACP behavior in patch releases, so a bump re-records
 /// `fixtures/omp-<version>.json` and goes through the roster spec.
-const OMP_VERSION: &str = "19.5.1";
+const OMP_VERSION: &str = "19.8.4";
 const OMP_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-darwin-arm64",
-        "1aed978fbff8fe8e735f0be59574be14ed9731037dfce09c16c9470ca974401f",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.8.4/omp-darwin-arm64",
+        "cf46730001de879bbceafdfbd7f1d915bf09ba3be5df55bb8c8eee8b42687bc8",
     ),
     (
         "x86_64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-darwin-x64",
-        "8e1867dadaf86c2249ef1cf42455726f505d9208ca051396da17418013ac4298",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.8.4/omp-darwin-x64",
+        "021753ec6ba30583866f1c2026594f0779ca9ddc99cf3a88a705e545fd299014",
     ),
 ];
 

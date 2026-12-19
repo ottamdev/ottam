@@ -210,7 +210,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
 - Oh-My-Pi 19 runs MCP tools as shell commands (`mcp__<server>_<tool>`
   under its `bash` tool), so they reach core as `execute` calls, never as
   file changes. `agent/acp/xd_devices.rs` rewrote the `xd://` devices omp
-  used before 19 and sees none at the pin. At 19.5 it connects only the MCP
+  used before 19 and sees none at the pin. At 19.8 it connects only the MCP
   servers ACP hands it, is not forked despite advertising `session/fork`,
   sends no `async_task_*`, and instead of rejecting a prompt while busy
   (`-32003`, `session_busy`) as before 19.4.1, cancels the active prompt and

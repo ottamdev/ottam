@@ -116,7 +116,7 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
         ),
         ("codex", include_str!("../fixtures/codex-acp-2.16.1.json")),
         ("opencode", include_str!("../fixtures/opencode-2.6.4.json")),
-        ("omp", include_str!("../fixtures/omp-19.5.1.json")),
+        ("omp", include_str!("../fixtures/omp-19.8.4.json")),
         ("agy", include_str!("../fixtures/agy-acp-1.5.29.json")),
     ] {
         let messages = serde_json::from_str::<Vec<serde_json::Value>>(recording).unwrap();
@@ -769,7 +769,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
         include_str!("../fixtures/codex-acp-2.16.1.json"),
         include_str!("../fixtures/claude-agent-acp-0.118.1.json"),
         include_str!("../fixtures/opencode-2.6.4.json"),
-        include_str!("../fixtures/omp-19.5.1.json"),
+        include_str!("../fixtures/omp-19.8.4.json"),
         include_str!("../fixtures/agy-acp-1.5.29.json"),
     ]
     .into_iter()
