@@ -550,7 +550,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
 /// whole window until the first paint settles.
 @MainActor
 final class WorkspaceShellViewController: NSViewController {
-    static let minimumSize = NSSize(width: 920, height: 620)
+    nonisolated static let minimumSize = NSSize(width: 960, height: 620)
 
     let split: WorkspaceSplitViewController
     private let session: WorkspaceWindowSession
