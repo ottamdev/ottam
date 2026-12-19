@@ -1887,6 +1887,9 @@ private struct ChatSessionSelector: View {
             .rowHover(id, in: $hoveredRow)
         }
         .buttonStyle(.plain)
+        // The row truncates to one line, so similar names ("DeepSeek V4.1
+        // Flash…" vs "DeepSeek V4 Pro") need the full label on hover.
+        .help(label)
     }
 
     // MARK: Shared row chrome
