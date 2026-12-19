@@ -221,7 +221,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   managed profiles share the Mac's login (`SignInScope::Mac`). Sessions read
   the Keychain item (service `gemini`, account `antigravity`) directly, and
   the catalog probe's session is what shows it exists; only a session's
-  `-32000` "Authentication required" shows it stopped working. The 1.5.29
+  `-32000` "Authentication required" shows it stopped working. The 1.6.1
   binary reads as saving a login to a file token in the managed home while a
   keyring-timeout marker is under an hour old, and to the Keychain otherwise,
   replacing the CLI's token; no completed login has confirmed which. Ottam

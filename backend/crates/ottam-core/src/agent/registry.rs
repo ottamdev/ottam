@@ -3100,17 +3100,17 @@ fn omp_definition() -> AgentDefinition {
 /// Antigravity ships one Go executable per platform as a GitHub release
 /// tarball. The digests are GitHub's asset digests, matched against fresh
 /// downloads; Google publishes none of its own.
-pub(crate) const AGY_VERSION: &str = "1.5.29";
+pub(crate) const AGY_VERSION: &str = "1.6.1";
 const AGY_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_mac_arm64.tar.gz",
-        "66fd36a9d337ab7328d1c5fc617724c2bc1e4cd42918c4cb59dcaa8e4c26e664",
+        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/agy_cli_mac_arm64.tar.gz",
+        "9308bbf606a651a87bce3aa554c29aad4f4e3f7cec3af0c1b1099a7446dfccaf",
     ),
     (
         "x86_64",
-        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_mac_x64.tar.gz",
-        "3a7daf4897fca675e52cba96a81a94feb8f62d78812b22c27d80621f3acecf5d",
+        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/agy_cli_mac_x64.tar.gz",
+        "09c458affd73bce52fb1336bd94795401dfafa2c8dbadb176ce48df89072b5a2",
     ),
 ];
 
@@ -4486,10 +4486,10 @@ mod tests {
         assert_eq!(definition.catalog_probe, ProbeCleanup::ScratchSessionDir("--gemini-dir"));
         assert_eq!(definition.terminal_login_args, None);
         let adapter = definition.adapter.as_ref().unwrap();
-        assert_eq!(adapter.version, "1.5.29");
+        assert_eq!(adapter.version, "1.6.1");
         let binary = adapter.binary().unwrap();
         assert_eq!(binary.command, "agy");
-        assert!(binary.artifacts.iter().all(|artifact| artifact.url.contains("/1.5.29/")
+        assert!(binary.artifacts.iter().all(|artifact| artifact.url.contains("/1.6.1/")
             && artifact.archive
                 == BinaryArchive::Tgz {
                     member: "antigravity".into()
