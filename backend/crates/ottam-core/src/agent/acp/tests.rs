@@ -112,7 +112,7 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
     for (agent, recording) in [
         (
             "claude",
-            include_str!("../fixtures/claude-agent-acp-0.117.1.json"),
+            include_str!("../fixtures/claude-agent-acp-0.118.1.json"),
         ),
         ("codex", include_str!("../fixtures/codex-acp-2.16.1.json")),
         ("opencode", include_str!("../fixtures/opencode-2.5.1.json")),
@@ -234,7 +234,7 @@ fn recorded_air_sessions_decode_with_the_pinned_schema() {
     let mut auth_methods = Vec::new();
     let recordings = [
         include_str!("../fixtures/codex-acp-2.16.1.json"),
-        include_str!("../fixtures/claude-agent-acp-0.117.1.json"),
+        include_str!("../fixtures/claude-agent-acp-0.118.1.json"),
     ];
     for message in recordings
         .into_iter()
@@ -767,7 +767,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
     };
     let recorded = [
         include_str!("../fixtures/codex-acp-2.16.1.json"),
-        include_str!("../fixtures/claude-agent-acp-0.117.1.json"),
+        include_str!("../fixtures/claude-agent-acp-0.118.1.json"),
         include_str!("../fixtures/opencode-2.5.1.json"),
         include_str!("../fixtures/omp-19.5.1.json"),
         include_str!("../fixtures/agy-acp-1.5.29.json"),

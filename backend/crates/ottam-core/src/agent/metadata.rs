@@ -34,7 +34,7 @@ pub(crate) fn has_unknown_extensions(value: &Value) -> bool {
             }
             // `session_signal` reads the first three and plan usage reads
             // `unifiedWindows` (`agent/plan_usage.rs`); the overage fields
-            // are unused.
+            // and the per-scope `usageScopes` (0.118+) are unused.
             "_claude/rateLimit" => &[
                 "status",
                 "rateLimitType",
@@ -44,6 +44,7 @@ pub(crate) fn has_unknown_extensions(value: &Value) -> bool {
                 "overageDisabledReason",
                 "isUsingOverage",
                 "unifiedWindows",
+                "usageScopes",
             ],
             "_claude/origin" => &["kind"],
             // A model id string on each `usage_update`; unused until per-model
@@ -274,7 +275,7 @@ mod tests {
     #[test]
     fn pinned_fixture_updates_have_no_unknown_extensions() {
         let fixtures = [
-            include_str!("fixtures/claude-agent-acp-0.117.1.json"),
+            include_str!("fixtures/claude-agent-acp-0.118.1.json"),
             include_str!("fixtures/codex-acp-2.16.1.json"),
             include_str!("fixtures/omp-19.5.1.json"),
             include_str!("fixtures/opencode-2.5.1.json"),
