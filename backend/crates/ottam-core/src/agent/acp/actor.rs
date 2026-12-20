@@ -1696,13 +1696,7 @@ impl ExtensionTasks {
                     if error.kind == HarnessErrorKind::SteeringUnsupported {
                         shared.demote_steering();
                     }
-                    // An error the agent raised part-way through the steer
-                    // says nothing about whether the message reached the turn.
-                    if error.kind == HarnessErrorKind::PromptExecution {
-                        Err(error.with_delivery(Delivery::Uncertain))
-                    } else {
-                        Err(error)
-                    }
+                    Err(error)
                 }
             };
             let _ = reply.send(result);

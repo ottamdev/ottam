@@ -1,6 +1,6 @@
 use super::features::{air_capabilities, client_supports, AcpFeature};
 use crate::agent::{
-    AgentDefinition, AsyncTaskUpdate, HarnessAuthMethod, HarnessAuthMethodKind,
+    AgentDefinition, AsyncTaskUpdate, Delivery, HarnessAuthMethod, HarnessAuthMethodKind,
     HarnessAuthTerminalCommand, HarnessError, HarnessErrorKind, HarnessPermissionOutcome,
     HarnessPrompt, HarnessSessionId, HarnessStopReason, HarnessUpdateKind,
 };
@@ -738,10 +738,44 @@ pub(super) async fn prompt_content_blocks(
 
 pub(super) fn map_prompt_execution_error(error: &agent_client_protocol::Error) -> HarnessError {
     let mapped = map_acp_error(error);
-    if mapped.kind == HarnessErrorKind::Protocol {
+    let mapped = if mapped.kind == HarnessErrorKind::Protocol {
         HarnessError::new(HarnessErrorKind::PromptExecution, mapped.message)
     } else {
         mapped
+    };
+    let delivery = input_error_delivery(error, &mapped);
+    mapped.with_delivery(delivery)
+}
+
+/// Whether an error answering a request that carried the user's input (a
+/// prompt or a steer) proves the agent never took it. Only answers that come
+/// before any work do: a request the protocol layer rejected, a busy session,
+/// a blocked refresh, or a sign-in the agent asks for first. Anything else,
+/// including a reply Core could not decode, can follow tool actions, so it is
+/// uncertain: resending could run the same instruction twice.
+pub(super) fn input_error_delivery(
+    error: &agent_client_protocol::Error,
+    mapped: &HarnessError,
+) -> Delivery {
+    if matches!(
+        mapped.kind,
+        HarnessErrorKind::SteeringUnsupported | HarnessErrorKind::Unsupported
+    ) {
+        return Delivery::Unsupported;
+    }
+    let refused_before_work = matches!(
+        error.code,
+        ErrorCode::METHOD_NOT_FOUND | ErrorCode::INVALID_PARAMS | ErrorCode::INVALID_REQUEST
+    ) || matches!(
+        mapped.kind,
+        HarnessErrorKind::AuthRequired
+            | HarnessErrorKind::AuthRefreshBusy
+            | HarnessErrorKind::RemoteSessionBusy
+    );
+    if refused_before_work {
+        Delivery::Refused
+    } else {
+        Delivery::Uncertain
     }
 }
 
@@ -1041,6 +1075,53 @@ mod tests {
             map_acp_error(&error).kind,
             HarnessErrorKind::AuthRefreshBusy
         );
+    }
+
+    /// An error answering a prompt or steer refuses the input only when it
+    /// comes before any work. Anything else, a reply Core could not decode
+    /// included, may follow tool actions.
+    #[test]
+    fn only_errors_before_any_work_refuse_the_input() {
+        use crate::agent::Delivery;
+        let delivery = |error: agent_client_protocol::Error| {
+            (
+                map_prompt_execution_error(&error).delivery,
+                super::super::steering::map_steer_error(&error).delivery,
+            )
+        };
+        for code in [
+            ErrorCode::INTERNAL_ERROR,
+            ErrorCode::PARSE_ERROR,
+            ErrorCode::REQUEST_CANCELLED,
+        ] {
+            assert_eq!(
+                delivery(agent_client_protocol::Error::from(code)),
+                (Delivery::Uncertain, Delivery::Uncertain),
+                "{code:?}"
+            );
+        }
+        assert_eq!(
+            delivery(agent_client_protocol::Error::from(
+                ErrorCode::INVALID_PARAMS
+            )),
+            (Delivery::Refused, Delivery::Refused)
+        );
+        assert_eq!(
+            delivery(agent_client_protocol::Error::from(
+                ErrorCode::METHOD_NOT_FOUND
+            )),
+            (Delivery::Refused, Delivery::Unsupported)
+        );
+        assert_eq!(
+            delivery(agent_client_protocol::Error::from(ErrorCode::AUTH_REQUIRED)),
+            (Delivery::Refused, Delivery::Refused)
+        );
+        let mut busy = agent_client_protocol::Error::from(ErrorCode::from(SESSION_BUSY_ERROR_CODE));
+        busy.data = Some(serde_json::json!({"reason": "session_busy"}));
+        assert_eq!(delivery(busy).0, Delivery::Refused);
+        let mut lock = internal_error_with_kind("oauth_refresh_lock_timeout");
+        lock.message = "Failed to refresh OAuth token".to_string();
+        assert_eq!(delivery(lock).0, Delivery::Refused);
     }
 
     /// The kind has to survive the prompt path: a refresh can be triggered by

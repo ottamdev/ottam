@@ -1789,7 +1789,11 @@ impl ConversationRunCoordinator {
                         .await?;
                 }
                 Err(error) => {
-                    if error.delivery.may_have_reached() {
+                    if error.delivery == Delivery::Delivered {
+                        // Taken, and the turn then failed: nothing to resolve.
+                        chat.mark_input_delivered(&params.conversation_id, &input.run_input_id)
+                            .await?;
+                    } else if error.delivery.may_have_reached() {
                         chat.mark_input_delivery_unknown(
                             &params.conversation_id,
                             &input.run_input_id,
@@ -2143,10 +2147,12 @@ impl ConversationRunCoordinator {
         }
         // A continued session can race an adapter restart between resolution and
         // prompt. Recover once onto a restored or fresh session, then re-prompt;
-        // the retry seeds the session it lands on.
+        // the retry seeds the session it lands on. Only when the harness says
+        // the prompt was refused: a resend must never repeat input it may hold.
         let (result, _session_id, session_key) = match result {
             Err(error)
                 if error.kind == HarnessErrorKind::SessionNotFound
+                    && error.delivery == Delivery::Refused
                     && origin == SessionOrigin::Continued
                     && !cancel.is_cancelled() =>
             {
@@ -2310,6 +2316,7 @@ impl ConversationRunCoordinator {
             match result {
                 Err(error)
                     if error.kind == HarnessErrorKind::RemoteSessionBusy
+                        && error.delivery == Delivery::Refused
                         && started.elapsed() < CONVERSATION_REMOTE_BUSY_RETRY =>
                 {
                     tracing::debug!(
@@ -2328,6 +2335,7 @@ impl ConversationRunCoordinator {
                 // now needs sign-in, that error takes the ordinary sign-in path.
                 Err(error)
                     if error.kind == HarnessErrorKind::AuthRefreshBusy
+                        && error.delivery == Delivery::Refused
                         && !cleared_refresh_lock
                         && self.registry.clear_abandoned_refresh_lock(agent_id) =>
                 {

@@ -2,7 +2,7 @@ use super::actor::{
     AcpBackend, AdapterBackend, AdapterCommand, BackendContext, SharedState, COMMAND_CAPACITY,
 };
 use crate::agent::{
-    AdapterLifecycleState, AdapterStatus, AgentDefinition, HarnessAdapter, HarnessError,
+    AdapterLifecycleState, AdapterStatus, AgentDefinition, Delivery, HarnessAdapter, HarnessError,
     HarnessErrorKind, HarnessFuture, HarnessPermissionBroker, HarnessPrompt, HarnessSessionId,
     HarnessSessionSummary, HarnessStopReason, HarnessUpdateReceiver, HarnessUpdateSender,
     McpServerEntry, ModelSwitch, SessionConfigRequest, SteeringCapability,
@@ -458,11 +458,14 @@ impl AcpHarnessAdapter {
     ) -> Result<T, HarnessError> {
         let sender = self.command_sender()?;
         let (reply_tx, reply_rx) = oneshot::channel();
+        // The command never entered the actor's queue, so nothing it carried
+        // reached the agent. A lost reply below is another matter.
         sender.send(build(reply_tx)).await.map_err(|_| {
             HarnessError::new(
                 HarnessErrorKind::AdapterExited,
                 "adapter command channel closed",
             )
+            .with_delivery(Delivery::Refused)
         })?;
         reply_rx.await.map_err(|_| {
             HarnessError::new(
