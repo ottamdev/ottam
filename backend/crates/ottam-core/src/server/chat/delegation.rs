@@ -362,12 +362,44 @@ impl ChatService {
         .await
     }
 
+    /// Notes a run was to carry, waiting again because it never sent its
+    /// prompt; `held` ones wait for the user.
+    pub(in crate::server) async fn return_notes(
+        &self,
+        notes: &[WaitingNote],
+        held: bool,
+    ) -> Result<(), CoreError> {
+        let updates = Self::rewritten(notes, |note| DelegationNote {
+            waits_for_user: note.waits_for_user || held,
+            ..note
+        })?;
+        self.database
+            .run("conversation.returnNotes", move |connection| {
+                ConversationRepository::return_notes(connection, &updates)
+            })
+            .await
+            .map_err(CoreError::from)
+    }
+
     async fn rewrite_notes(
         &self,
         notes: &[WaitingNote],
         operation: &'static str,
         rewrite: impl Fn(DelegationNote) -> DelegationNote,
     ) -> Result<(), CoreError> {
+        let updates = Self::rewritten(notes, rewrite)?;
+        self.database
+            .run(operation, move |connection| {
+                ConversationRepository::set_note_json(connection, &updates)
+            })
+            .await
+            .map_err(CoreError::from)
+    }
+
+    fn rewritten(
+        notes: &[WaitingNote],
+        rewrite: impl Fn(DelegationNote) -> DelegationNote,
+    ) -> Result<Vec<(ConversationMessageId, String)>, CoreError> {
         let mut updates = Vec::with_capacity(notes.len());
         for waiting in notes {
             let id = ConversationMessageId::try_from(waiting.message_id.0.clone())?;
@@ -375,12 +407,7 @@ impl ChatService {
                 .map_err(|_| CoreError::new("noteUnavailable", "the note could not be stored"))?;
             updates.push((id, json));
         }
-        self.database
-            .run(operation, move |connection| {
-                ConversationRepository::set_note_json(connection, &updates)
-            })
-            .await
-            .map_err(CoreError::from)
+        Ok(updates)
     }
 
     /// What a child's latest run has done, for its card in the parent: the

@@ -596,6 +596,9 @@ struct FakeConversationAdapter {
     abandon_refresh_in: StdMutex<Option<PathBuf>>,
     replay_on_load: AtomicBool,
     announce_new_sessions: AtomicBool,
+    /// Every session reports itself prompting, so a run waits before it
+    /// binds, as it does behind a turn still winding down.
+    sessions_busy: AtomicBool,
     /// The held prompt answers its cancel with usage, after the run stopped.
     late_usage: AtomicBool,
     /// Sends that late answer; the test releases it once the cancel returned.
@@ -661,6 +664,7 @@ impl FakeConversationAdapter {
             abandon_refresh_in: StdMutex::new(None),
             replay_on_load: AtomicBool::new(false),
             announce_new_sessions: AtomicBool::new(false),
+            sessions_busy: AtomicBool::new(false),
             late_usage: AtomicBool::new(false),
             late_usage_release: Arc::new(tokio::sync::Notify::new()),
             pause_release: Arc::new(tokio::sync::Semaphore::new(0)),
@@ -810,7 +814,11 @@ impl HarnessAdapter for FakeConversationAdapter {
             .map(|session_id| HarnessSessionSummary {
                 session_id: session_id.clone(),
                 cwd: PathBuf::from("/tmp/fake"),
-                state: crate::agent::HarnessSessionState::Active,
+                state: if self.sessions_busy.load(Ordering::Relaxed) {
+                    crate::agent::HarnessSessionState::Prompting
+                } else {
+                    crate::agent::HarnessSessionState::Active
+                },
                 last_error: None,
                 current_mode_id: self
                     .session_modes
@@ -9313,24 +9321,19 @@ async fn a_child_keeps_the_turn_that_delegated_it() {
     // The fixture's first turn has ended: no turn delegated this child.
     harness.delegate("review alone").await.expect("delegates");
     let idle = harness.child_ids().await.remove(0);
-    let input_id = harness
-        .env
-        .post_message(&harness.conversation_id, "hold")
-        .await;
-    let started = harness
-        .bridge
-        .start_conversation_run(
-            harness
-                .env
-                .start_params(&harness.conversation_id, "codex", None, &input_id),
-            harness.env.chat.clone(),
-            harness.root.clone(),
-            None,
-        )
-        .await
-        .expect("run starts");
+    let (run, caller) = harness.held_parent_turn().await;
     harness
-        .delegate("review mid-turn")
+        .bridge
+        .ottam_tools()
+        .delegate(
+            caller,
+            DelegateArgs {
+                agent: Some("review-bot".into()),
+                prompt: "review mid-turn".into(),
+                ..Default::default()
+            }
+            .command(),
+        )
         .await
         .expect("delegates");
     let summaries = harness
@@ -9354,7 +9357,7 @@ async fn a_child_keeps_the_turn_that_delegated_it() {
         .find(|id| id != &idle)
         .expect("starts the second child");
     assert_eq!(from_run(&idle), None);
-    assert_eq!(from_run(&working), Some(started.run.run_id));
+    assert_eq!(from_run(&working), Some(run));
     harness.bridge.shutdown().await;
 }
 
@@ -9656,6 +9659,101 @@ async fn a_note_delivered_after_its_child_reached_the_cap_waits_for_the_user() {
         .expect("reads notes");
     assert_eq!(waiting.len(), 1);
     assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+    harness.bridge.shutdown().await;
+}
+
+/// A message whose follow-up Stop cancels before it binds waits for the
+/// user again: the child never read it, so it is not delivered.
+#[tokio::test]
+async fn stopping_a_parent_puts_back_a_message_its_child_never_read() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    // The child's follow-up waits to bind, as behind a turn winding down.
+    for adapter in harness.factory.adapters() {
+        adapter.sessions_busy.store(true, Ordering::Relaxed);
+    }
+    let (_, delivery) = harness
+        .bridge
+        .ottam_tools()
+        .message_child(harness.caller(), child.0.clone(), "Also this".into())
+        .await
+        .expect("sends");
+    assert_eq!(delivery, crate::orchestration::Delivery::Now);
+    let waiting = |harness: &ContinuityHarness| {
+        let (chat, child) = (harness.env.chat.clone(), child.clone());
+        async move { chat.waiting_notes(&child).await.expect("reads notes") }
+    };
+    assert!(
+        waiting(&harness).await.is_empty(),
+        "the follow-up carries it"
+    );
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    harness.wait_for_ended_runs(&child, 2).await;
+    let runs = harness.runs_of(&child).await;
+    assert!(
+        runs.iter()
+            .any(|run| run.status == ConversationRunStatus::Canceled),
+        "{runs:#?}"
+    );
+    let waiting = waiting(&harness).await;
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+    harness.bridge.shutdown().await;
+}
+
+/// A `message_child` that waits while its parent is deleted, keeping its
+/// children, reaches no child: the kept one is no longer its to message.
+#[tokio::test]
+async fn a_message_waiting_on_a_delete_reaches_no_kept_child() {
+    use crate::orchestration::RefusalKind;
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    let before = harness.delegation_state(&[&child]).await;
+    let coordinator = Arc::clone(&harness.bridge.conversation);
+    let contenders = |count: usize| {
+        let (coordinator, parent) = (Arc::clone(&coordinator), parent.clone());
+        async move {
+            while coordinator.delegation_start_contenders(&parent) < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+    let held = coordinator.hold_delegation_starts(&parent).await;
+    let mut delete = Box::pin(harness.bridge.delete_conversation_with_children(
+        &harness.env.chat,
+        &harness.env.workspace_id,
+        &parent,
+        ottam_protocol::ConversationDeleteChildren::Keep,
+        None,
+    ));
+    tokio::select! {
+        _ = &mut delete => panic!("the delete waits for the lock"),
+        () = contenders(2) => {}
+    }
+    let tools = harness.bridge.ottam_tools();
+    let mut message =
+        Box::pin(tools.message_child(harness.caller(), child.0.clone(), "Also this".into()));
+    tokio::select! {
+        _ = &mut message => panic!("the message waits for the lock"),
+        () = contenders(3) => {}
+    }
+    drop(held);
+    let (deleted, messaged) = tokio::join!(delete, message);
+    deleted.expect("deletes");
+    let refused = messaged.expect_err("the child is no longer its");
+    assert_eq!(refused.kind, RefusalKind::UnknownChild);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(harness.delegation_state(&[&child]).await, before);
     harness.bridge.shutdown().await;
 }
 

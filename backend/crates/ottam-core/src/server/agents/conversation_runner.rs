@@ -2037,6 +2037,7 @@ impl ConversationRunCoordinator {
                             .await;
                         }
                     }
+                    self.settle_carried_notes(&context, true).await;
                     self.remove_conversation_run(&context, &finished).await;
                     return;
                 }
@@ -2628,6 +2629,8 @@ impl ConversationRunCoordinator {
         completion: ConversationRunCompletion,
         finished: &CancellationToken,
     ) {
+        let unsent = !matches!(completion, ConversationRunCompletion::PromptFinished(_));
+        self.settle_carried_notes(context, unsent).await;
         match completion {
             ConversationRunCompletion::CancelledBeforeBinding => {
                 self.mark_context_input_failed(context, "runCanceled").await;

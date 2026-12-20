@@ -1210,6 +1210,25 @@ impl ConversationRepository {
         Ok(())
     }
 
+    /// Puts delivered notes back to waiting, rewritten, as when the run
+    /// carrying them was cancelled before its prompt was sent.
+    pub fn return_notes(
+        connection: &mut SqliteConnection,
+        notes: &[(ConversationMessageId, String)],
+    ) -> Result<(), StorageError> {
+        recorded_transaction(connection, "conversation.returnNotes", |connection| {
+            for (id, note_json) in notes {
+                diesel::update(conversation_messages::table.find(id.to_string()))
+                    .set((
+                        conversation_messages::note_json.eq(Some(note_json)),
+                        conversation_messages::note_delivered_at.eq(None::<i64>),
+                    ))
+                    .execute(connection)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn mark_notes_delivered(
         connection: &mut SqliteConnection,
         message_ids: &[ConversationMessageId],

@@ -36,11 +36,11 @@ use crate::storage::Database;
 use ottam_protocol::{
     ConversationContextUsage, ConversationDeleteResult, ConversationDetail, ConversationID,
     ConversationInitialMessage, ConversationListChangedParams, ConversationRunID,
-    ConversationRunStatus, ConversationRunSummary, ConversationStartRunParams, DelegationNote,
-    DelegationNoteKind, DelegationNoteState, DelegationStopCause, DelegationTask, EngineID,
-    ProtocolNotification, RunOrigin, WorkingRootAvailability, WorkingRootKind,
-    WorkingRootSelection, WorkingRootSummary, WorkspaceID, DELEGATION_ACK_DIRECTIVE,
-    METHOD_CONVERSATION_LIST_CHANGED,
+    ConversationRunInputID, ConversationRunStatus, ConversationRunSummary,
+    ConversationStartRunParams, DelegationNote, DelegationNoteKind, DelegationNoteState,
+    DelegationStopCause, DelegationTask, EngineID, ProtocolNotification, RunOrigin,
+    WorkingRootAvailability, WorkingRootKind, WorkingRootSelection, WorkingRootSummary,
+    WorkspaceID, DELEGATION_ACK_DIRECTIVE, METHOD_CONVERSATION_LIST_CHANGED,
 };
 use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -212,6 +212,9 @@ pub(in crate::server::agents) struct Delegation {
     /// Run ends being turned into notes. Shutdown lets them finish, so a
     /// child stopped by quitting still leaves its note.
     run_ends: StdMutex<tokio::task::JoinSet<()>>,
+    /// The notes each delivering run's input carries, until the run sends
+    /// its prompt or ends without sending it.
+    carried: StdMutex<HashMap<ConversationRunInputID, Vec<WaitingNote>>>,
 }
 
 impl Delegation {
@@ -237,6 +240,14 @@ impl Delegation {
 
     fn stopped_by_parent_agent(&self) -> std::sync::MutexGuard<'_, HashSet<ConversationRunID>> {
         self.stopped_by_parent_agent
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn carried(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<ConversationRunInputID, Vec<WaitingNote>>> {
+        self.carried
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -1082,16 +1093,29 @@ impl ConversationRunCoordinator {
         // The turn is read before anything awaits, so a Stop that lands
         // during the lookups below still counts against this call.
         let admitted = self.callers_turn(&caller).await;
+        let parent = caller.conversation_id.clone();
+        // The turn that called `delegate`, so clients can show the child
+        // there even when the agent's transcript does not name the call: the
+        // caller's own turn as the call arrived, never one that opens while
+        // it works. A call from work no run tracks names no turn.
+        let from_run = match &admitted {
+            CallerTurn::Live(run) => Some(run.clone()),
+            CallerTurn::Untracked | CallerTurn::Stopping => None,
+        };
         let chat = self
             .parent_chat(&caller, "Ottam cannot delegate right now")
             .await?;
-        let parent = caller.conversation_id.clone();
         // Outside the lock: reading an agent's choices may wait on a probe.
         let target = self
             .delegation_target(&chat, &caller, &command.target)
             .await
             .map_err(|message| Refusal::new(RefusalKind::UnknownTarget, message))?;
         let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
+        // Again under the lock, which a delete takes: a parent deleted
+        // while the call waited starts no child.
+        let chat = self
+            .parent_chat(&caller, "Ottam cannot delegate right now")
+            .await?;
         let Delegate {
             title,
             prompt,
@@ -1166,9 +1190,10 @@ impl ConversationRunCoordinator {
             _ => WorkingRootSelection::WorkspaceFiles,
         };
         let task_name = task_title(title.as_deref(), &prompt);
-        // Checked last before the first write, the checkout or the child: a
-        // turn stopped meanwhile, a probe's or a lookup's wait included, has
-        // no one to start a child for.
+        // The commit point, before the first write, the checkout or the
+        // child: a turn stopped or ended meanwhile, a probe's or a lookup's
+        // wait included, has no one to start a child for. A turn that ends
+        // after this check still gets its child.
         self.refuse_if_stale(
             &caller,
             &admitted,
@@ -1227,9 +1252,6 @@ impl ConversationRunCoordinator {
                 "the delegated conversation has no first message",
             )
         })?;
-        // The turn that called `delegate`, so clients can show the child
-        // there even when the agent's transcript does not name the call.
-        let from_run = self.active_run_id(&parent).await;
         chat.mark_delegated(
             &child,
             ChildLink {
@@ -1770,12 +1792,14 @@ impl ConversationRunCoordinator {
             .parent_chat(&caller, "Ottam cannot send messages right now")
             .await?;
         let parent = caller.conversation_id.clone();
-        let child = Self::resolve_child(&chat, &parent, &child).await?;
         // Waking an idle child counts against the cap as delegating does.
         // Held before the worktree is read, so a removal still checking
         // finishes first; one waiting on the dispatcher is marked, and this
         // refuses instead of storing the message.
         let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
+        // Under the lock, which a delete takes: a child its deleted parent
+        // let go of is no longer this caller's to message.
+        let child = Self::resolve_child(&chat, &parent, &child).await?;
         if self
             .delegation
             .removing_worktrees()
@@ -1843,6 +1867,7 @@ impl ConversationRunCoordinator {
             run_id: None,
             stop_cause: None,
         };
+        // The commit point, as for `delegate`.
         self.refuse_if_stale(
             &caller,
             &admitted,
@@ -1893,6 +1918,9 @@ impl ConversationRunCoordinator {
             .await
             .map_err(failed)?
             .ok_or_else(Refusal::not_delegated)?;
+        // The cap is read, and the note delivered, under the lock every
+        // delivery counts wake-ups under, so the reply says what happened.
+        let _delivering = super::lock_conversation(&self.delegation.delivering, &parent).await;
         let capped = self.wake_ups_capped(&parent, &child);
         let note = DelegationNote {
             child_conversation_id: child.clone(),
@@ -1911,7 +1939,10 @@ impl ConversationRunCoordinator {
         if capped {
             return Ok(Delivery::HeldForUser);
         }
-        let delivered = self.try_deliver(&chat, &parent).await.map_err(failed)?;
+        let delivered = self
+            .deliver_waiting_locked(&chat, &parent)
+            .await
+            .map_err(failed)?;
         Ok(if delivered.is_some() {
             Delivery::Now
         } else {
@@ -2533,6 +2564,16 @@ impl ConversationRunCoordinator {
         parent: &ConversationID,
     ) -> Result<Option<ConversationRunSummary>, CoreError> {
         let _delivering = super::lock_conversation(&self.delegation.delivering, parent).await;
+        self.deliver_waiting_locked(chat, parent).await
+    }
+
+    /// [`Self::try_deliver`], for a caller that holds `parent`'s
+    /// `delivering` lock.
+    async fn deliver_waiting_locked(
+        self: &Arc<Self>,
+        chat: &ChatService,
+        parent: &ConversationID,
+    ) -> Result<Option<ConversationRunSummary>, CoreError> {
         // Quitting stops every run; a follow-up started now would only
         // fail and spend the notes it carries.
         if self.quitting() || self.is_working(parent).await {
@@ -2616,6 +2657,16 @@ impl ConversationRunCoordinator {
             self.status_block(chat, parent).await
         );
         let input = chat.post_note_delivery(parent, body).await?;
+        // Marked before the run starts, so a run that ends before sending
+        // its prompt finds them to put back (`return_carried_notes`); a
+        // failed start puts them back for the next delivery, a user
+        // message, or Continue.
+        self.delegation
+            .carried()
+            .insert(input.run_input_id.clone(), notes.clone());
+        if let Err(error) = chat.mark_notes_delivered(&notes).await {
+            tracing::warn!(kind = error.kind, "delivered notes not marked delivered");
+        }
         let started = self
             .start_run(
                 ConversationStartRunParams {
@@ -2625,19 +2676,26 @@ impl ConversationRunCoordinator {
                     model_id: latest.model_id.clone(),
                     mode_id: latest.mode_id.clone(),
                     thought_level_id: latest.thought_level_id.clone(),
-                    run_input_id: input.run_input_id,
+                    run_input_id: input.run_input_id.clone(),
                 },
                 chat.clone(),
                 root,
                 project_id,
                 false,
             )
-            .await?;
-        // Only once a run carries them: a failed start leaves them waiting
-        // for the next delivery, a user message, or Continue.
-        if let Err(error) = chat.mark_notes_delivered(&notes).await {
-            tracing::warn!(kind = error.kind, "delivered notes not marked delivered");
-        }
+            .await;
+        let started = match started {
+            Ok(started) => started,
+            Err(error) => {
+                let carried = self.delegation.carried().remove(&input.run_input_id);
+                if let Some(carried) = carried {
+                    if let Err(error) = chat.return_notes(&carried, false).await {
+                        tracing::warn!(kind = error.kind, "unstarted notes not put back");
+                    }
+                }
+                return Err(error);
+            }
+        };
         self.notify_if_deferred(&detail.workspace.workspace_id, &notes);
         if automatic {
             let mut wake_ups = self.delegation.wake_ups();
@@ -2835,6 +2893,31 @@ impl ConversationRunCoordinator {
                 self.delegation.stopped_with_parent().remove(&run_id);
                 tracing::warn!(kind = error.kind, "a delegated child was not stopped");
             }
+        }
+    }
+
+    /// Called as a run ends: the notes its input carried stay delivered if
+    /// it sent its prompt, and otherwise wait for the user again, so a
+    /// follow-up stopped or failed before the agent read them loses none.
+    /// Held, not retried, so a start that keeps failing does not loop.
+    pub(super) async fn settle_carried_notes(
+        &self,
+        context: &ConversationRunContext,
+        unsent: bool,
+    ) {
+        let Some(input) = context.run_input_id.as_ref() else {
+            return;
+        };
+        let Some(carried) = self.delegation.carried().remove(input) else {
+            return;
+        };
+        if !unsent {
+            return;
+        }
+        match context.chat.return_notes(&carried, true).await {
+            // The Continue card counts them again.
+            Ok(()) => self.notify_list_changed(&context.workspace_id),
+            Err(error) => tracing::warn!(kind = error.kind, "unsent notes not put back"),
         }
     }
 
