@@ -193,13 +193,25 @@ impl MemoryHarness {
     }
 
     /// Ends the session's running turn with `answer`, as the agent would.
+    /// The session goes idle and announces the settlement whether or not
+    /// anyone still awaits the prompt: Core drops that wait on Stop. Answers
+    /// whether a turn was running.
     pub fn settle(&self, session_id: &HarnessSessionId, answer: TurnAnswer) -> bool {
-        let turn = self
-            .state()
+        let mut state = self.state();
+        let Some(turn) = state
             .sessions
             .get_mut(session_id)
-            .and_then(|session| session.turn.take());
-        turn.is_some_and(|turn| turn.send(answer).is_ok())
+            .and_then(|session| session.turn.take())
+        else {
+            return false;
+        };
+        if let Some(session) = state.sessions.get_mut(session_id) {
+            session.summary.state = HarnessSessionState::Active;
+        }
+        self.emit(&mut state, session_id, HarnessUpdateKind::PromptSettled);
+        drop(state);
+        let _ = turn.send(answer);
+        true
     }
 
     fn emit(
@@ -220,12 +232,6 @@ impl MemoryHarness {
             sequence: session.sequence,
             update,
         });
-    }
-
-    fn session_state(&self, session_id: &HarnessSessionId, state: HarnessSessionState) {
-        if let Some(session) = self.state().sessions.get_mut(session_id) {
-            session.summary.state = state;
-        }
     }
 }
 
@@ -269,17 +275,21 @@ impl HarnessAdapter for MemoryHarness {
     }
 
     fn shutdown(&self) -> HarnessFuture<'_, ()> {
-        let turns: Vec<_> = self
+        let running: Vec<_> = self
             .state()
             .sessions
-            .values_mut()
-            .filter_map(|session| session.turn.take())
+            .iter()
+            .filter(|(_, session)| session.turn.is_some())
+            .map(|(session_id, _)| session_id.clone())
             .collect();
-        for turn in turns {
-            let _ = turn.send(Err(HarnessError::new(
-                HarnessErrorKind::AdapterExited,
-                "the in-memory harness shut down",
-            )));
+        for session_id in running {
+            self.settle(
+                &session_id,
+                Err(HarnessError::new(
+                    HarnessErrorKind::AdapterExited,
+                    "the in-memory harness shut down",
+                )),
+            );
         }
         self.status_tx
             .send_modify(|status| status.lifecycle = AdapterLifecycleState::Stopped);
@@ -375,16 +385,12 @@ impl HarnessAdapter for MemoryHarness {
         };
         Box::pin(async move {
             admitted?;
-            let answer = rx.await.unwrap_or_else(|_| {
+            rx.await.unwrap_or_else(|_| {
                 Err(HarnessError::new(
                     HarnessErrorKind::AdapterExited,
                     "the in-memory harness dropped the turn",
                 ))
-            });
-            self.session_state(&session_id, HarnessSessionState::Active);
-            let mut state = self.state();
-            self.emit(&mut state, &session_id, HarnessUpdateKind::PromptSettled);
-            answer
+            })
         })
     }
 
@@ -562,6 +568,44 @@ mod tests {
         let settled = updates.recv().await.expect("settled marker");
         assert_eq!(settled.update, HarnessUpdateKind::PromptSettled);
         assert_eq!(adapter.prompt_settled_at(&session), Some(settled.sequence));
+    }
+
+    #[tokio::test]
+    async fn a_turn_settles_after_its_waiter_is_dropped() {
+        let (registry, factory) = registry(MemoryScript {
+            settle_on_cancel: false,
+            ..MemoryScript::default()
+        });
+        let (adapter, harness, session) = started(&registry, &factory).await;
+        let mut updates = adapter.subscribe_updates();
+        let turn = tokio::spawn({
+            let adapter = Arc::clone(&adapter);
+            let session = session.clone();
+            async move { adapter.prompt(session, HarnessPrompt::text("work")).await }
+        });
+        until(|| harness.is_prompting(&session)).await;
+        // Core drops its wait on Stop, then the agent settles the turn.
+        turn.abort();
+        let _ = turn.await;
+        adapter.cancel(session.clone()).await.expect("cancel");
+        assert!(harness.settle(&session, Ok(HarnessStopReason::Cancelled)));
+
+        let settled = updates.recv().await.expect("settled marker");
+        assert_eq!(settled.update, HarnessUpdateKind::PromptSettled);
+        assert_eq!(adapter.prompt_settled_at(&session), Some(settled.sequence));
+        assert!(adapter
+            .sessions()
+            .iter()
+            .any(|summary| summary.session_id == session
+                && summary.state == HarnessSessionState::Active));
+        let next = tokio::spawn({
+            let adapter = Arc::clone(&adapter);
+            let session = session.clone();
+            async move { adapter.prompt(session, HarnessPrompt::text("next")).await }
+        });
+        until(|| harness.is_prompting(&session)).await;
+        harness.settle(&session, Ok(HarnessStopReason::EndTurn));
+        assert_eq!(next.await.unwrap(), Ok(HarnessStopReason::EndTurn));
     }
 
     #[tokio::test]
