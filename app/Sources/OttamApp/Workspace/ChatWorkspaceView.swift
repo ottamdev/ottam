@@ -971,11 +971,15 @@ private struct ChatLandingComposer: View {
                                 .disabled(model.isSubmitting)
                                 .help("Work in a new git worktree on its own branch, apart from the project's checkout")
                                 .accessibilityIdentifier(AccessibilityID.chatWorktreeToggle)
+                                .fixedSize()
                                 .layoutPriority(1)
                             if model.draftCreatesWorktree {
                                 ChatWorktreeBaseBranchPicker(model: model, backend: backend)
                             }
                         }
+                        // Sized ahead of the root menu, whose project name
+                        // truncates first in a narrow column.
+                        .layoutPriority(2)
                     }
                     Spacer(minLength: 12)
                     if model.canDraftWorktree
@@ -1047,6 +1051,7 @@ private struct ChatWorktreeBaseBranchPicker: View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text("from")
                 .foregroundStyle(.secondary)
+                .fixedSize()
             Text(menuState.selectedTitle)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1366,10 +1371,20 @@ private struct ChatWorkingRootMenu: View {
     var body: some View {
         if model.isPreparingEngines {
             // Static stand-in while loading; see the composer control bar.
-            Label(model.draftWorkingRootName, systemImage: "folder")
-                .fixedSize()
+            label
         } else {
             workingRootMenu
+        }
+    }
+
+    /// A long project name truncates rather than widening the composer above
+    /// it. The menu's AppKit button truncates the tail whatever SwiftUI asks.
+    private var label: some View {
+        Label {
+            Text(model.draftWorkingRootName)
+                .lineLimit(1)
+        } icon: {
+            Image(systemName: "folder")
         }
     }
 
@@ -1402,10 +1417,9 @@ private struct ChatWorkingRootMenu: View {
                 Divider()
                 Button("Add Project…", systemImage: "plus", action: addProject)
             } label: {
-                Label(model.draftWorkingRootName, systemImage: "folder")
+                label
             }
             .menuStyle(.borderlessButton)
-            .fixedSize()
             // SwiftUI can flatten a borderless Menu into anonymous AX content
             // on hosted runners. Force a stable container without exposing the
             // static loading stand-in as an actionable chooser.
@@ -1488,11 +1502,24 @@ private struct ChatSessionSelector: View {
             page = .root
             isPresented = true
         } label: {
-            ChatLandingPill(systemImage: "gearshape", text: pillText)
+            // Steps down as the composer narrows rather than overflowing it:
+            // the engine name goes first, then all text. The popover and the
+            // accessibility label keep the full wording.
+            ViewThatFits(in: .horizontal) {
+                ChatLandingPill(systemImage: "gearshape", text: pillText)
+                if let detailText {
+                    ChatLandingPill(systemImage: "gearshape", text: detailText)
+                }
+                ChatLandingPill(systemImage: "gearshape", text: nil)
+            }
         }
         .buttonStyle(.plain)
-        .fixedSize()
-        .help("Agent, model, effort, and mode for this chat")
+        // Outranks the row's spacer, so the pill takes the free room before
+        // it steps down.
+        .layoutPriority(1)
+        // Leads with the full wording, which a narrow pill may not show.
+        .help("\(pillText)\nAgent, model, effort, and mode for this chat")
+        .accessibilityLabel(pillText)
         .accessibilityIdentifier(AccessibilityID.chatEngineMenu)
         // `.top`: the composer sits in the window's lower half, so the popover
         // opens upward — same reasoning as the sidebar identity popover.
@@ -1505,10 +1532,19 @@ private struct ChatSessionSelector: View {
     /// worth a glance. Unresolved defaults stay off the pill — "Default"
     /// says nothing — and the mode appears only when explicitly chosen, so
     /// the everyday state stays short.
-    private var pillText: String {
-        if model.selectedAgentRemoved { return "Agent removed" }
-        if model.selectedProfileRemoved { return "Agent removed · Choose a profile" }
-        guard let engine = model.selectedEngine else { return "Custom" }
+    private var pillText: String { pillParts.joined(separator: " · ") }
+
+    /// The pill without the engine name, for a narrow composer; nil when
+    /// the engine name is all it says.
+    private var detailText: String? {
+        let details = pillParts.dropFirst()
+        return details.isEmpty ? nil : details.joined(separator: " · ")
+    }
+
+    private var pillParts: [String] {
+        if model.selectedAgentRemoved { return ["Agent removed"] }
+        if model.selectedProfileRemoved { return ["Agent removed · Choose a profile"] }
+        guard let engine = model.selectedEngine else { return ["Custom"] }
         var parts = [engine.displayName]
         if !model.availableModels.isEmpty, !isDefaultish(model.selectedModelLabel) {
             parts.append(model.selectedModelLabel)
@@ -1521,7 +1557,7 @@ private struct ChatSessionSelector: View {
         if let modeID = model.effectiveModeID, modeID != model.selectedEngine?.defaultModeID {
             parts.append(model.selectedModeLabel)
         }
-        return parts.joined(separator: " · ")
+        return parts
     }
 
     private func isDefaultish(_ label: String) -> Bool {
@@ -2042,22 +2078,21 @@ private struct ChatQueuedMessagesButton: View {
             // as one family. Accent rather than that capsule's orange, which
             // this app spends on "something needs fixing" and a queue is not
             // that.
-            Text(pillText)
-                .appFont(.callout)
-                .lineLimit(1)
-                .foregroundStyle(.tint)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().stroke(.tint.opacity(0.35)))
-                // Restores the height the row's other controls claim, so the
-                // badge reads smaller than them without being harder to hit.
-                .padding(.vertical, 3)
-                .contentShape(Rectangle())
+            //
+            // In a narrow composer the count stands alone, as Mail's does.
+            ViewThatFits(in: .horizontal) {
+                badge(pillText)
+                badge("\(model.queuedMessages.count)")
+            }
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        // Sized ahead of the session pill, which steps down first: while a
+        // turn runs, the queue is the state worth reading.
+        .layoutPriority(2)
         .help("Messages waiting for this turn to finish")
+        // A fixed name, so the count is announced once, as the value: the
+        // compact badge shows only the digit.
+        .accessibilityLabel("Queued messages")
         .accessibilityIdentifier(AccessibilityID.chatQueuedMessages)
         // The count as a value, not just as the label's text: it is the one
         // thing about this control worth asserting, and a label derived from a
@@ -2073,6 +2108,21 @@ private struct ChatQueuedMessagesButton: View {
     private var pillText: String {
         let count = model.queuedMessages.count
         return count == 1 ? "1 queued" : "\(count) queued"
+    }
+
+    private func badge(_ text: String) -> some View {
+        Text(text)
+            .appFont(.callout)
+            .lineLimit(1)
+            .foregroundStyle(.tint)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(.tint.opacity(0.35)))
+            // Restores the height the row's other controls claim, so the
+            // badge reads smaller than them without being harder to hit.
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
     }
 
     private var popoverContent: some View {
@@ -2207,15 +2257,18 @@ private struct ChatQueuedMessagesButton: View {
 
 private struct ChatLandingPill: View {
     let systemImage: String
-    let text: String
+    /// Nil draws the glyph and chevron alone.
+    let text: String?
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: systemImage)
                 .font(.system(size: 12))
-            Text(text)
-                .appFont(.callout)
-                .lineLimit(1)
+            if let text {
+                Text(text)
+                    .appFont(.callout)
+                    .lineLimit(1)
+            }
             Image(systemName: "chevron.down")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.tertiary)
