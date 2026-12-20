@@ -199,6 +199,32 @@ Other harnesses:
   `scripts/performance/measure-switch-memory.sh <cache-capacity> <output-dir>`
   reads the app's footprint after `chat.measure-switch-cache-memory`. Compare
   capacities on the same build.
+- **Rust builds.** Focused test compilation, executable builds, and target
+  size respond differently to crate boundaries, so each is its own metric.
+  `scripts/performance/measure-rust-build.py --run-prefix <name> --baseline
+  <rev> [--feature <rev>] [--mixed]` checks each revision out into a
+  disposable worktree with its own target, then runs the fixed step sequence
+  in `scripts/performance/rust_build_support.py` with `cargo --timings`:
+  fresh and no-op executable builds, first and no-op focused test
+  compilation, the focused test run, and builds and test compilation after
+  controlled edits to Git code and, separately, to transport code. `--mixed`
+  adds the test fixtures and workspace unit tests to the same target. With
+  `--feature`, baseline and feature trials alternate as matched pairs.
+  Results default to the main checkout's `.build/performance/rust-builds`, so
+  they outlive the measured worktree. Each target is deleted once its disk
+  usage, counting hard-linked files once, is recorded.
+  A trial is invalid when a command fails, another tree runs `cargo` or
+  `rustc`, a compiler wrapper is set, power is on battery or throttled, the
+  source is dirty, or the focused run fails, runs no tests, or runs a
+  different number than it listed. `scripts/performance/summarize-rust-builds.py`
+  aggregates only valid trials, and compares two groups only when every valid
+  trial shares the method version, toolchain, machine, profile, and
+  normalized test names, and each group has at least three. A change is
+  material when the medians differ by at least 10% and the trial ranges do
+  not overlap; a spread above 20% of the median is reported as noisy. Near
+  the threshold, rerun with `--trials 5` rather than changing the rule. A
+  change that moves the focused tests or an edited file into another crate
+  updates the selection and edit candidates in the same change.
 
 ## 8. Evidence contract
 
