@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 git diff --cached --check
 ./scripts/check-migrations.sh --staged
+./scripts/check-secrets.sh --staged
 check_docs=0
 while IFS= read -r -d '' path; do
   case "$path" in

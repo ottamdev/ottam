@@ -22,7 +22,8 @@ class Workflows(unittest.TestCase):
         for directory in ("scripts/lib", ".githooks", "backend", "bin"):
             (self.root / directory).mkdir(parents=True)
         for name in ("test-app.sh", "test-rust-core.sh", "prune-rust-target.sh",
-                     "check-migrations.sh", "install-git-hooks.sh", "lib/xcode-developer-dir.sh"):
+                     "check-migrations.sh", "check-secrets.sh", "lib/check_secrets.py",
+                     "install-git-hooks.sh", "lib/xcode-developer-dir.sh"):
             shutil.copy2(ROOT / "scripts" / name, self.root / "scripts" / name)
         shutil.copy2(ROOT / ".githooks/pre-commit", self.root / ".githooks/pre-commit")
         self.env = dict(os.environ, PATH=str(self.root / "bin") + ":" + os.environ["PATH"])
@@ -304,6 +305,101 @@ class Workflows(unittest.TestCase):
                       self.run_cmd("scripts/check-migrations.sh", "HEAD~2", "HEAD", status=1))
         self.run_cmd("scripts/check-migrations.sh", "HEAD~3", "HEAD")
         self.run_cmd("scripts/check-migrations.sh", "HEAD~1", "HEAD")
+
+    def test_secrets_are_refused(self):
+        self.env.pop("DEVELOPER_DIR", None)
+        self.run_cmd("git", "init", "-q")
+        self.run_cmd("git", "config", "user.name", "Contract Test")
+        self.run_cmd("git", "config", "user.email", "test@example.invalid")
+        self.run_cmd("git", "config", "commit.gpgsign", "false")
+        self.run_cmd("git", "commit", "-q", "--allow-empty", "-m", "base")
+        self.run_cmd("scripts/install-git-hooks.sh")
+        # Built by concatenation so this file holds no matching token.
+        token = "gh" + "p_" + "A1b2C3d4" * 5
+        (self.root / "config.txt").write_text("clean\nkey = " + token + "\n")
+        self.run_cmd("git", "add", "config.txt")
+        output = self.run_cmd("git", "commit", "-qm", "leak", status=1)
+        self.assertIn("config.txt:2: GitHub token", output)
+        self.assertNotIn(token, output)
+        # The allow marker counts only in test files.
+        allowed = "key = " + token + "  # secret-scan: allow\n"
+        (self.root / "config.txt").write_text(allowed)
+        self.run_cmd("git", "add", "config.txt")
+        self.assertIn("config.txt:1: GitHub token",
+                      self.run_cmd("git", "commit", "-qm", "marked", status=1))
+        self.run_cmd("git", "rm", "-qf", "--cached", "config.txt")
+        (self.root / "config.txt").unlink()
+        (self.root / "tests").mkdir()
+        (self.root / "tests/fixture.txt").write_text(allowed)
+        self.run_cmd("git", "add", "tests/fixture.txt")
+        self.run_cmd("git", "commit", "-qm", "fixture")
+        (self.root / ".credentials.json").write_text("{}\n")
+        self.run_cmd("git", "add", "-f", ".credentials.json")
+        self.assertIn(".credentials.json: credentials file",
+                      self.run_cmd("git", "commit", "-qm", "creds", status=1))
+        self.run_cmd("git", "rm", "-q", "--cached", ".credentials.json")
+        (self.root / ".env").write_text("NAME=value\n")
+        self.run_cmd("git", "add", "-f", ".env")
+        self.assertIn(".env: environment file", self.run_cmd("git", "commit", "-qm", "env", status=1))
+        self.run_cmd("git", "rm", "-q", "--cached", ".env")
+        (self.root / ".env.example").write_text("NAME=\n")
+        self.run_cmd("git", "add", "-f", ".env.example")
+        self.run_cmd("git", "commit", "-qm", "example")
+        # CI checks the range, so a hook bypass is still caught.
+        (self.root / "notes.txt").write_text("-----BEGIN OPENSSH " + "PRIVATE KEY-----\n")
+        self.run_cmd("git", "add", "notes.txt")
+        self.run_cmd("git", "commit", "-qm", "bypass", "--no-verify")
+        self.assertIn("notes.txt:1: private key block",
+                      self.run_cmd("scripts/check-secrets.sh", "HEAD~1", "HEAD", status=1))
+        self.run_cmd("scripts/check-secrets.sh", "HEAD~2", "HEAD~1")
+
+    def test_secret_scan_survives_git_config_and_odd_input(self):
+        self.env.pop("DEVELOPER_DIR", None)
+        self.run_cmd("git", "init", "-q")
+        self.run_cmd("git", "config", "user.name", "Contract Test")
+        self.run_cmd("git", "config", "user.email", "test@example.invalid")
+        self.run_cmd("git", "config", "commit.gpgsign", "false")
+        (self.root / "config").symlink_to("elsewhere")
+        self.run_cmd("git", "add", "config")
+        self.run_cmd("git", "commit", "-qm", "base")
+        token = "gh" + "p_" + "A1b2C3d4" * 5
+
+        def refused(path, expected):
+            self.run_cmd("git", "add", "-f", "--", path)
+            output = self.run_cmd("scripts/check-secrets.sh", "--staged", status=1)
+            self.assertIn(expected, output)
+            self.assertNotIn(token, output)
+            self.run_cmd("git", "reset", "-q")
+            (self.root / path).unlink()
+
+        (self.root / "plain.txt").write_text(token + "\n")
+        for setting in ("diff.noprefix", "diff.mnemonicPrefix"):
+            self.run_cmd("git", "config", setting, "true")
+            self.run_cmd("git", "add", "plain.txt")
+            self.assertIn("plain.txt:1: GitHub token",
+                          self.run_cmd("scripts/check-secrets.sh", "--staged", status=1))
+            self.run_cmd("git", "config", "--unset", setting)
+        self.run_cmd("git", "reset", "-q")
+        (self.root / "plain.txt").unlink()
+        # Quoted names: non-ASCII, and a double quote git always escapes.
+        (self.root / "é.txt").write_text(token + "\n")
+        refused("é.txt", "é.txt:1: GitHub token")
+        (self.root / 'say "hi".txt').write_text(token + "\n")
+        refused('say "hi".txt', 'say "hi".txt:1: GitHub token')
+        # An added line reading like a file header must not end the file.
+        (self.root / "notes.md").write_text("++ b/x\n--- a/y\n" + token + "\n")
+        refused("notes.md", "notes.md:3: GitHub token")
+        # Binary and empty files have no content header; names still count.
+        (self.root / "cert.p12").write_bytes(b"\0\1binary")
+        refused("cert.p12", "cert.p12: key or certificate bundle")
+        (self.root / ".env").write_text("")
+        refused(".env", ".env: environment file")
+        # A symlink replaced by a file is a type change.
+        (self.root / "config").unlink()
+        (self.root / "config").write_text(token + "\n")
+        self.run_cmd("git", "add", "config")
+        self.assertIn("config:1: GitHub token",
+                      self.run_cmd("scripts/check-secrets.sh", "--staged", status=1))
 
 
 if __name__ == "__main__":
