@@ -9604,6 +9604,101 @@ async fn a_child_wakes_its_parent_five_times_until_the_user_writes() {
     harness.bridge.shutdown().await;
 }
 
+/// A child's note posted before its fifth wake-up counted, and delivered
+/// after, waits for the user: the cap is decided when the note is
+/// delivered, not only when it is posted.
+#[tokio::test]
+async fn a_note_delivered_after_its_child_reached_the_cap_waits_for_the_user() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    let tools = harness.bridge.ottam_tools();
+    for wake_up in 2..=5 {
+        tools
+            .message_child(harness.caller(), child.0.clone(), "Again".into())
+            .await
+            .expect("sends");
+        harness.wait_for_ended_runs(&parent, wake_up + 1).await;
+    }
+    // As `message_parent` posts it when it read the cap before the fifth
+    // wake-up counted.
+    let note = ottam_protocol::DelegationNote {
+        child_conversation_id: child.clone(),
+        child_name: "review-bot".into(),
+        kind: ottam_protocol::DelegationNoteKind::ChildMessage,
+        state: ottam_protocol::DelegationNoteState::Completed,
+        excerpt: "One more thing".into(),
+        waits_for_user: false,
+        deferred: false,
+        run_id: None,
+        stop_cause: None,
+    };
+    harness
+        .env
+        .chat
+        .post_note(&parent, &note, "One more thing".into(), false)
+        .await
+        .expect("posts");
+    let coordinator = Arc::clone(&harness.bridge.conversation);
+    assert!(coordinator
+        .deliver_waiting(&harness.env.chat, &parent)
+        .await
+        .is_none());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(harness.runs_of(&parent).await.len(), 6);
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+    harness.bridge.shutdown().await;
+}
+
+/// Stopping a parent's turn holds the messages it queued for a working
+/// child: the child's turn ending does not deliver them.
+#[tokio::test]
+async fn stopping_a_parent_holds_the_messages_it_queued_for_its_children() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    let (_, delivery) = harness
+        .bridge
+        .ottam_tools()
+        .message_child(harness.caller(), child.0.clone(), "Also this".into())
+        .await
+        .expect("queues");
+    assert_eq!(delivery, crate::orchestration::Delivery::AtTurnEnd);
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    harness.wait_for_ended_runs(&child, 1).await;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&child)
+        .await
+        .expect("reads notes");
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+    // As the child's turn ending on its own before Stop reached it would.
+    let coordinator = Arc::clone(&harness.bridge.conversation);
+    assert!(coordinator
+        .deliver_waiting(&harness.env.chat, &child)
+        .await
+        .is_none());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(harness.runs_of(&child).await.len(), 1);
+    harness.bridge.shutdown().await;
+}
+
 // Quieter push-back (docs/architecture/backend/mcp.md § Deferred Reports).
 
 impl ContinuityHarness {
@@ -10254,6 +10349,37 @@ impl ContinuityHarness {
         }
         state
     }
+
+    /// With a command waiting on the parent's `starting` lock behind
+    /// `held`, stops the parent's `run`: the turn ends, but Stop's cascade
+    /// waits for the command until `held` is released.
+    async fn stop_while_held<G>(&self, run: &ConversationRunID, held: G) {
+        let parent = &self.conversation_id;
+        let coordinator = &self.bridge.conversation;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while coordinator.delegation_start_contenders(parent) < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the command waits to start");
+        let mut stop = Box::pin(
+            self.bridge
+                .cancel_conversation_run(&self.env.chat, parent, run),
+        );
+        tokio::select! {
+            _ = &mut stop => panic!("Stop's cascade went ahead of the command"),
+            _ = self.env.wait_for_terminal(parent, run) => {}
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut stop)
+                .await
+                .is_err(),
+            "Stop's cascade waits for the command in flight"
+        );
+        drop(held);
+        stop.await.expect("stops the turn");
+    }
 }
 
 /// A delegated child is refused every parent's command, and a conversation
@@ -10397,22 +10523,7 @@ async fn a_delegate_whose_turn_stops_meanwhile_starts_nothing() {
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while coordinator.delegation_start_contenders(&parent) < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the call waits to start its child");
-    let stop = harness
-        .bridge
-        .cancel_conversation_run(&harness.env.chat, &parent, &run);
-    let release = async {
-        harness.env.wait_for_terminal(&parent, &run).await;
-        drop(held);
-    };
-    let (stopped, ()) = tokio::join!(stop, release);
-    stopped.expect("stops the turn");
+    harness.stop_while_held(&run, held).await;
     let refused = call
         .await
         .expect("the call finishes")
@@ -10423,6 +10534,39 @@ async fn a_delegate_whose_turn_stops_meanwhile_starts_nothing() {
         "Your turn ended before the delegated agent started, so nothing was started."
     );
     assert!(harness.child_ids().await.is_empty());
+    harness.bridge.shutdown().await;
+}
+
+/// A `message_child` admitted while its turn ran, whose turn the user
+/// stops before the message is sent, sends nothing and wakes no child.
+#[tokio::test]
+async fn a_message_whose_turn_stops_meanwhile_sends_nothing() {
+    use crate::orchestration::RefusalKind;
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    let before = harness.delegation_state(&[&child]).await;
+    let (run, caller) = harness.held_parent_turn().await;
+    let coordinator = Arc::clone(&harness.bridge.conversation);
+    let held = coordinator.hold_delegation_starts(&parent).await;
+    let tools = harness.bridge.ottam_tools();
+    let to = child.0.clone();
+    let call =
+        tokio::spawn(async move { tools.message_child(caller, to, "Also this".into()).await });
+    harness.stop_while_held(&run, held).await;
+    let refused = call
+        .await
+        .expect("the call finishes")
+        .expect_err("its turn ended");
+    assert_eq!(refused.kind, RefusalKind::StaleTurn);
+    assert_eq!(
+        refused.message,
+        "Your turn ended before the message was sent, so nothing was sent."
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(harness.delegation_state(&[&child]).await, before);
     harness.bridge.shutdown().await;
 }
 
@@ -10760,6 +10904,11 @@ enum Meanwhile {
     Commit(PathBuf),
     /// The user starts the child working.
     UserRun,
+    /// The parent's agent messages the child.
+    MessageChild,
+    /// The user deletes the parent, keeping its children, on the
+    /// dispatcher the removal waits on.
+    DeleteParent,
 }
 
 /// A parent on a git project that may delegate into worktrees, with a
@@ -10769,6 +10918,9 @@ struct WorktreeDelegation {
     server: crate::server::AgentServer,
     commands: tokio::sync::mpsc::UnboundedReceiver<crate::server::worktrees::WorktreeCommand>,
     primary: PathBuf,
+    /// What a [`Meanwhile`] that calls delegation got, read once the
+    /// removal answers.
+    meanwhile: Option<Result<(), String>>,
     _repo: TempDir,
     _outbound: tokio::sync::mpsc::UnboundedReceiver<crate::server::outbound::OutboundFrame>,
 }
@@ -10915,6 +11067,7 @@ async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
         server,
         commands,
         primary,
+        meanwhile: None,
         _repo: repo,
         _outbound: outbound_rx,
     }
@@ -10989,6 +11142,41 @@ impl WorktreeDelegation {
                                 )
                                 .await
                                 .expect("the user's run starts");
+                        }
+                        Some(Meanwhile::MessageChild) => {
+                            let messaged = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                self.message_child(child, "One more thing"),
+                            )
+                            .await;
+                            self.meanwhile = Some(match messaged {
+                                Ok(Ok(delivery)) => Err(format!("delivered: {delivery:?}")),
+                                Ok(Err(refused))
+                                    if refused.contains("its worktree is being removed") =>
+                                {
+                                    Ok(())
+                                }
+                                Ok(Err(refused)) => Err(refused),
+                                Err(_) => Err("the message waited on the removal".to_owned()),
+                            });
+                        }
+                        Some(Meanwhile::DeleteParent) => {
+                            let deleted = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                self.harness.bridge.delete_conversation_with_children(
+                                    &self.harness.env.chat,
+                                    &self.harness.env.workspace_id,
+                                    &self.harness.conversation_id,
+                                    ottam_protocol::ConversationDeleteChildren::Keep,
+                                    None,
+                                ),
+                            )
+                            .await;
+                            self.meanwhile = Some(match deleted {
+                                Ok(Ok(_)) => Ok(()),
+                                Ok(Err(error)) => Err(error.message),
+                                Err(_) => Err("the delete waited on the removal".to_owned()),
+                            });
                         }
                         Some(Meanwhile::Nothing) | None => {}
                     }
@@ -11318,6 +11506,31 @@ async fn removable_child(fixture: &WorktreeDelegation) -> (ConversationID, PathB
         .await;
     let checkout = PathBuf::from(fixture.root(&child).await.canonical_path);
     (child, checkout)
+}
+
+/// A removal waiting on the dispatcher holds no delegation lock: a delete
+/// on the dispatcher finishes, and `message_child` is refused rather than
+/// starting the child in a folder being removed.
+#[tokio::test]
+async fn a_removal_waiting_on_the_dispatcher_blocks_no_delete() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    let removed = fixture.remove_after(&child, Meanwhile::MessageChild).await;
+    let messaged = fixture.meanwhile.take();
+    let runs = fixture.harness.runs_of(&child).await.len();
+    fixture.harness.bridge.shutdown().await;
+    removed.expect("removes");
+    assert_eq!(messaged, Some(Ok(())));
+    assert_eq!(runs, 1);
+
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    let _ = fixture.remove_after(&child, Meanwhile::DeleteParent).await;
+    let deleted = fixture.meanwhile.take();
+    let children = fixture.harness.child_ids().await;
+    fixture.harness.bridge.shutdown().await;
+    assert_eq!(deleted, Some(Ok(())));
+    assert!(children.is_empty());
 }
 
 /// What changes after delegation's checks still counts: Git refuses a file

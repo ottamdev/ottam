@@ -311,6 +311,10 @@ tasks share (2026-12-13).
   agent's check is the only safeguard, and a file can be saved after it.
   The dispatcher checks the child is idle (user runs start there too) and
   reserves the worktree against runs, new conversations and other removals.
+  The removal holds the parent's delegation lock only while the agent's
+  check runs, and lets go before it waits on the dispatcher, where a delete
+  takes that lock; until the dispatcher answers, `message_child` to the
+  child is refused.
   Under the worktree's HEAD lock, held until the folder is gone, the parent's
   HEAD must still contain the branch tip and the worktree's HEAD, so a
   commit made after the agent's check refuses the removal. The parent's HEAD
@@ -342,7 +346,8 @@ arrives (notes go before its text), or the user presses Continue
 (`conversation.continueDelegation`). `message_parent` wakes an idle parent
 even while other children work. After `MAX_WAKE_UPS` automatic follow-ups in
 a row caused by one child since the user's last message, that child's notes
-wait for the user and the chat says so.
+wait for the user and the chat says so; the cap is checked again at delivery,
+so a note posted just before the count was reached waits too.
 
 The delivery is a core-written `session/prompt` marked as from Ottam; the
 agent sees a user turn that counts toward context and replays as user text.
@@ -362,10 +367,12 @@ wake count, and a working parent refuses with `conversationBusy`.
 
 ### Stopping, Approvals And Modes
 
-Stop on a parent's turn cancels its children's running runs; a turn that
-simply ends stops none. At quit, children's interrupted turns are not resumed
-and their notes wait for the user. `ConversationDeleteParams.children` is
-`keep` (default; children become top-level) or `delete`.
+Stop on a parent's turn cancels its children's running runs, and the
+messages it queued for them wait for the user; a turn that simply ends stops
+none. At quit, children's interrupted turns are not resumed and their notes
+wait for the user. `ConversationDeleteParams.children` is `keep` (default;
+children become top-level) or `delete`; a delete waits for a `delegate` in
+flight, so that child is kept or deleted with the rest.
 
 At creation a child copies the parent's auto-approval; afterwards the setting
 is the child's own, and core never changes a child's mode. A child created in

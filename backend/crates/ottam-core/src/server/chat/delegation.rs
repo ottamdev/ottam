@@ -340,19 +340,43 @@ impl ChatService {
         &self,
         notes: &[WaitingNote],
     ) -> Result<(), CoreError> {
+        self.rewrite_notes(notes, "conversation.undeferNotes", |note| DelegationNote {
+            deferred: false,
+            ..note
+        })
+        .await
+    }
+
+    /// These notes stop waking anyone and wait for the user, as a capped
+    /// child's or a stopped parent's do.
+    pub(in crate::server) async fn hold_notes_for_user(
+        &self,
+        notes: &[WaitingNote],
+    ) -> Result<(), CoreError> {
+        self.rewrite_notes(notes, "conversation.holdNotesForUser", |note| {
+            DelegationNote {
+                waits_for_user: true,
+                ..note
+            }
+        })
+        .await
+    }
+
+    async fn rewrite_notes(
+        &self,
+        notes: &[WaitingNote],
+        operation: &'static str,
+        rewrite: impl Fn(DelegationNote) -> DelegationNote,
+    ) -> Result<(), CoreError> {
         let mut updates = Vec::with_capacity(notes.len());
         for waiting in notes {
             let id = ConversationMessageId::try_from(waiting.message_id.0.clone())?;
-            let note = DelegationNote {
-                deferred: false,
-                ..waiting.note.clone()
-            };
-            let json = serde_json::to_string(&note)
+            let json = serde_json::to_string(&rewrite(waiting.note.clone()))
                 .map_err(|_| CoreError::new("noteUnavailable", "the note could not be stored"))?;
             updates.push((id, json));
         }
         self.database
-            .run("conversation.undeferNotes", move |connection| {
+            .run(operation, move |connection| {
                 ConversationRepository::set_note_json(connection, &updates)
             })
             .await

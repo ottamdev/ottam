@@ -193,6 +193,10 @@ pub(in crate::server::agents) struct Delegation {
     /// Children's runs stopped because their parent's turn was: their notes
     /// wait for the user.
     stopped_with_parent: StdMutex<HashSet<ConversationRunID>>,
+    /// Children whose worktree a parent's removal hands the dispatcher. The
+    /// removal lets go of `starting` while it waits, so `message_child`
+    /// reads this instead.
+    removing_worktrees: StdMutex<HashSet<ConversationID>>,
     /// Children's runs their parent's agent stopped with `stop_child`: their
     /// notes are only a record, since the parent asked.
     stopped_by_parent_agent: StdMutex<HashSet<ConversationRunID>>,
@@ -221,6 +225,12 @@ impl Delegation {
 
     fn stopped_with_parent(&self) -> std::sync::MutexGuard<'_, HashSet<ConversationRunID>> {
         self.stopped_with_parent
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn removing_worktrees(&self) -> std::sync::MutexGuard<'_, HashSet<ConversationID>> {
+        self.removing_worktrees
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -430,6 +440,29 @@ async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> Strin
     report
 }
 
+/// A child marked in [`Delegation::removing_worktrees`] until dropped, so a
+/// removal that fails or is cancelled leaves no mark.
+struct RemovingWorktree<'a> {
+    delegation: &'a Delegation,
+    child: ConversationID,
+}
+
+impl<'a> RemovingWorktree<'a> {
+    fn mark(delegation: &'a Delegation, child: &ConversationID) -> Self {
+        delegation.removing_worktrees().insert(child.clone());
+        Self {
+            delegation,
+            child: child.clone(),
+        }
+    }
+}
+
+impl Drop for RemovingWorktree<'_> {
+    fn drop(&mut self) {
+        self.delegation.removing_worktrees().remove(&self.child);
+    }
+}
+
 /// The turn an agent's call came from, as core tracks its session's runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CallerTurn {
@@ -495,6 +528,19 @@ impl ConversationRunCoordinator {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(parent)
             .map_or(0, |lock| Arc::strong_count(lock) - 1)
+    }
+
+    /// Delivers `conversation`'s waiting notes as a run's end or a posted
+    /// note would, returning the run that carries them.
+    #[cfg(test)]
+    pub(in crate::server::agents) async fn deliver_waiting(
+        self: &Arc<Self>,
+        chat: &ChatService,
+        conversation: &ConversationID,
+    ) -> Option<ConversationRunSummary> {
+        self.try_deliver(chat, conversation)
+            .await
+            .expect("delivers")
     }
 
     /// The agent commands, as the proxy's `ottam` path calls them.
@@ -1033,25 +1079,19 @@ impl ConversationRunCoordinator {
         caller: AgentCaller,
         command: Delegate,
     ) -> Result<ChildName, Refusal> {
+        // The turn is read before anything awaits, so a Stop that lands
+        // during the lookups below still counts against this call.
+        let admitted = self.callers_turn(&caller).await;
         let chat = self
             .parent_chat(&caller, "Ottam cannot delegate right now")
             .await?;
         let parent = caller.conversation_id.clone();
-        let admitted = self.callers_turn(&caller).await;
         // Outside the lock: reading an agent's choices may wait on a probe.
         let target = self
             .delegation_target(&chat, &caller, &command.target)
             .await
             .map_err(|message| Refusal::new(RefusalKind::UnknownTarget, message))?;
         let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
-        // A turn stopped meanwhile, a probe's wait included, has no one to
-        // start a child for.
-        self.refuse_if_stale(
-            &caller,
-            &admitted,
-            "Your turn ended before the delegated agent started, so nothing was started.",
-        )
-        .await?;
         let Delegate {
             title,
             prompt,
@@ -1126,6 +1166,15 @@ impl ConversationRunCoordinator {
             _ => WorkingRootSelection::WorkspaceFiles,
         };
         let task_name = task_title(title.as_deref(), &prompt);
+        // Checked last before the first write, the checkout or the child: a
+        // turn stopped meanwhile, a probe's or a lookup's wait included, has
+        // no one to start a child for.
+        self.refuse_if_stale(
+            &caller,
+            &admitted,
+            "Your turn ended before the delegated agent started, so nothing was started.",
+        )
+        .await?;
         // Last before the child is recorded, so a refusal above leaves no
         // checkout to undo.
         let checkout = if isolated {
@@ -1506,8 +1555,9 @@ impl ConversationRunCoordinator {
         let kept = |message: String| Refusal::new(RefusalKind::Worktree, message);
         let parent = caller.conversation_id.clone();
         // With `delegate` and `message_child`, so neither starts this child
-        // while its worktree is checked and removed.
-        let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
+        // while its worktree is checked. It is let go before the dispatcher
+        // is asked, since a delete waits on it there.
+        let starting = super::lock_conversation(&self.delegation.starting, &parent).await;
         let child = Self::resolve_child(&chat, &parent, &child).await?;
         let name = format!("{} ({})", child.name, child.conversation_id.0);
         let Some(root) = Self::own_worktree(&chat, &parent, &child.conversation_id).await else {
@@ -1596,6 +1646,10 @@ impl ConversationRunCoordinator {
                 "Ottam could not tell which worktree {name} works in."
             )));
         };
+        // Marked before the lock goes, so `message_child` refuses this child
+        // until the removal answers.
+        let _removing = RemovingWorktree::mark(&self.delegation, &child.conversation_id);
+        drop(starting);
         let removal = host
             .remove_sole(SoleRemoval {
                 workspace_id: caller.workspace_id.clone(),
@@ -1711,16 +1765,30 @@ impl ConversationRunCoordinator {
         child: String,
         message: String,
     ) -> Result<(ChildName, Delivery), Refusal> {
+        let admitted = self.callers_turn(&caller).await;
         let chat = self
             .parent_chat(&caller, "Ottam cannot send messages right now")
             .await?;
         let parent = caller.conversation_id.clone();
-        let admitted = self.callers_turn(&caller).await;
         let child = Self::resolve_child(&chat, &parent, &child).await?;
         // Waking an idle child counts against the cap as delegating does.
-        // Held before the worktree is read, so a removal in progress
-        // finishes first and this refuses instead of storing the message.
+        // Held before the worktree is read, so a removal still checking
+        // finishes first; one waiting on the dispatcher is marked, and this
+        // refuses instead of storing the message.
         let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
+        if self
+            .delegation
+            .removing_worktrees()
+            .contains(&child.conversation_id)
+        {
+            return Err(Refusal::new(
+                RefusalKind::Worktree,
+                format!(
+                    "{} ({}) cannot work now: its worktree is being removed.",
+                    child.name, child.conversation_id.0
+                ),
+            ));
+        }
         if let Some(root) = Self::own_worktree(&chat, &parent, &child.conversation_id).await {
             if root.availability != WorkingRootAvailability::Available {
                 let branch = root
@@ -1747,12 +1815,6 @@ impl ConversationRunCoordinator {
                 ));
             }
         }
-        self.refuse_if_stale(
-            &caller,
-            &admitted,
-            "Your turn ended before the message was sent, so nothing was sent.",
-        )
-        .await?;
         if !self.is_working(&child.conversation_id).await {
             let working = self
                 .working_children(&chat, &parent)
@@ -1781,6 +1843,12 @@ impl ConversationRunCoordinator {
             run_id: None,
             stop_cause: None,
         };
+        self.refuse_if_stale(
+            &caller,
+            &admitted,
+            "Your turn ended before the message was sent, so nothing was sent.",
+        )
+        .await?;
         chat.post_note(&child.conversation_id, &note, message, false)
             .await
             .map_err(failed)?;
@@ -1955,6 +2023,14 @@ impl ConversationRunCoordinator {
             .get(parent)
             .and_then(|counts| counts.get(child))
             .is_some_and(|count| *count >= MAX_WAKE_UPS)
+    }
+
+    /// Whether `note` would wake `parent` past its child's cap. Deferred
+    /// reports wake no one, and a parent's messages are not capped.
+    fn past_wake_cap(&self, parent: &ConversationID, note: &DelegationNote) -> bool {
+        !note.deferred
+            && note.kind != DelegationNoteKind::ParentMessage
+            && self.wake_ups_capped(parent, &note.child_conversation_id)
     }
 
     /// The status block a core-written follow-up ends with.
@@ -2463,6 +2539,15 @@ impl ConversationRunCoordinator {
             return Ok(None);
         }
         let notes = Self::wake_notes(chat, parent).await?;
+        // A child can reach its cap between posting a note and this
+        // delivery (another follow-up counted meanwhile); the cap is decided
+        // here, under the lock, so its note waits for the user after all.
+        let (capped, notes): (Vec<_>, Vec<_>) = notes
+            .into_iter()
+            .partition(|waiting| self.past_wake_cap(parent, &waiting.note));
+        if !capped.is_empty() {
+            chat.hold_notes_for_user(&capped).await?;
+        }
         // Deferred reports ride along but wake no one.
         if notes.iter().all(|waiting| waiting.note.deferred) {
             return Ok(None);
@@ -2647,10 +2732,13 @@ impl ConversationRunCoordinator {
         children: ChildrenOnDelete,
         confirmed: Option<&[ottam_protocol::ProjectSourceID]>,
     ) -> Result<(ConversationDeleteResult, Vec<ReleasedWorktree>), CoreError> {
-        // The check and the deletes share this list: a child delegated after
-        // it is not deleted, so its worktree is not released. No lock is
-        // taken, since a parent's worktree removal holds the delegation lock
-        // while it waits on the dispatcher this runs on.
+        // Waits for a `delegate` in flight, whose child is then listed here
+        // rather than started after its parent is gone. A parent's worktree
+        // removal lets go of this lock before it waits on the dispatcher this
+        // runs on, so the two never wait on each other. The check and the
+        // deletes share this list: a child delegated after it is not
+        // deleted, so its worktree is not released.
+        let _starting = super::lock_conversation(&self.delegation.starting, conversation).await;
         let delegated = chat.children(conversation).await?;
         if let Some(confirmed) = confirmed {
             let mut deleted = vec![conversation.clone()];
@@ -2728,6 +2816,11 @@ impl ConversationRunCoordinator {
             return;
         };
         for child in children {
+            // Messages the stopped turn queued for a child wait for the
+            // user too: a child turn that ends on its own meanwhile would
+            // otherwise wake on them.
+            self.hold_parent_messages(chat, &child.conversation_id)
+                .await;
             let run_id = self.active_run_id(&child.conversation_id).await;
             let Some(run_id) = run_id else {
                 continue;
@@ -2742,6 +2835,28 @@ impl ConversationRunCoordinator {
                 self.delegation.stopped_with_parent().remove(&run_id);
                 tracing::warn!(kind = error.kind, "a delegated child was not stopped");
             }
+        }
+    }
+
+    /// Holds `child`'s waiting messages from its parent for the user, under
+    /// the lock a delivery takes, so none is in a follow-up meanwhile.
+    async fn hold_parent_messages(&self, chat: &ChatService, child: &ConversationID) {
+        let _delivering = super::lock_conversation(&self.delegation.delivering, child).await;
+        let queued: Vec<WaitingNote> = match Self::wake_notes(chat, child).await {
+            Ok(notes) => notes
+                .into_iter()
+                .filter(|waiting| waiting.note.kind == DelegationNoteKind::ParentMessage)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(kind = error.kind, "a child's queued messages were not read");
+                return;
+            }
+        };
+        if queued.is_empty() {
+            return;
+        }
+        if let Err(error) = chat.hold_notes_for_user(&queued).await {
+            tracing::warn!(kind = error.kind, "a child's queued messages were not held");
         }
     }
 }
