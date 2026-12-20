@@ -28,7 +28,8 @@ with /Users/user, the managed home with /ottam/home (other scratch agent
 state with /ottam/agents), and account values with placeholders: the
 fields named in SECRET_KEYS, and any copy of their values elsewhere as a
 whole word. A leak check then refuses to write if any real value survives,
-and email-shaped tokens left in the text are listed for review.
+in a frame or in a streamed message joined from its chunks, and
+email-shaped tokens left in the text are listed for review.
 `--compare` prints what the old fixture covered that the new one does not;
 name any gap in the pull request. `--model` selects a model other than the
 agent's default, for a default that can't play the scenario; name it in the
@@ -109,8 +110,10 @@ SCENARIOS = {
         "files": REPO_FILES,
         "drop_updates": PRIVATE_UPDATES,
         "sessions": [{
+            # Codex links the file it edited, streaming the scratch
+            # workspace in pieces the scrubber cannot replace.
             "prompts": [f"{LISTING} Then use apply_patch (not the shell) {APPEND}. "
-                        "Keep your reply to one sentence."],
+                        "Keep your reply to one sentence, with no file links or paths."],
         }],
     },
     "omp": {
@@ -149,8 +152,8 @@ SCENARIOS = {
         "sessions": [{
             # Default asks before edits and commands.
             "mode": "default",
-            # agy links the files it touched, and a link names the scratch
-            # workspace in pieces the leak check cannot see.
+            # agy links the files it touched, and a link streams the scratch
+            # workspace in pieces the scrubber cannot replace.
             "prompts": [f"{LISTING} Then use your edit tool (not the shell) {APPEND}. "
                         "Keep your reply to one sentence, with no file links or paths."],
         }],
@@ -412,6 +415,20 @@ def leaks(rendered: str, needles: dict) -> list[str]:
         return bool(needle) and needle in rendered
 
     return sorted(kind for kind, needle in needles.items() if present(needle))
+
+
+def streamed_text(frames: list) -> str:
+    """Each streamed message joined from its chunks, one per line. An adapter
+    may stream a path a token at a time, so no single string holds it."""
+    joined: dict[tuple, str] = {}
+    for frame in frames:
+        params = frame.get("params") if isinstance(frame, dict) else None
+        update = params.get("update") if isinstance(params, dict) else None
+        content = update.get("content") if isinstance(update, dict) else None
+        if isinstance(content, dict) and isinstance(content.get("text"), str):
+            key = (params.get("sessionId"), update.get("sessionUpdate"), update.get("messageId"))
+            joined[key] = joined.get(key, "") + content["text"]
+    return "\n".join(joined.values())
 
 
 def render(frames: list) -> str:
@@ -705,7 +722,7 @@ def main() -> int:
                    "node": node and os.path.realpath(node), "temp": "/var/folders/"}
         needles.update({f"account value {i}": whole_word(value)
                         for i, value in enumerate(sorted(hidden))})
-        found = leaks(rendered, needles)
+        found = leaks(rendered + streamed_text(scrubbed), needles)
         if found:
             fail(f"refusing to write: still contains {', '.join(found)}")
     finally:

@@ -75,6 +75,18 @@ class Scrub(unittest.TestCase):
         found = recorder.leaks(rendered, {"home": HOME, "absent": "/nowhere", "none": None})
         self.assertEqual(found, ["home"])
 
+    def test_a_path_streamed_across_chunks_is_a_leak(self):
+        def chunk(text, message="m"):
+            return {"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "s", "update": {"sessionUpdate": "agent_message_chunk",
+                                             "messageId": message,
+                                             "content": {"type": "text", "text": text}}}}
+        frames = [chunk("see /Us"), chunk("other", "n"), chunk("ers/some"), chunk("one/x")]
+        rendered = recorder.render(frames)
+        self.assertEqual(recorder.leaks(rendered, {"home": HOME}), [])
+        joined = rendered + recorder.streamed_text(frames)
+        self.assertEqual(recorder.leaks(joined, {"home": HOME}), ["home"])
+
     def test_a_plan_tier_becomes_a_placeholder(self):
         tier = {"name": "Pro", "id": "g1-pro-tier", "upgradeUri": "https://x.test/up"}
         frames, _ = self.scrubbed([{"jsonrpc": "2.0", "id": 1, "result": {
