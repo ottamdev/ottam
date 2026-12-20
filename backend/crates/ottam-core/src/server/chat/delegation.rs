@@ -363,14 +363,16 @@ impl ChatService {
     }
 
     /// Notes a run was to carry, waiting again because it never sent its
-    /// prompt; `held` ones wait for the user.
+    /// prompt; with `held`, they wait for the user. A deferred report stays
+    /// as it was, waking no one, so its child still offers Send to Parent
+    /// and that sends it.
     pub(in crate::server) async fn return_notes(
         &self,
         notes: &[WaitingNote],
         held: bool,
     ) -> Result<(), CoreError> {
         let updates = Self::rewritten(notes, |note| DelegationNote {
-            waits_for_user: note.waits_for_user || held,
+            waits_for_user: note.waits_for_user || (held && !note.deferred),
             ..note
         })?;
         self.database

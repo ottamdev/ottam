@@ -1314,7 +1314,12 @@ enum ConversationRunCompletion {
         error: CoreError,
         session_key: (String, String),
     },
-    PromptFinished(Result<HarnessStopReason, HarnessError>),
+    /// `reached` says whether the prompt went out to the agent: a stop
+    /// while waiting out a busy agent, or an error before sending, did not.
+    PromptFinished {
+        result: Result<HarnessStopReason, HarnessError>,
+        reached: bool,
+    },
 }
 
 struct ConversationRunWorker {
@@ -2143,14 +2148,15 @@ impl ConversationRunCoordinator {
         let (result, sent) = self
             .prompt_or_cancel(&adapter, &agent_id, &session_id, prompt, &cancel)
             .await;
-        if seeded && !prompt_reached_agent(&result, sent) {
+        let reached = prompt_reached_agent(&result, sent);
+        if seeded && !reached {
             unseed_history(&context).await;
         }
         // A continued session can race an adapter restart between resolution and
         // prompt. Recover once onto a restored or fresh session, then re-prompt;
         // the retry seeds the session it lands on. Only when the harness says
         // the prompt was refused: a resend must never repeat input it may hold.
-        let (result, _session_id, session_key) = match result {
+        let (result, _session_id, session_key, reached) = match result {
             Err(error)
                 if error.kind == HarnessErrorKind::SessionNotFound
                     && error.delivery == Delivery::Refused
@@ -2175,7 +2181,7 @@ impl ConversationRunCoordinator {
                 )
                 .await
             }
-            result => (result, session_id, session_key),
+            result => (result, session_id, session_key, reached),
         };
         // ACP adapters send session updates before resolving the prompt, so the
         // release fence folds in everything this run produced before it lets go
@@ -2190,7 +2196,7 @@ impl ConversationRunCoordinator {
             .await;
         self.complete_conversation_run(
             &context,
-            ConversationRunCompletion::PromptFinished(result),
+            ConversationRunCompletion::PromptFinished { result, reached },
             &finished,
         )
         .await;
@@ -2475,6 +2481,7 @@ impl ConversationRunCoordinator {
         Result<HarnessStopReason, HarnessError>,
         HarnessSessionId,
         (String, String),
+        bool,
     ) {
         let prior = AgentSessionID(stale_session.0.clone());
         // Fold in what the failed prompt produced, then drop the stale key with
@@ -2497,7 +2504,7 @@ impl ConversationRunCoordinator {
         let mut session_config = inputs.session_config();
         let mcp_grant = tokio::select! {
             _ = cancel.cancelled() => {
-                return (Ok(HarnessStopReason::Cancelled), stale_session, stale_key);
+                return (Ok(HarnessStopReason::Cancelled), stale_session, stale_key, false);
             }
             grant = self.grant_mcp(adapter, agent_id, context, Some(&prior), project_root, &mut session_config) => grant,
         };
@@ -2507,13 +2514,13 @@ impl ConversationRunCoordinator {
         // restore falls back to what Core persisted for it.
         let resolved = tokio::select! {
             _ = cancel.cancelled() => {
-                return (Ok(HarnessStopReason::Cancelled), stale_session, stale_key);
+                return (Ok(HarnessStopReason::Cancelled), stale_session, stale_key, false);
             }
             result = resolve_conversation_session(adapter, Some(&prior), prior_confirmed, project_root, &session_config, Some(&mut resolution)) => result,
         };
         let (session_id, origin) = match resolved {
             Ok(resolved) => resolved,
-            Err(error) => return (Err(error), stale_session, stale_key),
+            Err(error) => return (Err(error), stale_session, stale_key, false),
         };
         bind_mcp_grant(mcp_grant, &session_id, origin);
         let session_key = (agent_id.0.clone(), session_id.0.clone());
@@ -2543,6 +2550,7 @@ impl ConversationRunCoordinator {
                 Err(HarnessError::new(HarnessErrorKind::Internal, error.message)),
                 session_id,
                 session_key,
+                false,
             );
         }
         let seeded = record_history_seed(context, seed).await;
@@ -2550,10 +2558,11 @@ impl ConversationRunCoordinator {
         let (result, sent) = self
             .prompt_or_cancel(adapter, agent_id, &session_id, prompt, cancel)
             .await;
-        if seeded && !prompt_reached_agent(&result, sent) {
+        let reached = prompt_reached_agent(&result, sent);
+        if seeded && !reached {
             unseed_history(context).await;
         }
-        (result, session_id, session_key)
+        (result, session_id, session_key, reached)
     }
 
     /// The prompt for a run about to bind `session_id`. When that session
@@ -2629,7 +2638,10 @@ impl ConversationRunCoordinator {
         completion: ConversationRunCompletion,
         finished: &CancellationToken,
     ) {
-        let unsent = !matches!(completion, ConversationRunCompletion::PromptFinished(_));
+        let unsent = !matches!(
+            completion,
+            ConversationRunCompletion::PromptFinished { reached: true, .. }
+        );
         self.settle_carried_notes(context, unsent).await;
         match completion {
             ConversationRunCompletion::CancelledBeforeBinding => {
@@ -2667,7 +2679,7 @@ impl ConversationRunCoordinator {
                 )
                 .await;
             }
-            ConversationRunCompletion::PromptFinished(result) => match result {
+            ConversationRunCompletion::PromptFinished { result, .. } => match result {
                 Ok(HarnessStopReason::Cancelled) => {
                     self.mark_context_input_delivered(context).await;
                     self.finalize_conversation_run(

@@ -2200,7 +2200,11 @@ impl ConversationRunCoordinator {
         let user_driven = !notes
             .iter()
             .any(|waiting| waiting.note.kind == DelegationNoteKind::ParentMessage);
-        let started = self
+        // As a follow-up does: a failed start, or a run stopped before it
+        // sends the prompt, puts them back.
+        let input = params.run_input_id.clone();
+        self.carry_notes(&chat, &input, &notes).await;
+        let started = match self
             .start_conversation_run_with(
                 params,
                 chat.clone(),
@@ -2209,13 +2213,15 @@ impl ConversationRunCoordinator {
                 prefix,
                 user_driven,
             )
-            .await?;
-        // Only a run that started carries them; a failed start leaves them
-        // waiting.
-        if !notes.is_empty() {
-            if let Err(error) = chat.mark_notes_delivered(&notes).await {
-                tracing::warn!(kind = error.kind, "waiting notes not marked delivered");
+            .await
+        {
+            Ok(started) => started,
+            Err(error) => {
+                self.uncarry_notes(&chat, &input).await;
+                return Err(error);
             }
+        };
+        if !notes.is_empty() {
             self.notify_if_deferred(&workspace_id, &notes);
         }
         Ok(started)
@@ -2657,16 +2663,7 @@ impl ConversationRunCoordinator {
             self.status_block(chat, parent).await
         );
         let input = chat.post_note_delivery(parent, body).await?;
-        // Marked before the run starts, so a run that ends before sending
-        // its prompt finds them to put back (`return_carried_notes`); a
-        // failed start puts them back for the next delivery, a user
-        // message, or Continue.
-        self.delegation
-            .carried()
-            .insert(input.run_input_id.clone(), notes.clone());
-        if let Err(error) = chat.mark_notes_delivered(&notes).await {
-            tracing::warn!(kind = error.kind, "delivered notes not marked delivered");
-        }
+        self.carry_notes(chat, &input.run_input_id, &notes).await;
         let started = self
             .start_run(
                 ConversationStartRunParams {
@@ -2687,12 +2684,7 @@ impl ConversationRunCoordinator {
         let started = match started {
             Ok(started) => started,
             Err(error) => {
-                let carried = self.delegation.carried().remove(&input.run_input_id);
-                if let Some(carried) = carried {
-                    if let Err(error) = chat.return_notes(&carried, false).await {
-                        tracing::warn!(kind = error.kind, "unstarted notes not put back");
-                    }
-                }
+                self.uncarry_notes(chat, &input.run_input_id).await;
                 return Err(error);
             }
         };
@@ -2892,6 +2884,37 @@ impl ConversationRunCoordinator {
             {
                 self.delegation.stopped_with_parent().remove(&run_id);
                 tracing::warn!(kind = error.kind, "a delegated child was not stopped");
+            }
+        }
+    }
+
+    /// Marks `notes` delivered as the run of `input` is about to start, and
+    /// records them, so a run that ends before sending its prompt finds them
+    /// to put back ([`Self::settle_carried_notes`]).
+    async fn carry_notes(
+        &self,
+        chat: &ChatService,
+        input: &ConversationRunInputID,
+        notes: &[WaitingNote],
+    ) {
+        if notes.is_empty() {
+            return;
+        }
+        self.delegation
+            .carried()
+            .insert(input.clone(), notes.to_vec());
+        if let Err(error) = chat.mark_notes_delivered(notes).await {
+            tracing::warn!(kind = error.kind, "delivered notes not marked delivered");
+        }
+    }
+
+    /// The run of `input` failed to start: the notes it was to carry wait
+    /// as before, for the next delivery, a user message, or Continue.
+    async fn uncarry_notes(&self, chat: &ChatService, input: &ConversationRunInputID) {
+        let carried = self.delegation.carried().remove(input);
+        if let Some(carried) = carried {
+            if let Err(error) = chat.return_notes(&carried, false).await {
+                tracing::warn!(kind = error.kind, "unstarted notes not put back");
             }
         }
     }

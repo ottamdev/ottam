@@ -356,9 +356,12 @@ so a note posted just before the count was reached waits too.
 The delivery is a core-written `session/prompt` marked as from Ottam; the
 agent sees a user turn that counts toward context and replays as user text.
 User messages are never altered. A note counts delivered (`note_delivered_at`)
-once a run carrying it has started; a follow-up that is stopped or fails
-before it sends its prompt puts its notes back to wait for the user. After
-relaunch, waiting notes wait for Continue or the user. A reply that is only `::ottam-ack{}`
+once a run carrying it has started. A run that carried notes, a follow-up or a
+user's message, and is stopped or fails before its prompt reaches the agent
+puts them back to wait for the user; a deferred report stays deferred, so Send
+to Parent still sends it. After relaunch,
+waiting notes wait for Continue or the user. A reply that is only
+`::ottam-ack{}`
 (`DELEGATION_ACK_DIRECTIVE`) shows nothing and the history tools omit it.
 
 ### Deferred Reports

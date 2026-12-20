@@ -9708,6 +9708,212 @@ async fn stopping_a_parent_puts_back_a_message_its_child_never_read() {
     harness.bridge.shutdown().await;
 }
 
+impl ContinuityHarness {
+    /// Makes every agent reject prompts as still busy, or take them again.
+    fn agents_busy(&self, busy: bool) {
+        for adapter in self.factory.adapters() {
+            adapter
+                .busy_prompts
+                .store(if busy { u64::MAX } else { 0 }, Ordering::Relaxed);
+        }
+    }
+
+    /// Waits until some agent has been offered a prompt since `before`
+    /// prompts in all.
+    async fn wait_for_prompt_offered(&self, before: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.prompts_offered() <= before {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a prompt is offered");
+    }
+
+    fn prompts_offered(&self) -> usize {
+        self.factory
+            .adapters()
+            .iter()
+            .map(|adapter| adapter.recorded_prompts().len())
+            .sum()
+    }
+
+    /// The conversation's run that has not ended.
+    async fn running_run(&self, conversation: &ConversationID) -> ConversationRunID {
+        self.runs_of(conversation)
+            .await
+            .into_iter()
+            .find(|run| {
+                matches!(
+                    run.status,
+                    ConversationRunStatus::Queued | ConversationRunStatus::Running
+                )
+            })
+            .expect("a run is going")
+            .run_id
+    }
+}
+
+/// A follow-up stopped while it waits out a busy agent sent nothing, so
+/// the message it carried waits for the user again.
+#[tokio::test]
+async fn a_message_stopped_while_its_child_is_busy_waits_for_the_user() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    harness.agents_busy(true);
+    let before = harness.prompts_offered();
+    let (_, delivery) = harness
+        .bridge
+        .ottam_tools()
+        .message_child(harness.caller(), child.0.clone(), "Also this".into())
+        .await
+        .expect("sends");
+    assert_eq!(delivery, crate::orchestration::Delivery::Now);
+    harness.wait_for_prompt_offered(before).await;
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    harness.wait_for_ended_runs(&child, 2).await;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&child)
+        .await
+        .expect("reads notes");
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+    harness.agents_busy(false);
+    harness.bridge.shutdown().await;
+}
+
+/// A user's message stopped before its run sends the prompt leaves the
+/// notes it carried waiting, so the next message carries them.
+#[tokio::test]
+async fn notes_a_stopped_user_message_carried_reach_the_next_one() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    assert!(harness.wait_for_notes(1).await[0].waits_for_user);
+    harness.agents_busy(true);
+    let before = harness.prompts_offered();
+    let input_id = harness.env.post_message(&parent, "First try").await;
+    let started = harness
+        .bridge
+        .start_conversation_run(
+            harness.env.start_params(&parent, "codex", None, &input_id),
+            harness.env.chat.clone(),
+            harness.root.clone(),
+            None,
+        )
+        .await
+        .expect("run starts");
+    harness.wait_for_prompt_offered(before).await;
+    harness
+        .bridge
+        .cancel_conversation_run(&harness.env.chat, &parent, &started.run.run_id)
+        .await
+        .expect("stops");
+    harness
+        .env
+        .wait_for_terminal(&parent, &started.run.run_id)
+        .await;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+    harness.agents_busy(false);
+    harness.user_run(&parent, "Second try").await;
+    let prompt = harness
+        .adapter()
+        .recorded_prompts()
+        .last()
+        .cloned()
+        .expect("the user's prompt");
+    assert!(
+        prompt.contains("review-bot") && prompt.ends_with("Second try"),
+        "{prompt}"
+    );
+    harness.bridge.shutdown().await;
+}
+
+/// A deferred report a stopped follow-up carried stays the child's to
+/// send, and Send to Parent then carries it.
+#[tokio::test]
+async fn send_to_parent_carries_a_report_a_stopped_follow_up_put_back() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    harness.user_run(&child, "A side question").await;
+    assert!(harness.wait_for_notes(2).await[1].deferred);
+    harness.agents_busy(true);
+    let before = harness.prompts_offered();
+    let delivery = harness
+        .bridge
+        .ottam_tools()
+        .message_parent(harness.child_caller(&child), "Blocked on X".into())
+        .await
+        .expect("sends");
+    assert_eq!(delivery, crate::orchestration::Delivery::Now);
+    harness.wait_for_prompt_offered(before).await;
+    let run = harness.running_run(&parent).await;
+    harness
+        .bridge
+        .cancel_conversation_run(&harness.env.chat, &parent, &run)
+        .await
+        .expect("stops");
+    harness.env.wait_for_terminal(&parent, &run).await;
+    harness.agents_busy(false);
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    assert_eq!(waiting.len(), 2, "{waiting:#?}");
+    let report = waiting
+        .iter()
+        .find(|waiting| waiting.note.kind == ottam_protocol::DelegationNoteKind::Report)
+        .expect("the report waits");
+    assert!(
+        report.note.deferred && !report.note.waits_for_user,
+        "{waiting:#?}"
+    );
+    assert!(harness.report_waiting(&child).await);
+    let sent = harness
+        .bridge
+        .send_to_parent(&harness.env.chat, &harness.env.workspace_id, &child)
+        .await
+        .expect("sends");
+    let run = sent.run.expect("starts a run");
+    harness.env.wait_for_terminal(&parent, &run.run_id).await;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    assert!(
+        waiting.iter().all(|waiting| !waiting.note.deferred),
+        "the report went: {waiting:#?}"
+    );
+    harness.bridge.shutdown().await;
+}
+
 /// A `message_child` that waits while its parent is deleted, keeping its
 /// children, reaches no child: the kept one is no longer its to message.
 #[tokio::test]
