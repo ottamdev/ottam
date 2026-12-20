@@ -2087,7 +2087,9 @@ private struct ChatQueuedMessagesButton: View {
         // turn runs, the queue is the state worth reading.
         .layoutPriority(2)
         .help("Messages waiting for this turn to finish")
-        .accessibilityLabel(pillText)
+        // A fixed name, so the count is announced once, as the value: the
+        // compact badge shows only the digit.
+        .accessibilityLabel("Queued messages")
         .accessibilityIdentifier(AccessibilityID.chatQueuedMessages)
         // The count as a value, not just as the label's text: it is the one
         // thing about this control worth asserting, and a label derived from a
