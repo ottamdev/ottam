@@ -593,7 +593,7 @@ fn detect_default_branch_ref(
 }
 
 /// Whether `ancestor` is reachable from `descendant` (true when they are equal).
-fn is_ancestor(repo_path: &str, ancestor: &str, descendant: &str) -> Result<bool, CoreError> {
+pub fn is_ancestor(repo_path: &str, ancestor: &str, descendant: &str) -> Result<bool, CoreError> {
     let result = run_git_with_allowed_exit_codes(
         repo_path,
         &["merge-base", "--is-ancestor", ancestor, descendant],

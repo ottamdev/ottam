@@ -1530,7 +1530,7 @@ pub fn conversation_delete_response_fixture() -> ConversationDeleteResponse {
                 status: HarnessSessionCleanupStatus::Deleted,
                 message: None,
             }],
-            worktree: Some(worktree_removal_fixture()),
+            worktrees: vec![worktree_removal_fixture()],
         },
     )
 }

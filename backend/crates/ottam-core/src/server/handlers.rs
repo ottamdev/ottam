@@ -675,11 +675,11 @@ impl AgentServer {
                     origin,
                     request.id,
                     released,
-                    move |id, worktree| {
+                    move |id, worktrees| {
                         success_response(
                             id,
                             ConversationDeleteResult {
-                                worktree,
+                                worktrees,
                                 ..result
                             },
                         )

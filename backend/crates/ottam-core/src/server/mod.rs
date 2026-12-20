@@ -286,11 +286,15 @@ impl AgentServer {
         let pending_client_requests = client_link.pending_requests();
         self.client_link = Some(client_link);
         self.deferred = Some(DeferredResponses::new(outbound.clone()));
-        self.worktree_lane = Some(DeferredResponses::with_lane(
+        // Shared with delegation, whose checkouts count against its slots.
+        let worktree_slots = deferred::DeferredLane::new(worktrees::WORKTREE_SLOTS);
+        self.worktree_lane = Some(DeferredResponses::on_lane(
             outbound.clone(),
-            worktrees::WORKTREE_SLOTS,
+            worktree_slots.clone(),
             "worktree response",
         ));
+        let (worktree_commands, mut worktree_command_rx) =
+            tokio::sync::mpsc::unbounded_channel::<worktrees::WorktreeCommand>();
         self.agent_bridge = Some(AgentRuntimeBridge::new(
             outbound.clone(),
             self.client_link
@@ -352,6 +356,11 @@ impl AgentServer {
                 })
             },
             database: self.database.clone(),
+            worktrees: Some(worktrees::WorktreeHost::new(
+                worktree_slots,
+                self.database.clone(),
+                worktree_commands,
+            )),
         });
         // Like the attach socket, the proxy is optional: without it, sessions
         // are sent no MCP servers.
@@ -477,7 +486,17 @@ impl AgentServer {
         );
 
         let mut dispatch_result = Ok(());
-        while let Some(message) = dispatch_rx.recv().await {
+        loop {
+            let message = tokio::select! {
+                message = dispatch_rx.recv() => match message {
+                    Some(message) => message,
+                    None => break,
+                },
+                Some(command) = worktree_command_rx.recv() => {
+                    self.handle_worktree_command(command).await;
+                    continue;
+                }
+            };
             if let Some(response) = self
                 .handle_message(message.origin, &message.line, message.received_at)
                 .await
@@ -492,6 +511,9 @@ impl AgentServer {
             }
         }
 
+        // Nothing answers a worktree command now: its caller hears so
+        // rather than waiting out the shutdown.
+        drop(worktree_command_rx);
         // Reached either because the primary reader finished (its senders and
         // the attach loop's are gone) or because the writer died; make the
         // attach teardown unconditional so the second path cannot leave the

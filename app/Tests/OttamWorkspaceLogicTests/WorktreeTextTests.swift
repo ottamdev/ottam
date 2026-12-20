@@ -101,6 +101,38 @@ struct WorktreeTextTests {
         #expect(text.hasSuffix("Keeping them keeps the worktree."))
     }
 
+    @Test("Delete All names what it does to each child's own worktree")
+    func childWorktrees() {
+        #expect(WorktreeText.childWorktreesDeletion([]) == nil)
+        // A worktree another conversation still works in stays.
+        #expect(WorktreeText.childWorktreesDeletion([worktree(conversations: 2)]) == nil)
+        #expect(
+            WorktreeText.childWorktreesDeletion([worktree(changes: 2, commits: 1)])
+                == "Its delegated conversation works in its own worktree, ottam/fix-login-3f2a. "
+                + "Delete All removes it too: this removes its folder and 2 uncommitted changes. "
+                + "The branch is kept with its 1 commit. Keeping the conversation keeps the worktree."
+        )
+        let second = WorktreeConfirmation(WorktreeStatusResult(
+            projectSourceID: ProjectSourceID("source-second"),
+            branch: "ottam/write-docs-9c1e",
+            path: "/tmp/worktrees/alpha/write-docs-9c1e",
+            uncommittedChanges: 0,
+            commits: 0,
+            branchKept: false,
+            unbranchedCommits: 0,
+            conversationCount: 1
+        ))
+        #expect(
+            WorktreeText.childWorktreesDeletion([worktree(changes: 1), second])
+                == "Its delegated conversations work in 2 worktrees of their own. Delete All removes them too:\n"
+                + "ottam/fix-login-3f2a: this removes its folder and 1 uncommitted change. "
+                + "The branch has no commits of its own and is deleted too.\n"
+                + "ottam/write-docs-9c1e: this removes its folder, which has no uncommitted changes. "
+                + "The branch has no commits of its own and is deleted too.\n"
+                + "Keeping the conversations keeps their worktrees."
+        )
+    }
+
     @Test("when Core cannot count, both alerts still say the folder and its changes go")
     func uncountedFallback() {
         let unknown = "This removes its folder and any uncommitted changes in it; Ottam could not count them. "

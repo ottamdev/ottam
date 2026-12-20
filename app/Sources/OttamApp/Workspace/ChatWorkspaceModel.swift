@@ -2981,10 +2981,8 @@ final class ChatWorkspaceModel {
             for index in conversations.indices where conversations[index].parentConversationID == conversation.conversationID {
                 conversations[index].parentConversationID = nil
             }
-            let notices = [
-                Self.harnessCleanupNotice(result.harnessSessionCleanup),
-                result.worktree.flatMap(WorktreeText.removalNotice),
-            ].compactMap { $0 }
+            let notices = ([Self.harnessCleanupNotice(result.harnessSessionCleanup)]
+                + result.worktrees.map(WorktreeText.removalNotice)).compactMap { $0 }
             noticeText = notices.isEmpty ? nil : notices.joined(separator: " ")
             isMutating = false
             Self.logger.info(

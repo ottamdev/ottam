@@ -232,13 +232,13 @@ fn a_worktree_conversation_and_its_child_work_in_their_own_checkout() {
 
     // Deleting the parent alone keeps the worktree for the child.
     let deleted = delete_conversation(&mut core, &workspace_id, &conversation_id, "keep");
-    assert!(deleted.get("worktree").is_none(), "{deleted}");
+    assert!(deleted.get("worktrees").is_none(), "{deleted}");
     assert!(path.exists());
     let child_id = child["conversationID"].as_str().unwrap().to_string();
     // The last conversation takes it, and its commitless branch, along.
     let deleted = delete_conversation(&mut core, &workspace_id, &child_id, "keep");
-    assert_eq!(deleted["worktree"]["removed"], true, "{deleted}");
-    assert_eq!(deleted["worktree"]["branchKept"], false);
+    assert_eq!(deleted["worktrees"][0]["removed"], true, "{deleted}");
+    assert_eq!(deleted["worktrees"][0]["branchKept"], false);
     assert!(!path.exists());
     assert!(!branch_exists(repo.path(), &branch));
     assert!(!run_git(repo.path(), ["worktree", "list", "--porcelain"])
@@ -289,8 +289,8 @@ fn a_worktree_branch_with_commits_survives_its_conversation_and_a_relaunch() {
     assert_eq!(status["uncommittedChanges"], 0);
 
     let deleted = delete_conversation(&mut core, &workspace_id, &conversation_id, "keep");
-    assert_eq!(deleted["worktree"]["removed"], true, "{deleted}");
-    assert_eq!(deleted["worktree"]["branchKept"], true);
+    assert_eq!(deleted["worktrees"][0]["removed"], true, "{deleted}");
+    assert_eq!(deleted["worktrees"][0]["branchKept"], true);
     assert!(!path.exists());
     assert!(branch_exists(repo.path(), &branch));
     core.shutdown();
@@ -419,7 +419,7 @@ fn removing_a_worktree_detaches_its_conversation() {
 
     // Its transcript stays, and deleting it later owes nothing more.
     let deleted = delete_conversation(&mut core, &workspace_id, &conversation_id, "keep");
-    assert!(deleted.get("worktree").is_none(), "{deleted}");
+    assert!(deleted.get("worktrees").is_none(), "{deleted}");
     core.shutdown();
 }
 
@@ -582,10 +582,10 @@ fn a_refused_removal_is_retried_on_the_next_launch() {
     }
 
     let deleted = delete_conversation(&mut core, &workspace_id, &conversation_id, "keep");
-    assert_eq!(deleted["worktree"]["removed"], false, "{deleted}");
+    assert_eq!(deleted["worktrees"][0]["removed"], false, "{deleted}");
     // Core's message owns the promise to retry.
     assert!(
-        deleted["worktree"]["message"]
+        deleted["worktrees"][0]["message"]
             .as_str()
             .is_some_and(|message| message.ends_with("Ottam tries again on its next launch.")),
         "{deleted}"

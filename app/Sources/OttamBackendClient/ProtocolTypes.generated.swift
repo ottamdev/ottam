@@ -4719,17 +4719,17 @@ public struct ConversationDeleteParams: Codable, Equatable, Sendable {
 public struct ConversationDeleteResult: Codable, Equatable, Sendable {
     public var conversationID: ConversationID
     public var harnessSessionCleanup: [HarnessSessionCleanup]
-    /// The worktree removed with the last conversation working in it.
-    public var worktree: WorktreeRemoval?
+    /// Every worktree removed with the last conversation working in it: the conversation's own, and with its children deleted, theirs.
+    public var worktrees: [WorktreeRemoval]
 
     public init(
         conversationID: ConversationID,
         harnessSessionCleanup: [HarnessSessionCleanup],
-        worktree: WorktreeRemoval? = nil
+        worktrees: [WorktreeRemoval]
     ) {
         self.conversationID = conversationID
         self.harnessSessionCleanup = harnessSessionCleanup
-        self.worktree = worktree
+        self.worktrees = worktrees
     }
 }
 
