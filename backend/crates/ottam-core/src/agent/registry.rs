@@ -41,8 +41,8 @@ pub const TEST_BINARY_AGENT_ID: &str = "test.binary";
 /// `session/new`: recheck it with `scripts/check-probe-leftovers.py`. Each
 /// bump also re-records the agent's `fixtures/` session with
 /// `scripts/record-acp-fixture.py`.
-const CODEX_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/codex-acp", "2.14.1");
-const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp", "0.117.1");
+const CODEX_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/codex-acp", "2.16.1");
+const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp", "0.118.1");
 /// Each adapter's own `engines.node`, per engine rather than one figure for
 /// all: a floor is a rejection threshold, so borrowing the strictest engine's
 /// would turn setups that genuinely work into "Node too old". Re-check these
@@ -2670,11 +2670,10 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             sign_in_proof: SignInProof::Session,
             terminal_login_args: None,
             mcp_connections: McpConnections::PerSession,
-            // At 0.117.1 a transcript appears only with the first prompt; the
+            // At 0.118.1 a transcript appears only with the first prompt; the
             // adapter spreads `claudeCode.options` into the CLI's query
-            // options, so this keeps even that from being written. A bare
-            // `session/new` still makes an empty `projects/<cwd>/memory/`
-            // for the probe's fixed cwd.
+            // options, so this keeps even that from being written. The probe
+            // leaves nothing under `projects/`.
             catalog_probe: ProbeCleanup::SessionMeta(|| {
                 serde_json::Map::from_iter([(
                     "claudeCode".to_string(),
@@ -2724,7 +2723,7 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             sign_in_proof: SignInProof::Session,
             terminal_login_args: None,
             mcp_connections: McpConnections::PerSession,
-            // At 2.14.1 the rollout file is written with the first prompt, so
+            // At 2.16.1 the rollout file is written with the first prompt, so
             // a bare `session/new` stores no thread.
             catalog_probe: ProbeCleanup::Nothing,
         },
@@ -2854,17 +2853,17 @@ fn test_binary_definition() -> Option<AgentDefinition> {
 /// OpenCode v2 ships as Bun-compiled executables inside npm platform
 /// tarballs; there are no GitHub release assets for v2. The digests are
 /// sha256 of each tarball, cross-checked against npm's sha512 integrity.
-const OPENCODE_VERSION: &str = "2.5.1";
+const OPENCODE_VERSION: &str = "2.6.4";
 const OPENCODE_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.5.1.tgz",
-        "fec6baef922b37ce0e6f9b8bc01fa15a745091ac4ca780d2edde19173070ea47",
+        "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.6.4.tgz",
+        "7845b16c3d3803c6146ca16eaf0b09c1d01f4bb31b777c36647c9fee169df61e",
     ),
     (
         "x86_64",
-        "https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.5.1.tgz",
-        "923c53f35fdad4338743ebe688d6d32e6e1483d41d6f92c7d2d35916446fc86d",
+        "https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.6.4.tgz",
+        "4478ca6a079745916060d53c2c24ea04d13fea49317fb49ad38df76682f04684",
     ),
 ];
 
@@ -2993,7 +2992,7 @@ fn opencode_definition() -> AgentDefinition {
         sign_in_proof: SignInProof::Session,
         terminal_login_args: None,
         mcp_connections: McpConnections::PerDirectory,
-        // At 2.5.1 every `session/new` stores a session row, and
+        // At 2.6.4 every `session/new` stores a session row, and
         // `session/delete` removes it.
         catalog_probe: ProbeCleanup::DeleteSession,
     }
@@ -3003,17 +3002,17 @@ fn opencode_definition() -> AgentDefinition {
 /// assets; the digests are the release's own `SHA256SUMS.txt`. omp changes
 /// ACP behavior in patch releases, so a bump re-records
 /// `fixtures/omp-<version>.json` and goes through the roster spec.
-const OMP_VERSION: &str = "19.5.1";
+const OMP_VERSION: &str = "19.8.4";
 const OMP_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-darwin-arm64",
-        "1aed978fbff8fe8e735f0be59574be14ed9731037dfce09c16c9470ca974401f",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.8.4/omp-darwin-arm64",
+        "cf46730001de879bbceafdfbd7f1d915bf09ba3be5df55bb8c8eee8b42687bc8",
     ),
     (
         "x86_64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-darwin-x64",
-        "8e1867dadaf86c2249ef1cf42455726f505d9208ca051396da17418013ac4298",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.8.4/omp-darwin-x64",
+        "021753ec6ba30583866f1c2026594f0779ca9ddc99cf3a88a705e545fd299014",
     ),
 ];
 
@@ -3088,7 +3087,7 @@ fn omp_definition() -> AgentDefinition {
         // stores the one picked, and exits.
         terminal_login_args: Some(&["login"]),
         mcp_connections: McpConnections::PerSession,
-        // At 19.5.1 every `session/new` writes a `.jsonl` under the session
+        // At 19.8.4 every `session/new` writes a `.jsonl` under the session
         // directory (removed on `session/close` only while still empty,
         // leaving an empty project subdir). omp has no `session/delete`,
         // ignores `--no-session` in ACP, and records a handle in
@@ -3100,17 +3099,17 @@ fn omp_definition() -> AgentDefinition {
 /// Antigravity ships one Go executable per platform as a GitHub release
 /// tarball. The digests are GitHub's asset digests, matched against fresh
 /// downloads; Google publishes none of its own.
-pub(crate) const AGY_VERSION: &str = "1.5.29";
+pub(crate) const AGY_VERSION: &str = "1.6.1";
 const AGY_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_mac_arm64.tar.gz",
-        "66fd36a9d337ab7328d1c5fc617724c2bc1e4cd42918c4cb59dcaa8e4c26e664",
+        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/agy_cli_mac_arm64.tar.gz",
+        "9308bbf606a651a87bce3aa554c29aad4f4e3f7cec3af0c1b1099a7446dfccaf",
     ),
     (
         "x86_64",
-        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_mac_x64.tar.gz",
-        "3a7daf4897fca675e52cba96a81a94feb8f62d78812b22c27d80621f3acecf5d",
+        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/agy_cli_mac_x64.tar.gz",
+        "09c458affd73bce52fb1336bd94795401dfafa2c8dbadb176ce48df89072b5a2",
     ),
 ];
 
@@ -3182,7 +3181,7 @@ fn agy_definition() -> AgentDefinition {
         // command, so it carries the home argument.
         terminal_login_args: None,
         mcp_connections: McpConnections::PerSession,
-        // At 1.5.29 every `session/new` writes `conversations/<id>.db` and
+        // At 1.6.1 every `session/new` writes `conversations/<id>.db` and
         // there is no `session/delete`. The Keychain sign-in makes a scratch
         // home list the same models.
         catalog_probe: ProbeCleanup::ScratchSessionDir("--gemini-dir"),
@@ -3407,11 +3406,11 @@ mod tests {
         assert_eq!(codex.terminal_login_reveal, TerminalLoginReveal::Immediate);
         assert_eq!(
             codex.launch.arguments,
-            ["-y", "@agentclientprotocol/codex-acp@2.14.1"]
+            ["-y", "@agentclientprotocol/codex-acp@2.16.1"]
         );
         assert_eq!(
             codex.adapter.as_ref().map(AdapterPackage::spec).as_deref(),
-            Some("@agentclientprotocol/codex-acp@2.14.1")
+            Some("@agentclientprotocol/codex-acp@2.16.1")
         );
         // Literals, not the constants: mirroring each adapter's declared
         // `engines.node` is the whole point, so moving a floor should be a
@@ -3440,11 +3439,11 @@ mod tests {
         assert_eq!(claude.terminal_login_reveal, TerminalLoginReveal::WhenStuck);
         assert_eq!(
             claude.launch.arguments,
-            ["-y", "@agentclientprotocol/claude-agent-acp@0.117.1"]
+            ["-y", "@agentclientprotocol/claude-agent-acp@0.118.1"]
         );
         assert_eq!(
             claude.adapter.as_ref().map(AdapterPackage::spec).as_deref(),
-            Some("@agentclientprotocol/claude-agent-acp@0.117.1")
+            Some("@agentclientprotocol/claude-agent-acp@0.118.1")
         );
         assert_eq!(claude.launch.minimum_node_major, 22);
         assert!(claude.launch.environment.is_empty());
@@ -4486,10 +4485,10 @@ mod tests {
         assert_eq!(definition.catalog_probe, ProbeCleanup::ScratchSessionDir("--gemini-dir"));
         assert_eq!(definition.terminal_login_args, None);
         let adapter = definition.adapter.as_ref().unwrap();
-        assert_eq!(adapter.version, "1.5.29");
+        assert_eq!(adapter.version, "1.6.1");
         let binary = adapter.binary().unwrap();
         assert_eq!(binary.command, "agy");
-        assert!(binary.artifacts.iter().all(|artifact| artifact.url.contains("/1.5.29/")
+        assert!(binary.artifacts.iter().all(|artifact| artifact.url.contains("/1.6.1/")
             && artifact.archive
                 == BinaryArchive::Tgz {
                     member: "antigravity".into()

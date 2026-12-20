@@ -1991,7 +1991,7 @@ const STOP_WAKE_SETTLE: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const STOP_WAKE_SETTLE: Duration = Duration::from_millis(1);
 
-/// Stop for an agent whose subagents outlive the turn (OpenCode 2.5.1):
+/// Stop for an agent whose subagents outlive the turn (OpenCode 2.6.4):
 /// `session/cancel` ends only the ACP prompt. A background child runs on, and
 /// its report, even a cancelled one, wakes the parent for a turn of its own
 /// that no cancel reaches. `session/close` interrupts whatever a session is
