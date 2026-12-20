@@ -1,6 +1,7 @@
 """Rust build benchmark contracts, driven by fake cargo, ps and pmset."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 PERFORMANCE = Path(__file__).resolve().parents[1] / "performance"
 sys.path.insert(0, str(PERFORMANCE))
@@ -26,16 +28,18 @@ if arguments[:1] == ["-V"]:
 if arguments[:1] == ["fetch"]:
     sys.exit(0)
 target = os.environ["CARGO_TARGET_DIR"]
+assert os.environ["CARGO_BUILD_BUILD_DIR"] == target
+tests = os.environ.get("FAKE_TESTS", "git::tests::a diff::tests::b").split()
+ignored = os.environ.get("FAKE_IGNORED", "").split()
 harness = arguments[arguments.index("--") + 1:] if "--" in arguments else []
 if "--list" in harness:
-    for name in os.environ.get("FAKE_TESTS", "git::tests::a diff::tests::b").split():
+    for name in (ignored if "--ignored" in harness else tests):
         print(name + ": test")
-    print("2 tests, 0 benchmarks")
     sys.exit(0)
 if arguments[0] == "test" and "--no-run" not in arguments:
     failed = int(os.environ.get("FAKE_FAILED", "0"))
-    count = len(os.environ.get("FAKE_TESTS", "git::tests::a diff::tests::b").split())
-    print(f"test result: ok. {count - failed} passed; {failed} failed; 0 ignored; 0 measured; "
+    passed = len(tests) - len(ignored) - failed
+    print(f"test result: ok. {passed} passed; {failed} failed; {len(ignored)} ignored; 0 measured; "
           f"40 filtered out; finished in 0.25s")
     sys.exit(1 if failed else 0)
 deps = os.path.join(target, "debug", "deps")
@@ -55,12 +59,33 @@ if "--timings" in arguments:
 
 FAKE_RUSTC = "#!/bin/sh\necho 'rustc 1.0.0-fake'\necho 'host: fake'\n"
 FAKE_PS = "#!/bin/sh\nprintf '%s\\n' \"${FAKE_PS_OUTPUT:-}\"\n"
-FAKE_PMSET = "#!/bin/sh\necho \"Now drawing from '${FAKE_POWER:-AC Power}'\"\n"
+# FAKE_POWER_SWITCH_AFTER=n reports battery from the n-th `pmset -g batt` on.
+FAKE_PMSET = r'''#!/bin/sh
+[ -z "${FAKE_PMSET_MISSING:-}" ] || exit 1
+if [ "$2" = therm ]; then
+  echo "Note: No thermal warning level has been recorded"
+  [ -z "${FAKE_THERMAL_WARNING:-}" ] || echo "Thermal warning level set to 2."
+  exit 0
+fi
+power="${FAKE_POWER:-AC Power}"
+if [ -n "${FAKE_POWER_SWITCH_AFTER:-}" ]; then
+  echo x >> "$FAKE_POWER_COUNTER"
+  [ "$(wc -l < "$FAKE_POWER_COUNTER")" -lt "$FAKE_POWER_SWITCH_AFTER" ] || power="Battery Power"
+fi
+echo "Now drawing from '$power'"
+'''
 
 
 def executable(path: Path, text: str):
     path.write_text(text)
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def load_driver(path: Path):
+    spec = importlib.util.spec_from_file_location("measure_rust_build", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class SupportTests(unittest.TestCase):
@@ -71,7 +96,17 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(twice.count(support.EDIT_MARKER), 1)
         self.assertIn("#[used]", twice)
         self.assertIn("static OTTAM_BENCHMARK_EDIT_GIT: u64 = 2;", twice)
-        self.assertNotEqual(once, twice)
+
+    def test_every_compilation_after_an_edit_sees_exactly_that_edit(self):
+        seen = dict(support.edits_seen(support.STEPS))
+        self.assertEqual(seen["build-after-git-edit"], ["git"])
+        self.assertEqual(seen["test-compile-after-git-edit"], ["git"])
+        self.assertEqual(seen["test-compile-after-repeat-git-edit"], ["git"])
+        self.assertEqual(seen["build-after-repeat-git-edit"], ["git"])
+        self.assertEqual(seen["build-after-transport-edit"], ["transport"])
+        self.assertEqual(seen["test-compile-after-transport-edit"], ["transport"])
+        for name, edits in seen.items():
+            self.assertLessEqual(len(edits), 1, name)
 
     def test_edits_and_selection_prefer_an_extracted_crate(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -89,6 +124,55 @@ class SupportTests(unittest.TestCase):
             self.assertEqual(support.resolve_selection(directory, "git")["cargo_args"][1], "ottam-git")
             with self.assertRaises(FileNotFoundError):
                 support.apply_edit(directory, "transport", 1)
+
+    def test_edits_refuse_symlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outside = root / "other-checkout.rs"
+            outside.write_text("pub fn other() {}\n")
+            source = root / "source"
+            core = source / "backend/crates/ottam-core/src"
+            core.mkdir(parents=True)
+            (core / "git.rs").symlink_to(outside)
+            with self.assertRaises(ValueError):
+                support.apply_edit(str(source), "git", 1)
+            self.assertEqual(outside.read_text(), "pub fn other() {}\n")
+            (core / "git.rs").unlink()
+            (root / "elsewhere").mkdir()
+            (root / "elsewhere/transport.rs").write_text("")
+            (core / "server").symlink_to(root / "elsewhere")
+            with self.assertRaises(ValueError):
+                support.apply_edit(str(source), "transport", 1)
+            self.assertEqual((root / "elsewhere/transport.rs").read_text(), "")
+
+    def test_run_names_are_one_path_component(self):
+        for name in ("split", "git-split_2", "v1.2"):
+            self.assertTrue(support.safe_run_name(name), name)
+        for name in ("../saved", "a/b", ".hidden", "..", "", "a..b", "-x"):
+            self.assertFalse(support.safe_run_name(name), name)
+
+    def test_build_settings_record_environment_config_and_wrappers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout = root / "checkout"
+            (checkout / "backend/.cargo").mkdir(parents=True)
+            (checkout / "backend/.cargo/config.toml").write_text("[alias]\nx = 'build'\n")
+            home = root / "cargo-home"
+            home.mkdir()
+            environ = {"CARGO_BUILD_JOBS": "1", "PATH": "/bin", "CARGO_TARGET_DIR": "/elsewhere"}
+            plain = support.build_settings(environ, str(checkout / "backend"), str(home), str(checkout))
+            self.assertEqual(plain["environment"], {"CARGO_BUILD_JOBS": "1"})
+            self.assertEqual(plain["checkoutCargoConfig"], ["backend/.cargo/config.toml"])
+            self.assertEqual(plain["wrappers"], [])
+            default = support.build_settings({}, str(checkout / "backend"), str(home), str(checkout))
+            self.assertNotEqual(plain["SHA256"], default["SHA256"])
+            (home / "config.toml").write_text("[build]\nrustc-wrapper = \"sccache\"\n")
+            wrapped = support.build_settings({}, str(checkout / "backend"), str(home), str(checkout))
+            self.assertEqual(len(wrapped["wrappers"]), 1)
+            self.assertNotEqual(wrapped["SHA256"], default["SHA256"])
+            environment = support.build_settings({"CARGO_BUILD_RUSTC_WRAPPER": "sccache"},
+                                                 str(checkout / "backend"), str(root / "none"), str(checkout))
+            self.assertEqual(environment["wrappers"], ["CARGO_BUILD_RUSTC_WRAPPER=sccache"])
 
     def test_disk_usage_counts_hard_links_once(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -123,6 +207,79 @@ class SupportTests(unittest.TestCase):
         self.assertTrue(support.stats([1.0, 2.0, 1.5])["noisy"])
 
 
+def synthetic_trial(directory: Path, run: str, variant: str, pair: int, seconds: float, **fields) -> Path:
+    summary = {
+        "methodVersion": support.METHOD_VERSION, "trialId": f"{run}-id", "run": run, "runPrefix": "s",
+        "variant": variant, "pair": pair, "valid": True, "invalidReasons": [],
+        "revision": {"commit": variant}, "toolchain": {"rustcVerbose": "rustc"},
+        "machine": {"identitySHA256": "m"}, "profile": "dev", "mixed": False,
+        "selection": {"name": "git", "normalizedTestNamesSHA256": "t", "normalizedIgnoredTestNamesSHA256": "i"},
+        "buildSettings": {"SHA256": "b"},
+        "steps": {"build-fresh": {"wallSeconds": seconds, "cpuSeconds": seconds * 4}},
+    }
+    summary.update(fields)
+    path = directory / run
+    path.mkdir()
+    (path / "summary.json").write_text(json.dumps(summary))
+    return path
+
+
+class SummarizerTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def summarize(self, *directories):
+        result = subprocess.run([sys.executable, str(PERFORMANCE / "summarize-rust-builds.py"),
+                                 *map(str, directories)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_repeating_one_directory_counts_once(self):
+        base = synthetic_trial(self.root, "s-baseline-1", "baseline", 1, 10.0)
+        feature = synthetic_trial(self.root, "s-feature-1", "feature", 1, 5.0)
+        report = self.summarize(base, base, base, feature, feature, feature)
+        self.assertEqual(report["duplicatesIgnored"], ["s-baseline-1", "s-baseline-1", "s-feature-1", "s-feature-1"])
+        self.assertFalse(report["comparison"]["complete"])
+        self.assertIn("1 matched pairs with both sides valid, needs 3", report["comparison"]["problems"])
+
+    def test_only_matched_pairs_are_compared(self):
+        runs = []
+        for pair in range(1, 6):
+            runs.append(synthetic_trial(self.root, f"s-baseline-{pair}", "baseline", pair, 10.0,
+                                        valid=pair <= 3))
+            runs.append(synthetic_trial(self.root, f"s-feature-{pair}", "feature", pair, 5.0, valid=pair >= 3))
+        report = self.summarize(*runs)
+        self.assertEqual(report["comparison"]["matchedPairs"], [3])
+        self.assertFalse(report["comparison"]["complete"])
+        self.assertEqual(report["comparison"]["unmatchedTrials"],
+                         ["s-baseline-1", "s-baseline-2", "s-feature-4", "s-feature-5"])
+
+    def test_complete_comparison_over_three_matched_pairs(self):
+        runs = []
+        for pair, (base, feature) in enumerate([(10.0, 5.0), (10.5, 5.2), (11.0, 5.1)], start=1):
+            runs.append(synthetic_trial(self.root, f"s-baseline-{pair}", "baseline", pair, base))
+            runs.append(synthetic_trial(self.root, f"s-feature-{pair}", "feature", pair, feature))
+        comparison = self.summarize(*runs)["comparison"]
+        self.assertTrue(comparison["complete"], comparison["problems"])
+        self.assertEqual(comparison["materialChanges"], ["build-fresh.cpuSeconds", "build-fresh.wallSeconds"])
+
+    def test_build_settings_and_ignored_tests_must_match(self):
+        runs = []
+        for pair in range(1, 4):
+            runs.append(synthetic_trial(self.root, f"s-baseline-{pair}", "baseline", pair, 10.0))
+            runs.append(synthetic_trial(
+                self.root, f"s-feature-{pair}", "feature", pair, 5.0, buildSettings={"SHA256": "jobs=1"},
+                selection={"name": "git", "normalizedTestNamesSHA256": "t",
+                           "normalizedIgnoredTestNamesSHA256": "six-ignored"}))
+        problems = self.summarize(*runs)["comparison"]["problems"]
+        self.assertIn("mismatched buildSettings.SHA256", problems)
+        self.assertIn("mismatched selection.normalizedIgnoredTestNamesSHA256", problems)
+
+
 class DriverTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -140,7 +297,7 @@ class DriverTests(unittest.TestCase):
         (self.repo / ".gitignore").write_text(".build/\n")
         self.git("init", "--quiet")
         self.git("add", ".")
-        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "base")
+        self.commit("base")
         tools = self.root / "bin"
         tools.mkdir()
         executable(tools / "cargo", FAKE_CARGO)
@@ -148,9 +305,12 @@ class DriverTests(unittest.TestCase):
         executable(tools / "ps", FAKE_PS)
         executable(tools / "pmset", FAKE_PMSET)
         self.log = self.root / "cargo.log"
-        self.env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", FAKE_CARGO_LOG=str(self.log))
-        for name in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_TARGET_DIR"):
-            self.env.pop(name, None)
+        (self.root / "cargo-home").mkdir()
+        self.env = {name: value for name, value in os.environ.items()
+                    if not (name.startswith("CARGO_") or name.startswith("RUST"))}
+        self.env.update(PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", FAKE_CARGO_LOG=str(self.log),
+                        CARGO_HOME=str(self.root / "cargo-home"), FAKE_POWER_COUNTER=str(self.root / "power"))
+        self.output = self.root / "results"
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -158,20 +318,34 @@ class DriverTests(unittest.TestCase):
     def git(self, *arguments):
         subprocess.run(["git", *arguments], cwd=self.repo, check=True, stdout=subprocess.DEVNULL)
 
+    def commit(self, message):
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty",
+                 "-m", message)
+
     def measure(self, *arguments, **env):
         return subprocess.run([sys.executable, str(self.repo / "scripts/performance/measure-rust-build.py"),
                                *arguments], cwd=self.root, env=dict(self.env, **env),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-    def summarize(self, *arguments):
+    def baseline(self, prefix, *arguments, **env):
+        return self.measure("--run-prefix", prefix, "--baseline", "HEAD", "--trials", "1",
+                            "--output-root", str(self.output), *arguments, **env)
+
+    def summary(self, run, root=None) -> dict:
+        return json.loads(((root or self.output) / run / "summary.json").read_text())
+
+    def summarize(self, *directories):
         result = subprocess.run([sys.executable, str(self.repo / "scripts/performance/summarize-rust-builds.py"),
-                                 *map(str, arguments)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                 *map(str, directories)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def worktree_count(self) -> int:
+        listing = subprocess.run(["git", "worktree", "list"], cwd=self.repo, stdout=subprocess.PIPE, text=True)
+        return len(listing.stdout.strip().splitlines())
+
     def test_alternating_pairs_write_complete_isolated_trials(self):
-        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty",
-                 "-m", "feature")
+        self.commit("feature")
         result = self.measure("--run-prefix", "split", "--baseline", "HEAD~1", "--feature", "HEAD",
                               "--trials", "3", "--mixed")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -180,12 +354,13 @@ class DriverTests(unittest.TestCase):
         order = [line.split()[1] for line in result.stderr.splitlines() if line.startswith("== ")]
         self.assertEqual(order, ["split-baseline-1", "split-feature-1", "split-baseline-2",
                                  "split-feature-2", "split-baseline-3", "split-feature-3"])
-        summary = json.loads((output_root / "split-baseline-1/summary.json").read_text())
+        summary = self.summary("split-baseline-1", output_root)
         self.assertTrue(summary["valid"], summary["invalidReasons"])
         self.assertEqual(summary["methodVersion"], support.METHOD_VERSION)
         self.assertEqual(set(summary["steps"]),
                          {step["name"] for step in support.STEPS} | {support.MIXED_STEP["name"]})
         self.assertEqual(summary["selection"]["testNames"], ["diff::tests::b", "git::tests::a"])
+        self.assertEqual(summary["selection"]["ignoredTestNames"], [])
         self.assertEqual(summary["tests"]["passed"], 2)
         self.assertEqual(summary["edits"]["git"]["path"], "backend/crates/ottam-core/src/git.rs")
         self.assertEqual(summary["edits"]["git"]["appliedBefore"],
@@ -193,7 +368,9 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(summary["edits"]["transport"]["path"], "backend/crates/ottam-core/src/server/transport.rs")
         self.assertEqual(summary["disk"]["endOfTrial"]["hardLinksSkipped"], 1)
         self.assertEqual(summary["coreArchiveCount"], 1)
-        self.assertEqual(summary["power"]["powerSource"], "ac")
+        self.assertEqual(len(summary["power"]), len(summary["steps"]) + 1)
+        self.assertTrue(all(sample["powerSource"] == "ac" for sample in summary["power"]))
+        self.assertEqual(summary["buildSettings"]["wrappers"], [])
         self.assertFalse(summary["revision"]["dirty"])
         timings = output_root / "split-baseline-1/timings"
         self.assertIn("-p ottam-core", (timings / "build-fresh.html").read_text())
@@ -202,58 +379,103 @@ class DriverTests(unittest.TestCase):
         self.assertIn("--workspace", (timings / f"{mixed}.html").read_text())
         self.assertTrue((output_root / "split-baseline-1/tests.txt").is_file())
         self.assertFalse((output_root / ".scratch/split-baseline-1").exists())
-        worktrees = subprocess.run(["git", "worktree", "list"], cwd=self.repo, stdout=subprocess.PIPE,
-                                   text=True).stdout
-        self.assertEqual(len(worktrees.strip().splitlines()), 1)
+        self.assertEqual(self.worktree_count(), 1)
         self.assertEqual((self.repo / "backend/crates/ottam-core/src/git.rs").read_text(), "pub fn git() {}\n")
         commands = self.log.read_text().splitlines()
         self.assertIn("build --timings -p ottam-core", commands)
         self.assertIn("test -p ottam-core --lib -- git:: diff::", commands)
-        self.assertIn("test -p ottam-core --lib -- git:: diff:: --list --format terse", commands)
+        self.assertIn("test -p ottam-core --lib -- git:: diff:: --ignored --list --format terse", commands)
 
-        report = self.summarize(*sorted(output_root.glob("split-*")))
-        comparison = report["comparison"]
+        comparison = self.summarize(*sorted(output_root.glob("split-*")))["comparison"]
         self.assertTrue(comparison["complete"], comparison["problems"])
         self.assertEqual((comparison["baseline"], comparison["feature"]), ("split/baseline", "split/feature"))
+        self.assertEqual(comparison["matchedPairs"], [1, 2, 3])
         self.assertIn("build-fresh.wallSeconds", comparison["metrics"])
-        self.assertEqual(report["groups"]["split/baseline"]["validTrials"], 3)
 
         rerun = self.measure("--run-prefix", "split", "--baseline", "HEAD", "--trials", "1")
         self.assertEqual(rerun.returncode, 1)
         self.assertIn("refusing to overwrite", rerun.stderr)
 
+    def test_run_prefix_cannot_leave_the_output_root(self):
+        saved = self.output / ".scratch" / ".." / "saved-baseline-1"
+        saved.mkdir(parents=True)
+        (saved / "keep").write_text("keep")
+        result = self.baseline("../saved")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--run-prefix", result.stderr)
+        self.assertEqual((saved / "keep").read_text(), "keep")
+
+    def test_a_lost_reservation_deletes_nothing(self):
+        driver = load_driver(self.repo / "scripts/performance/measure-rust-build.py")
+        arguments = SimpleNamespace(run_prefix="race", keep_target=False, mixed=False, selection="git")
+        self.output.mkdir()
+        winner = driver.Trial(arguments, "race-baseline-1", "baseline", 1, "HEAD", str(self.output))
+        winner.reserve()
+        (Path(winner.scratch) / "in-use").write_text("cargo is building here")
+        loser = driver.Trial(arguments, "race-baseline-1", "baseline", 1, "HEAD", str(self.output))
+        with self.assertRaises(driver.ReservationError):
+            loser.reserve()
+        self.assertEqual(loser.cleanup(), [])
+        self.assertTrue((Path(winner.scratch) / "in-use").exists())
+
+        stale = self.output / ".scratch" / "stale-baseline-1"
+        stale.mkdir(parents=True)
+        (stale / "left").write_text("")
+        result = self.baseline("stale")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue((stale / "left").exists())
+
+    def test_a_worktree_git_cannot_remove_is_left_and_reported(self):
+        driver = load_driver(self.repo / "scripts/performance/measure-rust-build.py")
+        arguments = SimpleNamespace(run_prefix="locked", keep_target=False, mixed=False, selection="git")
+        self.output.mkdir()
+        trial = driver.Trial(arguments, "locked-baseline-1", "baseline", 1, "HEAD", str(self.output))
+        trial.reserve()
+        trial.checkout()
+        self.git("worktree", "lock", trial.source)
+        problems = trial.cleanup()
+        self.assertEqual(len(problems), 1)
+        self.assertIn("left in place", problems[0])
+        self.assertTrue(Path(trial.source, "backend/Cargo.lock").exists())
+        self.assertEqual(self.worktree_count(), 2)
+        self.git("worktree", "unlock", trial.source)
+        self.assertEqual(trial.cleanup(), [])
+        self.assertFalse(Path(trial.scratch).exists())
+
     def test_invalid_trials_are_kept_and_excluded(self):
-        output = self.root / "results"
-        busy = self.measure("--run-prefix", "busy", "--baseline", "HEAD", "--trials", "1",
-                            "--output-root", str(output), FAKE_PS_OUTPUT="99999 1 /usr/bin/rustc")
-        self.assertEqual(busy.returncode, 1)
-        failing = self.measure("--run-prefix", "failing", "--baseline", "HEAD", "--trials", "1",
-                               "--output-root", str(output), FAKE_FAILED="1")
-        self.assertEqual(failing.returncode, 1)
-        battery = self.measure("--run-prefix", "battery", "--baseline", "HEAD", "--trials", "1",
-                               "--output-root", str(output), FAKE_POWER="Battery Power")
-        self.assertEqual(battery.returncode, 1)
-        reasons = {name: json.loads((output / f"{name}-baseline-1/summary.json").read_text())["invalidReasons"]
-                   for name in ("busy", "failing", "battery")}
-        self.assertTrue(any("concurrent cargo/rustc" in reason for reason in reasons["busy"]), reasons["busy"])
-        self.assertTrue(any("tests failed" in reason for reason in reasons["failing"]), reasons["failing"])
-        self.assertIn("running on battery power", reasons["battery"])
-        report = self.summarize(*sorted(output.glob("*-baseline-1")))
-        self.assertEqual(sorted(report["excluded"]), ["battery-baseline-1", "busy-baseline-1", "failing-baseline-1"])
+        cases = {
+            "busy": ({"FAKE_PS_OUTPUT": "99999 1 /usr/bin/rustc"}, "concurrent cargo/rustc"),
+            "failing": ({"FAKE_FAILED": "1"}, "tests failed"),
+            "battery": ({"FAKE_POWER": "Battery Power"}, "start: power source is battery, not AC"),
+            "unplugged": ({"FAKE_POWER_SWITCH_AFTER": "4"}, "power source is battery, not AC"),
+            "nopower": ({"FAKE_PMSET_MISSING": "1"}, "start: power source is unknown, not AC"),
+            "hot": ({"FAKE_THERMAL_WARNING": "1"}, "thermal: Thermal warning level set to 2."),
+            "wrapped": ({"CARGO_BUILD_RUSTC_WRAPPER": "sccache"}, "compiler wrapper configured"),
+        }
+        for prefix, (env, reason) in cases.items():
+            with self.subTest(prefix):
+                result = self.baseline(prefix, **env)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                reasons = self.summary(f"{prefix}-baseline-1")["invalidReasons"]
+                self.assertTrue(any(reason in text for text in reasons), reasons)
+        unplugged = self.summary("unplugged-baseline-1")
+        self.assertEqual(unplugged["power"][0]["powerSource"], "ac")
+        self.assertFalse(any(text.startswith("start:") for text in unplugged["invalidReasons"]))
+        report = self.summarize(*sorted(self.output.glob("*-baseline-1")))
+        self.assertEqual(sorted(report["excluded"]), sorted(f"{prefix}-baseline-1" for prefix in cases))
         self.assertEqual(report["groups"], {})
 
-    def test_comparison_requires_identical_selection_and_enough_trials(self):
-        output = self.root / "results"
-        first = self.measure("--run-prefix", "a", "--baseline", "HEAD", "--trials", "3", "--output-root", str(output))
-        self.assertEqual(first.returncode, 0, first.stderr)
-        second = self.measure("--run-prefix", "b", "--baseline", "HEAD", "--trials", "2", "--output-root",
-                              str(output), FAKE_TESTS="git::tests::a")
-        self.assertEqual(second.returncode, 0, second.stderr)
-        report = self.summarize(*sorted(output.glob("[ab]-*")))
-        problems = report["comparison"]["problems"]
-        self.assertFalse(report["comparison"]["complete"])
-        self.assertIn("mismatched selection.normalizedTestNamesSHA256", problems)
-        self.assertIn("b/baseline has 2 valid trials, needs 3", problems)
+    def test_ignored_tests_change_the_selection(self):
+        plain = self.baseline("plain")
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        ignored = self.baseline("ignored", FAKE_IGNORED="git::tests::a")
+        self.assertEqual(ignored.returncode, 0, ignored.stderr)
+        summary = self.summary("ignored-baseline-1")
+        self.assertEqual((summary["tests"]["passed"], summary["tests"]["ignored"]), (1, 1))
+        self.assertEqual(summary["selection"]["testNames"], self.summary("plain-baseline-1")["selection"]["testNames"])
+        self.assertNotEqual(summary["selection"]["normalizedIgnoredTestNamesSHA256"],
+                            self.summary("plain-baseline-1")["selection"]["normalizedIgnoredTestNamesSHA256"])
+        self.assertIn("(ignored)", (self.output / "ignored-baseline-1/tests.txt").read_text())
 
 
 if __name__ == "__main__":

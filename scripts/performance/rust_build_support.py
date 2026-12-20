@@ -15,7 +15,7 @@ from typing import Iterable, Optional
 
 # Bump when the workload or a recorded metric changes meaning; trials recorded
 # with different method versions are never compared.
-METHOD_VERSION = 1
+METHOD_VERSION = 2
 
 # The bundled executable every app build produces.
 EXECUTABLE_ARGS = ["-p", "ottam-core"]
@@ -55,7 +55,10 @@ SELECTIONS = {
 }
 
 # Ordered trial steps. `kind` is build (executable), test-compile, or test-run;
-# `edit` names a controlled edit applied just before the step.
+# `edit` names a controlled edit applied just before the step. Every build and
+# every test compilation after an edit sees exactly that one edit: the
+# executable and the test harness are separate compilations, so each edit is
+# followed by one of each before the next edit.
 STEPS = [
     {"name": "build-fresh", "kind": "build"},
     {"name": "build-noop", "kind": "build"},
@@ -65,6 +68,7 @@ STEPS = [
     {"name": "build-after-git-edit", "kind": "build", "edit": "git"},
     {"name": "test-compile-after-git-edit", "kind": "test-compile"},
     {"name": "test-compile-after-repeat-git-edit", "kind": "test-compile", "edit": "git"},
+    {"name": "build-after-repeat-git-edit", "kind": "build"},
     {"name": "build-after-transport-edit", "kind": "build", "edit": "transport"},
     {"name": "test-compile-after-transport-edit", "kind": "test-compile"},
 ]
@@ -82,15 +86,106 @@ COMPARABILITY_FIELDS = (
     "machine.identitySHA256",
     "selection.name",
     "selection.normalizedTestNamesSHA256",
+    "selection.normalizedIgnoredTestNamesSHA256",
+    "buildSettings.SHA256",
     "profile",
     "mixed",
 )
 
+# Settings outside the measured revision that change what or how Cargo builds.
+BUILD_ENVIRONMENT_PREFIXES = ("CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_REGISTRIES_")
+BUILD_ENVIRONMENT_NAMES = (
+    "RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
+    "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_INCREMENTAL", "RUSTUP_TOOLCHAIN",
+    "CARGO_CACHE_RUSTC_INFO",
+)
+# Set by the driver itself, so never part of the comparison.
+DRIVER_ENVIRONMENT = ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR")
+WRAPPER_ENVIRONMENT = ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
+                       "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
+WRAPPER_CONFIG_KEY = re.compile(r"^\s*(?:build\.)?(rustc-wrapper|rustc-workspace-wrapper)\s*=\s*(.*?)\s*$")
+
+
+def build_environment(environ: dict) -> dict:
+    return {
+        name: value for name, value in sorted(environ.items())
+        if name not in DRIVER_ENVIRONMENT
+        and (name in BUILD_ENVIRONMENT_NAMES or name.startswith(BUILD_ENVIRONMENT_PREFIXES))
+    }
+
+
+def cargo_config_files(start: str, cargo_home: str) -> list:
+    """Cargo's config search: every ancestor's .cargo, then CARGO_HOME."""
+    files, seen = [], set()
+    directory = os.path.abspath(start)
+    while True:
+        for name in ("config.toml", "config"):
+            candidate = os.path.join(directory, ".cargo", name)
+            if os.path.isfile(candidate):
+                files.append(candidate)
+                seen.add(os.path.realpath(candidate))
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    for name in ("config.toml", "config"):
+        candidate = os.path.join(cargo_home, name)
+        if os.path.isfile(candidate) and os.path.realpath(candidate) not in seen:
+            files.append(candidate)
+    return files
+
+
+def build_settings(environ: dict, start: str, cargo_home: str, checkout: str) -> dict:
+    """Build-affecting environment and Cargo config outside the checkout.
+
+    Config inside the checkout belongs to the measured revision, so it is
+    listed but not compared. Wrappers anywhere make the trial invalid.
+    """
+    environment = build_environment(environ)
+    checkout = os.path.realpath(checkout) + os.sep
+    external, internal, wrappers = {}, [], []
+    for name in WRAPPER_ENVIRONMENT:
+        if environ.get(name):
+            wrappers.append(f"{name}={environ[name]}")
+    for path in cargo_config_files(start, cargo_home):
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+        for line in text.splitlines():
+            match = WRAPPER_CONFIG_KEY.match(line)
+            if match and match.group(2).strip("\"' "):
+                wrappers.append(f"{path}: {line.strip()}")
+        if os.path.realpath(path).startswith(checkout):
+            internal.append(os.path.relpath(os.path.realpath(path), checkout))
+        else:
+            external[path] = digest(text)
+    comparable = {"environment": environment, "externalCargoConfig": external}
+    return {
+        "environment": environment,
+        "externalCargoConfigSHA256": external,
+        "checkoutCargoConfig": internal,
+        "wrappers": wrappers,
+        "SHA256": digest(comparable),
+    }
+
 
 def resolve_edit_path(source: str, edit: str) -> Optional[str]:
+    """The first existing candidate. A symlinked candidate, or one resolving
+    outside the checkout, is refused so an edit can never write elsewhere."""
+    root = os.path.realpath(source) + os.sep
     for relative in EDITS[edit]:
-        if os.path.isfile(os.path.join(source, relative)):
-            return relative
+        path = os.path.join(source, relative)
+        if not os.path.lexists(path):
+            continue
+        parent = os.path.dirname(relative)
+        while parent:
+            if os.path.islink(os.path.join(source, parent)):
+                raise ValueError(f"refusing to edit {relative}: {parent} is a symlink")
+            parent = os.path.dirname(parent)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise ValueError(f"refusing to edit {relative}: not a regular file")
+        if not os.path.realpath(path).startswith(root):
+            raise ValueError(f"refusing to edit {relative}: it resolves outside the checkout")
+        return relative
     return None
 
 
@@ -112,9 +207,26 @@ def apply_edit(source: str, edit: str, value: int) -> str:
     path = os.path.join(source, relative)
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
-    with open(path, "w", encoding="utf-8") as handle:
+    # O_NOFOLLOW: a symlink swapped in after the check still cannot redirect the write.
+    descriptor = os.open(path, os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(edit_text(text, edit, value))
     return relative
+
+
+def edits_seen(steps: list) -> list:
+    """(step, edits applied since the previous step of the same compilation)."""
+    pending = {"build": [], "test-compile": []}
+    seen = []
+    for step in steps:
+        if step.get("edit"):
+            for edits in pending.values():
+                edits.append(step["edit"])
+        kind = step["kind"]
+        if kind in pending:
+            seen.append((step["name"], pending[kind]))
+            pending[kind] = []
+    return seen
 
 
 def resolve_selection(source: str, name: str) -> dict:
@@ -130,6 +242,11 @@ def test_args(selection: dict, *extra: str) -> list:
     """`cargo test` arguments; filters go to libtest, which accepts several."""
     harness = list(selection["filters"]) + list(extra)
     return list(selection["cargo_args"]) + (["--", *harness] if harness else [])
+
+
+def safe_run_name(name: str) -> bool:
+    """A run name is one path component: no separators, dots-only, or leading dot."""
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*", name))
 
 
 def parse_test_list(output: str) -> list:
