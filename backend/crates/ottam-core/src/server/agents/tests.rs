@@ -10666,7 +10666,7 @@ async fn a_failed_checkout_starts_no_child() {
 }
 
 /// A parent removes a child's worktree only once nothing in it would be
-/// lost; every refusal removes nothing. Afterwards the child is detached,
+/// lost and the child is not working; every refusal removes nothing. Afterwards the child is detached,
 /// and a message to it says why it cannot run.
 #[tokio::test]
 async fn a_parent_removes_its_childs_merged_worktree() {
@@ -10687,6 +10687,23 @@ async fn a_parent_removes_its_childs_merged_worktree() {
 
     let error = fixture.remove(&sharing).await.expect_err("nothing to remove");
     assert!(error.contains("works in your folder"), "{error}");
+
+    let prompts = fixture.harness.adapter().recorded_prompts().len();
+    fixture.delegate("hold", true).await.expect("delegates");
+    let working = fixture.harness.child_ids().await.remove(2);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !fixture.harness.adapter().recorded_prompts()[prompts..]
+            .iter()
+            .any(|prompt| prompt.contains("hold"))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the child holds its prompt");
+    let error = fixture.remove(&working).await.expect_err("still working");
+    assert!(error.contains("is still working, so its worktree was kept"), "{error}");
+    assert!(Path::new(&fixture.root(&working).await.canonical_path).exists());
 
     std::fs::write(checkout.join("notes.md"), "done\n").expect("writes");
     let error = fixture.remove(&child).await.expect_err("uncommitted work");
