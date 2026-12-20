@@ -1,6 +1,10 @@
 //! Ottam's own tools, on the proxy's reserved `ottam` path. Every
-//! session is given it, with or without user servers. What each tool does is
-//! the server's: see [`OttamTools`] and `docs/architecture/backend/mcp.md`
+//! session is given it, with or without user servers.
+//!
+//! This path only translates: it names the calling session from the
+//! validated token, turns a call into an orchestration command, and words
+//! the outcome for the agent. Whether the caller may do it is the
+//! [`Orchestrator`]'s to decide; see `docs/architecture/backend/mcp.md`
 //! § Delegation.
 //!
 //! Every call returns at once. A delegated child's report reaches its parent
@@ -9,6 +13,11 @@
 
 use super::proxy::McpEndpoint;
 use super::tokens::McpCaller;
+use crate::orchestration::{
+    AgentCaller, ChildListing, ChildName, ChildState, ChildStop, Delegate, DelegateTarget,
+    DelegationTargets, Delivery, Orchestrator, ReadHistory, ReadToolCall, Refusal, RemovedWorktree,
+    Role,
+};
 use futures::future::BoxFuture;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
@@ -32,105 +41,23 @@ const GET_SESSION_MESSAGES: &str = "get_session_messages";
 const GET_SESSION_TOOLCALL_OUTPUT: &str = "get_session_toolcall_output";
 const GET_CONVERSATION_INFO: &str = "get_conversation_info";
 
-/// Tools only a parent may call: a child cannot delegate, so it has none of
-/// its own to reach.
-const PARENT_ONLY: [&str; 5] = [
-    DELEGATE,
-    MESSAGE_CHILD,
-    LIST_CHILDREN,
-    STOP_CHILD,
-    REMOVE_CHILD_WORKTREE,
-];
-
-/// The agents a parent can delegate to.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct DelegationTargets {
-    /// The named agents' names.
-    pub(crate) named: Vec<String>,
-    /// The installed agents, as `(id, display name)`.
-    pub(crate) installed: Vec<(String, String)>,
-}
-
-/// A `delegate` call. `agent` names a named agent; without it, `engine`
-/// names an installed agent, and without either the caller's own agent
-/// runs the task.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct DelegateRequest {
-    pub(crate) agent: Option<String>,
-    pub(crate) engine: Option<String>,
-    pub(crate) model: Option<String>,
-    pub(crate) mode: Option<String>,
-    /// Names the task in the parent and the sidebar; absent, the prompt's
-    /// first line does.
-    pub(crate) title: Option<String>,
-    pub(crate) prompt: String,
-    /// Whether the child works in a new worktree of its own rather than
-    /// its parent's folder.
-    pub(crate) worktree: bool,
-}
-
-/// What the tools do, given the conversation that called. An `Err` is the
-/// message the agent sees as a failed call.
-pub(crate) trait OttamTools: Send + Sync + 'static {
-    /// Whether the caller's conversation is itself a delegated child, which
-    /// is offered no delegation tools.
-    fn is_child(&self, caller: &McpCaller) -> BoxFuture<'_, bool>;
-    /// The agents `delegate` takes, listed in its definition.
-    fn delegation_targets(&self) -> BoxFuture<'_, DelegationTargets>;
-    fn delegate(
-        &self,
-        caller: McpCaller,
-        request: DelegateRequest,
-    ) -> BoxFuture<'_, Result<String, String>>;
-    fn list_children(&self, caller: McpCaller) -> BoxFuture<'_, Result<String, String>>;
-    /// `child` is a child's conversation id, or its task title or agent
-    /// name when only one child has it.
-    fn message_child(
-        &self,
-        caller: McpCaller,
-        child: String,
-        message: String,
-    ) -> BoxFuture<'_, Result<String, String>>;
-    fn stop_child(&self, caller: McpCaller, child: String)
-        -> BoxFuture<'_, Result<String, String>>;
-    /// Remove the worktree a child works in alone, once nothing in it would
-    /// be lost.
-    fn remove_child_worktree(
-        &self,
-        caller: McpCaller,
-        child: String,
-    ) -> BoxFuture<'_, Result<String, String>>;
-    fn message_parent(
-        &self,
-        caller: McpCaller,
-        message: String,
-    ) -> BoxFuture<'_, Result<String, String>>;
-    /// The caller's own conversation: ids, agent, related agents and usage.
-    fn conversation_info(&self, caller: McpCaller) -> BoxFuture<'_, Result<String, String>>;
-    /// A page of a conversation's history: `conversation` absent reads a
-    /// child's parent, or the caller's own conversation when it has none.
-    fn session_messages(
-        &self,
-        caller: McpCaller,
-        conversation: Option<String>,
-        before: Option<u64>,
-        limit: Option<u64>,
-    ) -> BoxFuture<'_, Result<String, String>>;
-    fn toolcall_output(
-        &self,
-        caller: McpCaller,
-        conversation: Option<String>,
-        tool_call_id: String,
-        offset: Option<u64>,
-    ) -> BoxFuture<'_, Result<String, String>>;
+/// The calling session as orchestration knows it. A shared token's caller
+/// must be [`McpCaller::attributed`] first, so it names the call's session.
+pub(crate) fn agent_caller(caller: &McpCaller) -> AgentCaller {
+    AgentCaller {
+        workspace_id: caller.workspace_id.clone(),
+        conversation_id: caller.conversation_id.clone(),
+        agent_id: caller.agent_id.clone(),
+        session_id: caller.session_id.clone(),
+    }
 }
 
 pub(crate) struct OttamEndpoint {
-    tools: Arc<dyn OttamTools>,
+    tools: Arc<dyn Orchestrator>,
 }
 
 impl OttamEndpoint {
-    pub(crate) fn new(tools: Arc<dyn OttamTools>) -> Self {
+    pub(crate) fn new(tools: Arc<dyn Orchestrator>) -> Self {
         Self { tools }
     }
 }
@@ -360,27 +287,146 @@ fn string_argument(request: &CallToolRequestParams, name: &str) -> Result<String
 
 /// A `delegate` call's arguments. A named agent brings its own model and
 /// mode, so it takes neither, nor an engine.
-fn delegate_request(request: &CallToolRequestParams) -> Result<DelegateRequest, String> {
+fn delegate_command(request: &CallToolRequestParams) -> Result<Delegate, String> {
     let optional = |name| string_argument(request, name).ok();
-    let delegation = DelegateRequest {
-        agent: optional("agent"),
-        engine: optional("engine"),
-        model: optional("model"),
-        mode: optional("mode"),
+    let (engine, model, mode) = (optional("engine"), optional("model"), optional("mode"));
+    let target = match optional("agent") {
+        Some(_) if engine.is_some() || model.is_some() || mode.is_some() => {
+            return Err(
+                "A named agent has its own engine, model and mode: pass `agent` alone, or \
+                 `engine` with an optional `model` and `mode`."
+                    .to_owned(),
+            )
+        }
+        Some(agent) => DelegateTarget::Named(agent),
+        None => DelegateTarget::Agent {
+            engine,
+            model,
+            mode,
+        },
+    };
+    Ok(Delegate {
+        target,
         title: optional("title"),
         prompt: string_argument(request, "prompt")?,
         worktree: bool_argument(request, "worktree")?,
+    })
+}
+
+fn refused(refusal: Refusal) -> String {
+    refusal.message
+}
+
+fn delegated_text(child: ChildName, worktree: bool) -> String {
+    let place = if worktree {
+        " It works in its own worktree; its report names the branch and folder."
+    } else {
+        ""
     };
-    if delegation.agent.is_some()
-        && (delegation.engine.is_some() || delegation.model.is_some() || delegation.mode.is_some())
-    {
-        return Err(
-            "A named agent has its own engine, model and mode: pass `agent` alone, or \
-             `engine` with an optional `model` and `mode`."
-                .to_owned(),
-        );
+    format!(
+        "Delegated to {} in conversation {}. It is working now.{place} Its report \
+         will arrive in this conversation as a new message when it finishes, so do \
+         not wait or poll for it: continue with other work, or end your turn.",
+        child.name, child.conversation_id.0
+    )
+}
+
+fn worktree_removed_text(removed: RemovedWorktree) -> String {
+    let RemovedWorktree {
+        child,
+        path,
+        branch,
+        branch_kept,
+        note,
+    } = removed;
+    let branch = if branch_kept {
+        format!("Its branch {branch} is kept.")
+    } else {
+        format!("Its branch {branch} had no commits of its own and was deleted.")
+    };
+    let note = note.map(|note| format!(" {note}")).unwrap_or_default();
+    format!(
+        "Removed {} ({})'s worktree at {path}. {branch}{note} Its conversation stays \
+         readable with get_session_messages, but it cannot work again.",
+        child.name, child.conversation_id.0
+    )
+}
+
+fn children_text(children: Vec<ChildListing>) -> String {
+    if children.is_empty() {
+        return "This conversation has not delegated to any agent.".to_owned();
     }
-    Ok(delegation)
+    let lines: Vec<String> = children
+        .into_iter()
+        .map(|listing| {
+            let mut line = format!(
+                "- {} ({}): {}",
+                listing.child.name,
+                listing.child.conversation_id.0,
+                listing.state.label()
+            );
+            if let Some(worktree) = listing.worktree {
+                line.push_str(&format!(". {worktree}"));
+            }
+            if let Some(report) = listing.report_excerpt {
+                // A stopped or failed turn's last words are not a report.
+                let label = match listing.state {
+                    ChildState::Idle => "Latest report",
+                    _ => "Its last message before that",
+                };
+                line.push_str(&format!(". {label}: \"{report}\""));
+            }
+            line
+        })
+        .collect();
+    lines.join("\n")
+}
+
+fn child_message_text((child, delivery): (ChildName, Delivery)) -> String {
+    match delivery {
+        Delivery::Now => format!(
+            "{} ({}) is reading your message now. Its reply arrives in this \
+             conversation as a new message when it finishes, so do not wait or poll \
+             for it.",
+            child.name, child.conversation_id.0
+        ),
+        Delivery::AtTurnEnd | Delivery::HeldForUser => format!(
+            "{} ({}) is working, so your message waits for the end of its turn. It \
+             reads it then, and its reply arrives here as a new message.",
+            child.name, child.conversation_id.0
+        ),
+    }
+}
+
+fn child_stop_text((child, stop): (ChildName, ChildStop)) -> String {
+    match stop {
+        ChildStop::Stopped => format!(
+            "Stopped {} ({}). Its conversation keeps what it did so far; message_child \
+             starts it again.",
+            child.name, child.conversation_id.0
+        ),
+        ChildStop::NotWorking(state) => format!(
+            "{} ({}) is not working; it is {}.",
+            child.name,
+            child.conversation_id.0,
+            state.label()
+        ),
+    }
+}
+
+fn parent_message_text(delivery: Delivery) -> String {
+    match delivery {
+        Delivery::Now => "Your parent is reading your message now. Keep working on your task; \
+                          its reply, if any, arrives as a new message after your turn."
+            .to_owned(),
+        Delivery::AtTurnEnd => "Your parent is busy, so your message waits for the end of its \
+                                turn. Keep working on your task."
+            .to_owned(),
+        Delivery::HeldForUser => "Your parent has been woken often enough without the user, \
+                                  so your message waits for the user's next message. Keep \
+                                  working on your task."
+            .to_owned(),
+    }
 }
 
 /// A flag, absent as false, which some agents send as a string.
@@ -434,12 +480,12 @@ impl McpEndpoint for OttamEndpoint {
             // A shared token's listing names no session, and its caller is
             // whichever conversation minted the token. Its sessions may be
             // parents or children, so it lists both sets and a call outside
-            // the caller's role is refused below.
+            // the caller's role is refused when it calls.
             let tools = if caller.shared {
                 let mut tools = parent_tools(&self.tools.delegation_targets().await);
                 tools.push(message_parent_tool());
                 tools
-            } else if self.tools.is_child(&caller).await {
+            } else if self.tools.role(&agent_caller(&caller)).await == Role::Child {
                 child_tools()
             } else {
                 parent_tools(&self.tools.delegation_targets().await)
@@ -467,68 +513,102 @@ impl McpEndpoint for OttamEndpoint {
                 )));
             }
             let name = request.name.to_string();
-            let is_child = self.tools.is_child(&caller).await;
-            if PARENT_ONLY.contains(&name.as_str()) && is_child {
-                return Ok(text_result(Err(
-                    "A delegated agent cannot delegate; report back to your parent instead"
-                        .to_owned(),
-                )));
-            }
-            if name == MESSAGE_PARENT && !is_child {
-                return Ok(text_result(Err(
-                    "This conversation was not delegated, so it has no parent to message."
-                        .to_owned(),
-                )));
-            }
+            let caller = agent_caller(&caller);
             let conversation = || string_argument(&request, "conversation").ok();
             let result = match name.as_str() {
-                DELEGATE => match delegate_request(&request) {
-                    Ok(delegation) => self.tools.delegate(caller, delegation).await,
+                DELEGATE => match delegate_command(&request) {
+                    Ok(command) => {
+                        let worktree = command.worktree;
+                        self.tools
+                            .delegate(caller, command)
+                            .await
+                            .map(|child| delegated_text(child, worktree))
+                            .map_err(refused)
+                    }
                     Err(error) => Err(error),
                 },
-                LIST_CHILDREN => self.tools.list_children(caller).await,
-                GET_CONVERSATION_INFO => self.tools.conversation_info(caller).await,
+                LIST_CHILDREN => self
+                    .tools
+                    .list_children(caller)
+                    .await
+                    .map(children_text)
+                    .map_err(refused),
+                GET_CONVERSATION_INFO => {
+                    self.tools.conversation_info(caller).await.map_err(refused)
+                }
                 MESSAGE_CHILD => match (
                     string_argument(&request, "child"),
                     string_argument(&request, "message"),
                 ) {
-                    (Ok(child), Ok(message)) => {
-                        self.tools.message_child(caller, child, message).await
-                    }
+                    (Ok(child), Ok(message)) => self
+                        .tools
+                        .message_child(caller, child, message)
+                        .await
+                        .map(child_message_text)
+                        .map_err(refused),
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 },
                 STOP_CHILD => match string_argument(&request, "child") {
-                    Ok(child) => self.tools.stop_child(caller, child).await,
+                    Ok(child) => self
+                        .tools
+                        .stop_child(caller, child)
+                        .await
+                        .map(child_stop_text)
+                        .map_err(refused),
                     Err(error) => Err(error),
                 },
                 REMOVE_CHILD_WORKTREE => match string_argument(&request, "child") {
-                    Ok(child) => self.tools.remove_child_worktree(caller, child).await,
+                    Ok(child) => self
+                        .tools
+                        .remove_child_worktree(caller, child)
+                        .await
+                        .map(worktree_removed_text)
+                        .map_err(refused),
                     Err(error) => Err(error),
                 },
                 MESSAGE_PARENT => match string_argument(&request, "message") {
-                    Ok(message) => self.tools.message_parent(caller, message).await,
+                    Ok(message) => self
+                        .tools
+                        .message_parent(caller, message)
+                        .await
+                        .map(parent_message_text)
+                        .map_err(refused),
                     Err(error) => Err(error),
                 },
                 GET_SESSION_MESSAGES => match (
                     number_argument(&request, "before"),
                     number_argument(&request, "limit"),
                 ) {
-                    (Ok(before), Ok(limit)) => {
-                        self.tools
-                            .session_messages(caller, conversation(), before, limit)
-                            .await
-                    }
+                    (Ok(before), Ok(limit)) => self
+                        .tools
+                        .read_history(
+                            caller,
+                            ReadHistory {
+                                conversation: conversation(),
+                                before,
+                                limit,
+                            },
+                        )
+                        .await
+                        .map_err(refused),
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 },
                 GET_SESSION_TOOLCALL_OUTPUT => match (
                     string_argument(&request, "tool_call_id"),
                     number_argument(&request, "offset"),
                 ) {
-                    (Ok(tool_call_id), Ok(offset)) => {
-                        self.tools
-                            .toolcall_output(caller, conversation(), tool_call_id, offset)
-                            .await
-                    }
+                    (Ok(tool_call_id), Ok(offset)) => self
+                        .tools
+                        .read_tool_call(
+                            caller,
+                            ReadToolCall {
+                                conversation: conversation(),
+                                tool_call_id,
+                                offset,
+                            },
+                        )
+                        .await
+                        .map_err(refused),
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 },
                 other => {

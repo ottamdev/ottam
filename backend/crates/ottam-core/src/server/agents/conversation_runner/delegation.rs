@@ -17,7 +17,11 @@
 use super::{ConversationRunContext, ConversationRunCoordinator};
 use crate::agent::{AgentDefinition, AgentId, ModelCatalogService};
 use crate::core_error::CoreError;
-use crate::mcp::{OttamTools, DelegateRequest, DelegationTargets, McpCaller};
+use crate::orchestration::{
+    AgentCaller, ChildListing, ChildName, ChildState, ChildStop, ChildrenOnDelete, Delegate,
+    DelegateTarget, DelegationTargets, Delivery, NotesDelivered, Orchestrator, ReadHistory,
+    ReadToolCall, Refusal, RefusalKind, RemovedWorktree, Role,
+};
 use crate::server::attention::{Ended, Settle};
 use crate::server::chat::{
     ChatService, ChildLink, DelegatedChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
@@ -30,13 +34,13 @@ use crate::storage::models::{ConversationId, ProjectId, ProjectSourceId, Workspa
 use crate::storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
 use crate::storage::Database;
 use ottam_protocol::{
-    ConversationContextUsage, ConversationContinueDelegationResult, ConversationDeleteChildren,
-    ConversationDeleteResult, ConversationDetail, ConversationID, ConversationInitialMessage,
-    ConversationListChangedParams, ConversationRunID, ConversationRunStatus,
-    ConversationRunSummary, ConversationSendToParentResult, ConversationStartRunParams,
-    DelegationNote, DelegationNoteKind, DelegationNoteState, DelegationStopCause, DelegationTask,
-    EngineID, ProtocolNotification, RunOrigin, WorkingRootAvailability, WorkingRootKind,
-    WorkingRootSelection, WorkingRootSummary, WorkspaceID, DELEGATION_ACK_DIRECTIVE, METHOD_CONVERSATION_LIST_CHANGED,
+    ConversationContextUsage, ConversationDeleteResult, ConversationDetail, ConversationID,
+    ConversationInitialMessage, ConversationListChangedParams, ConversationRunID,
+    ConversationRunStatus, ConversationRunSummary, ConversationStartRunParams, DelegationNote,
+    DelegationNoteKind, DelegationNoteState, DelegationStopCause, DelegationTask, EngineID,
+    ProtocolNotification, RunOrigin, WorkingRootAvailability, WorkingRootKind,
+    WorkingRootSelection, WorkingRootSummary, WorkspaceID, DELEGATION_ACK_DIRECTIVE,
+    METHOD_CONVERSATION_LIST_CHANGED,
 };
 use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -94,8 +98,6 @@ struct DelegationTarget {
     avatar_seed: Option<u32>,
     /// The named agent's id; none ad hoc.
     named_agent_id: Option<String>,
-    /// Whether finding it waited on a probe of the agent's choices.
-    probed: bool,
 }
 
 /// A seed for an ad-hoc child's tile, so two children of one agent look
@@ -428,26 +430,25 @@ async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> Strin
     report
 }
 
-/// A child's state, as `list_children` and the status block name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChildState {
-    Working,
-    WaitingOnPermission,
-    Idle,
-    Failed,
-    Stopped,
+/// The turn an agent's call came from, as core tracks its session's runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CallerTurn {
+    /// No run of the session: the call came from work core tracks no run
+    /// for.
+    Untracked,
+    Live(ConversationRunID),
+    /// Its only run is being stopped.
+    Stopping,
 }
 
-impl ChildState {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Working => "working",
-            Self::WaitingOnPermission => "waiting on a permission",
-            Self::Idle => "idle",
-            Self::Failed => "failed",
-            Self::Stopped => "stopped",
-        }
-    }
+/// A refusal for a failure the coordinator met partway, worded for the
+/// agent.
+fn failed(error: CoreError) -> Refusal {
+    Refusal::new(RefusalKind::Failed, error.message)
+}
+
+fn unavailable(message: &str) -> Refusal {
+    Refusal::new(RefusalKind::Unavailable, message)
 }
 
 fn note_state(status: &ConversationRunStatus) -> DelegationNoteState {
@@ -472,8 +473,32 @@ impl ConversationRunCoordinator {
         let _ = self.delegation.catalog.set(catalog);
     }
 
-    /// The tools the proxy's `ottam` path answers with.
-    pub(in crate::server::agents) fn ottam_tools(&self) -> Arc<dyn OttamTools> {
+    /// Holds `parent`'s `starting` lock, pausing its `delegate` and
+    /// `message_child` calls and its Stop cascade after they are admitted.
+    #[cfg(test)]
+    pub(in crate::server::agents) async fn hold_delegation_starts(
+        &self,
+        parent: &ConversationID,
+    ) -> super::ConversationLockGuard<'_> {
+        super::lock_conversation(&self.delegation.starting, parent).await
+    }
+
+    /// How many calls hold or wait on `parent`'s `starting` lock.
+    #[cfg(test)]
+    pub(in crate::server::agents) fn delegation_start_contenders(
+        &self,
+        parent: &ConversationID,
+    ) -> usize {
+        self.delegation
+            .starting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(parent)
+            .map_or(0, |lock| Arc::strong_count(lock) - 1)
+    }
+
+    /// The agent commands, as the proxy's `ottam` path calls them.
+    pub(in crate::server::agents) fn ottam_tools(&self) -> Arc<dyn Orchestrator> {
         Arc::new(DelegationTools {
             coordinator: self.this.clone(),
         })
@@ -505,17 +530,69 @@ impl ConversationRunCoordinator {
             .map(|run| run.context.run_id.clone())
     }
 
-    /// The running run of `caller`'s own agent session, if it has one.
-    async fn callers_run(&self, caller: &McpCaller) -> Option<ConversationRunID> {
-        let session = caller.session_id.as_ref()?;
-        self.active_runs()
-            .await
-            .values()
-            .find(|run| {
-                run.context.conversation_id == caller.conversation_id
-                    && run.session_id.as_ref() == Some(session)
-            })
-            .map(|run| run.context.run_id.clone())
+    /// The turn `caller`'s own agent session is in. A live run wins over a
+    /// stopping one, as when a steer replaces a run on the same session.
+    async fn callers_turn(&self, caller: &AgentCaller) -> CallerTurn {
+        let Some(session) = caller.session_id.as_ref() else {
+            return CallerTurn::Untracked;
+        };
+        let runs = self.active_runs().await;
+        let mut turn = CallerTurn::Untracked;
+        for run in runs.values().filter(|run| {
+            run.context.conversation_id == caller.conversation_id
+                && run.session_id.as_ref() == Some(session)
+        }) {
+            if !run.cancel.is_cancelled() {
+                return CallerTurn::Live(run.context.run_id.clone());
+            }
+            turn = CallerTurn::Stopping;
+        }
+        turn
+    }
+
+    /// Refuses a command that would start work for a stale turn: one that
+    /// was stopping when the call arrived, or that was live then and has
+    /// since ended or begun stopping. Checked under the parent's `starting`
+    /// lock, which a Stop's cascade also takes, so a child either starts
+    /// before the cascade looks or not at all.
+    ///
+    /// An untracked call is let through: an agent's own work that no run
+    /// tracks, such as a background task, or one whose follow-up run has not
+    /// opened yet, can call too.
+    async fn refuse_if_stale(
+        &self,
+        caller: &AgentCaller,
+        admitted: &CallerTurn,
+        message: &str,
+    ) -> Result<(), Refusal> {
+        let stale = match admitted {
+            CallerTurn::Untracked => false,
+            CallerTurn::Stopping => true,
+            CallerTurn::Live(run) => {
+                !matches!(self.callers_turn(caller).await, CallerTurn::Live(now) if now == *run)
+            }
+        };
+        if stale {
+            Err(Refusal::new(RefusalKind::StaleTurn, message))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The caller's chat, when the caller may give a parent's command.
+    async fn parent_chat(
+        &self,
+        caller: &AgentCaller,
+        unavailable_message: &str,
+    ) -> Result<ChatService, Refusal> {
+        let chat = self
+            .chat(&caller.workspace_id)
+            .ok_or_else(|| unavailable(unavailable_message))?;
+        match chat.parent_of(&caller.conversation_id).await {
+            Ok(None) => Ok(chat),
+            Ok(Some(_)) => Err(Refusal::child_cannot_delegate()),
+            Err(error) => Err(failed(error)),
+        }
     }
 
     /// The conversation's running run's agent and session, if it has one.
@@ -679,11 +756,14 @@ impl ConversationRunCoordinator {
         Ok((PathBuf::from(root.canonical_path), root.project_id))
     }
 
-    async fn is_child(&self, caller: &McpCaller) -> bool {
+    async fn role(&self, caller: &AgentCaller) -> Role {
         let Some(chat) = self.chat(&caller.workspace_id) else {
-            return false;
+            return Role::Parent;
         };
-        matches!(chat.parent_of(&caller.conversation_id).await, Ok(Some(_)))
+        match chat.parent_of(&caller.conversation_id).await {
+            Ok(Some(_)) => Role::Child,
+            _ => Role::Parent,
+        }
     }
 
     /// The installed agents, in the registry's order: those whose adapter
@@ -700,13 +780,18 @@ impl ConversationRunCoordinator {
     async fn delegation_target(
         &self,
         chat: &ChatService,
-        caller: &McpCaller,
-        request: &DelegateRequest,
+        caller: &AgentCaller,
+        target: &DelegateTarget,
     ) -> Result<DelegationTarget, String> {
-        if let Some(agent) = &request.agent {
-            return self.named_target(agent).await;
-        }
-        let (definition, own) = match &request.engine {
+        let (engine, model, mode) = match target {
+            DelegateTarget::Named(agent) => return self.named_target(agent).await,
+            DelegateTarget::Agent {
+                engine,
+                model,
+                mode,
+            } => (engine, model, mode),
+        };
+        let (definition, own) = match engine {
             Some(engine) => {
                 let installed = self.installed_agents();
                 let listed = || {
@@ -762,11 +847,11 @@ impl ConversationRunCoordinator {
             ),
         };
         let catalog = self.delegation.catalog.get();
-        let probed = match catalog {
-            Some(catalog) => self.learn_choices(catalog, &definition, request).await,
-            None => false,
-        };
-        let model_id = match &request.model {
+        if let Some(catalog) = catalog {
+            self.learn_choices(catalog, &definition, model.is_some(), mode.is_some())
+                .await;
+        }
+        let model_id = match model {
             Some(model) => {
                 let models = catalog
                     .map(|catalog| catalog.models_for(&definition.agent_id))
@@ -784,7 +869,7 @@ impl ConversationRunCoordinator {
             None if own => self.latest_model(chat, &caller.conversation_id).await,
             None => None,
         };
-        let mode_id = match &request.mode {
+        let mode_id = match mode {
             Some(mode) => {
                 let modes = catalog
                     .and_then(|catalog| catalog.session_selects_for(&definition.agent_id))
@@ -805,11 +890,10 @@ impl ConversationRunCoordinator {
             name: crate::server::engine_display_name(&definition),
             model_id,
             mode_id,
-            default_mode: request.mode.is_none(),
+            default_mode: mode.is_none(),
             instructions: String::new(),
             avatar_seed: Some(random_avatar_seed()),
             named_agent_id: None,
-            probed,
             definition,
         })
     }
@@ -818,23 +902,23 @@ impl ConversationRunCoordinator {
     /// names one core has not seen yet, as for an agent never run in this
     /// home. Unchecked, a wrong name would fail the child instead of the
     /// call. A probe that fails or runs past `CHOICES_WAIT` leaves the name
-    /// as given; the child's failure then reaches the parent. Whether it
-    /// waited on a probe.
+    /// as given; the child's failure then reaches the parent.
     async fn learn_choices(
         &self,
         catalog: &Arc<ModelCatalogService>,
         definition: &AgentDefinition,
-        request: &DelegateRequest,
-    ) -> bool {
+        names_model: bool,
+        names_mode: bool,
+    ) {
         let agent_id = &definition.agent_id;
-        let unknown_model = request.model.is_some() && catalog.models_for(agent_id).is_empty();
-        let unknown_mode = request.mode.is_some()
+        let unknown_model = names_model && catalog.models_for(agent_id).is_empty();
+        let unknown_mode = names_mode
             && catalog
                 .session_selects_for(agent_id)
                 .is_none_or(|selects| selects.modes.is_empty());
         // An agent probed lately that still lists none has none to give.
         if !(unknown_model || unknown_mode) || catalog.recently_attempted(agent_id) {
-            return false;
+            return;
         }
         match tokio::time::timeout(CHOICES_WAIT, catalog.probe_now(&self.registry, agent_id)).await
         {
@@ -844,7 +928,6 @@ impl ConversationRunCoordinator {
             }
             Err(_) => tracing::warn!("delegate stopped waiting for an agent's choices"),
         }
-        true
     }
 
     /// A failed run's error message. An agent that refused a model it
@@ -925,7 +1008,6 @@ impl ConversationRunCoordinator {
             instructions: named.instructions.trim().to_owned(),
             avatar_seed: None,
             named_agent_id: Some(named.id),
-            probed: false,
             definition,
         })
     }
@@ -948,40 +1030,51 @@ impl ConversationRunCoordinator {
 
     async fn delegate(
         self: &Arc<Self>,
-        caller: McpCaller,
-        request: DelegateRequest,
-    ) -> Result<String, String> {
+        caller: AgentCaller,
+        command: Delegate,
+    ) -> Result<ChildName, Refusal> {
         let chat = self
-            .chat(&caller.workspace_id)
-            .ok_or("Ottam cannot delegate right now")?;
+            .parent_chat(&caller, "Ottam cannot delegate right now")
+            .await?;
         let parent = caller.conversation_id.clone();
-        let calling_run = self.callers_run(&caller).await;
+        let admitted = self.callers_turn(&caller).await;
         // Outside the lock: reading an agent's choices may wait on a probe.
-        let target = self.delegation_target(&chat, &caller, &request).await?;
+        let target = self
+            .delegation_target(&chat, &caller, &command.target)
+            .await
+            .map_err(|message| Refusal::new(RefusalKind::UnknownTarget, message))?;
         let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
-        // A turn stopped while a probe ran has no one to start a child for,
-        // and `stop_children` could not see this one.
-        if target.probed && calling_run.is_some() && self.callers_run(&caller).await != calling_run
-        {
-            return Err(
-                "Your turn ended before the delegated agent started, so nothing was started."
-                    .to_owned(),
-            );
-        }
-        let DelegateRequest {
+        // A turn stopped meanwhile, a probe's wait included, has no one to
+        // start a child for.
+        self.refuse_if_stale(
+            &caller,
+            &admitted,
+            "Your turn ended before the delegated agent started, so nothing was started.",
+        )
+        .await?;
+        let Delegate {
             title,
             prompt,
-            mode: request_mode,
+            target: request_target,
             worktree: isolated,
-            ..
-        } = request;
+        } = command;
+        let request_mode = match request_target {
+            DelegateTarget::Agent { mode, .. } => mode,
+            DelegateTarget::Named(_) => None,
+        };
         let definition = &target.definition;
-        let working = self.working_children(&chat, &parent).await?;
+        let working = self
+            .working_children(&chat, &parent)
+            .await
+            .map_err(|message| Refusal::new(RefusalKind::Failed, message))?;
         if working.len() >= MAX_WORKING_CHILDREN {
-            return Err(format!(
-                "{MAX_WORKING_CHILDREN} delegated agents are already working: {}. Wait \
-                 for one to report back before delegating again.",
-                working.join(", ")
+            return Err(Refusal::new(
+                RefusalKind::TooManyWorking,
+                format!(
+                    "{MAX_WORKING_CHILDREN} delegated agents are already working: {}. Wait \
+                     for one to report back before delegating again.",
+                    working.join(", ")
+                ),
             ));
         }
         let parent_approves = self.approves_automatically(&chat, &parent).await;
@@ -1012,19 +1105,19 @@ impl ConversationRunCoordinator {
                     [] => String::new(),
                     modes => format!(", or pick one that asks: {}", modes.join(", ")),
                 };
-                return Err(format!(
-                    "This conversation asks before acting, so a delegated agent cannot run \
-                     in {}'s {mode} mode, which may act without asking. Leave `mode` \
-                     out{asking}.",
-                    target.name
+                return Err(Refusal::new(
+                    RefusalKind::ModeNotAllowed,
+                    format!(
+                        "This conversation asks before acting, so a delegated agent cannot \
+                         run in {}'s {mode} mode, which may act without asking. Leave \
+                         `mode` out{asking}.",
+                        target.name
+                    ),
                 ));
             }
         }
         let approves = !read_only && parent_approves;
-        let root = chat
-            .working_root(&parent)
-            .await
-            .map_err(|error| error.message)?;
+        let root = chat.working_root(&parent).await.map_err(failed)?;
         let selection = match (root.project_id.clone(), root.source_id.clone()) {
             (Some(project_id), Some(source_id)) => WorkingRootSelection::Project {
                 project_id,
@@ -1075,13 +1168,16 @@ impl ConversationRunCoordinator {
                 if let Some((host, held)) = checkout {
                     host.discard(held).await;
                 }
-                return Err(error.message);
+                return Err(failed(error));
             }
         };
         let child = created.conversation.conversation.conversation_id.clone();
-        let input = created
-            .initial_input
-            .ok_or("the delegated conversation has no first message")?;
+        let input = created.initial_input.ok_or_else(|| {
+            Refusal::new(
+                RefusalKind::Failed,
+                "the delegated conversation has no first message",
+            )
+        })?;
         // The turn that called `delegate`, so clients can show the child
         // there even when the agent's transcript does not name the call.
         let from_run = self.active_run_id(&parent).await;
@@ -1100,7 +1196,7 @@ impl ConversationRunCoordinator {
             Some((input.message_id.clone(), task)),
         )
         .await
-        .map_err(|error| error.message)?;
+        .map_err(failed)?;
         self.notify_list_changed(&caller.workspace_id);
         let started = match Self::run_root(&chat, &child).await {
             Ok((root, project_id)) => {
@@ -1129,60 +1225,67 @@ impl ConversationRunCoordinator {
             if let Err(error) = chat.forget_delegation_key(&child).await {
                 tracing::warn!(kind = error.kind, "a failed child kept its delegation key");
             }
-            return Err(format!(
-                "Ottam opened a conversation for {} ({}), but its agent could not \
-                 start: {}",
-                target.name, child.0, error.message
+            return Err(Refusal::new(
+                RefusalKind::Failed,
+                format!(
+                    "Ottam opened a conversation for {} ({}), but its agent could not \
+                     start: {}",
+                    target.name, child.0, error.message
+                ),
             ));
         }
-        let place = if isolated {
-            " It works in its own worktree; its report names the branch and folder.".to_owned()
-        } else {
-            String::new()
-        };
-        Ok(format!(
-            "Delegated to {} in conversation {}. It is working now.{place} Its report \
-             will arrive in this conversation as a new message when it finishes, so do \
-             not wait or poll for it: continue with other work, or end your turn.",
-            target.name, child.0
-        ))
+        Ok(ChildName {
+            name: target.name,
+            conversation_id: child,
+        })
     }
 
     /// A new worktree for a child, cut from where its parent's checkout
     /// stands: the parent's branch, or its commit on a detached HEAD.
     async fn child_checkout(
         &self,
-        caller: &McpCaller,
+        caller: &AgentCaller,
         parent_root: &WorkingRootSummary,
         task_name: &str,
-    ) -> Result<(WorktreeHost, HeldCheckout), String> {
+    ) -> Result<(WorktreeHost, HeldCheckout), Refusal> {
         let project_id = parent_root
             .project_id
             .as_ref()
             .filter(|_| parent_root.kind == WorkingRootKind::Project)
-            .ok_or(
-                "This conversation does not work in a git project, so a delegated agent \
-                 cannot get a worktree, and nothing was started. Delegate without \
-                 `worktree` to share this folder.",
-            )?;
+            .ok_or_else(|| {
+                Refusal::new(
+                    RefusalKind::Worktree,
+                    "This conversation does not work in a git project, so a delegated agent \
+                     cannot get a worktree, and nothing was started. Delegate without \
+                     `worktree` to share this folder.",
+                )
+            })?;
         if parent_root.availability != WorkingRootAvailability::Available {
-            return Err(
+            return Err(Refusal::new(
+                RefusalKind::Worktree,
                 "This conversation's folder is unavailable, so no worktree can be cut from \
-                 it, and nothing was started."
-                    .to_owned(),
-            );
+                 it, and nothing was started.",
+            ));
         }
         let host = self
             .delegation
             .host
             .get()
             .and_then(|host| host.worktrees.clone())
-            .ok_or("Ottam cannot create worktrees right now, so nothing was started.")?;
+            .ok_or_else(|| {
+                Refusal::new(
+                    RefusalKind::Unavailable,
+                    "Ottam cannot create worktrees right now, so nothing was started.",
+                )
+            })?;
         let (Ok(workspace_id), Ok(project_id)) = (
             WorkspaceId::try_from(caller.workspace_id.0.as_str()),
             ProjectId::try_from(project_id.0.as_str()),
         ) else {
-            return Err("Ottam could not tell which project to cut a worktree from.".to_owned());
+            return Err(Refusal::new(
+                RefusalKind::Worktree,
+                "Ottam could not tell which project to cut a worktree from.",
+            ));
         };
         let held = host
             .checkout(
@@ -1193,73 +1296,70 @@ impl ConversationRunCoordinator {
             )
             .await
             .map_err(|error| {
-                format!(
-                    "Ottam could not create a worktree for the delegated agent, so nothing \
-                     was started: {}",
-                    error.message
+                Refusal::new(
+                    RefusalKind::Worktree,
+                    format!(
+                        "Ottam could not create a worktree for the delegated agent, so \
+                         nothing was started: {}",
+                        error.message
+                    ),
                 )
             })?;
         Ok((host, held))
     }
 
-    async fn list_children(&self, caller: McpCaller) -> Result<String, String> {
+    async fn list_children(&self, caller: AgentCaller) -> Result<Vec<ChildListing>, Refusal> {
         let chat = self
-            .chat(&caller.workspace_id)
-            .ok_or("Ottam cannot list children right now")?;
+            .parent_chat(&caller, "Ottam cannot list children right now")
+            .await?;
         let children = chat
             .children(&caller.conversation_id)
             .await
-            .map_err(|error| error.message)?;
-        if children.is_empty() {
-            return Ok("This conversation has not delegated to any agent.".to_owned());
-        }
-        let mut lines = Vec::new();
-        for child in &children {
+            .map_err(failed)?;
+        let mut listing = Vec::new();
+        for child in children {
             let (state, latest) = self.child_state(&chat, &child.conversation_id).await;
-            let mut line = format!(
-                "- {} ({}): {}",
-                child.name,
-                child.conversation_id.0,
-                state.label()
-            );
-            if let Some(root) =
-                Self::own_worktree(&chat, &caller.conversation_id, &child.conversation_id).await
+            let worktree = match Self::own_worktree(
+                &chat,
+                &caller.conversation_id,
+                &child.conversation_id,
+            )
+            .await
             {
-                line.push_str(&format!(". {}", worktree_report(&chat, &root).await));
-            }
+                Some(root) => Some(worktree_report(&chat, &root).await),
+                None => None,
+            };
+            let mut report_excerpt = None;
             if let Some(run) = latest {
                 let report = chat
                     .final_report(&child.conversation_id, &run.run_id)
                     .await
                     .unwrap_or_default();
                 if !report.trim().is_empty() {
-                    // A stopped or failed turn's last words are not a report.
-                    let label = match state {
-                        ChildState::Idle => "Latest report",
-                        _ => "Its last message before that",
-                    };
-                    line.push_str(&format!(
-                        ". {label}: \"{}\"",
-                        excerpt(&report, LIST_EXCERPT_CHARS)
-                    ));
+                    report_excerpt = Some(excerpt(&report, LIST_EXCERPT_CHARS));
                 }
             }
-            lines.push(line);
+            listing.push(ChildListing {
+                child: ChildName {
+                    name: child.name,
+                    conversation_id: child.conversation_id,
+                },
+                state,
+                worktree,
+                report_excerpt,
+            });
         }
-        Ok(lines.join("\n"))
+        Ok(listing)
     }
 
     /// The caller's own conversation: what it is, who is running it, the
     /// agents around it, and the tokens it used as the agents reported them.
-    async fn conversation_info(&self, caller: McpCaller) -> Result<String, String> {
+    async fn conversation_info(&self, caller: AgentCaller) -> Result<String, Refusal> {
         let chat = self
             .chat(&caller.workspace_id)
-            .ok_or("Ottam cannot describe this conversation right now")?;
+            .ok_or_else(|| unavailable("Ottam cannot describe this conversation right now"))?;
         let me = &caller.conversation_id;
-        let detail = chat
-            .conversation_detail(me)
-            .await
-            .map_err(|error| error.message)?;
+        let detail = chat.conversation_detail(me).await.map_err(failed)?;
         let conversation = &detail.conversation;
         let mut lines = vec![
             format!("Conversation: {}", me.0),
@@ -1386,53 +1486,61 @@ impl ConversationRunCoordinator {
     /// delete.
     async fn remove_child_worktree(
         &self,
-        caller: McpCaller,
+        caller: AgentCaller,
         child: String,
-    ) -> Result<String, String> {
+    ) -> Result<RemovedWorktree, Refusal> {
         let chat = self
-            .chat(&caller.workspace_id)
-            .ok_or("Ottam cannot remove worktrees right now")?;
+            .parent_chat(&caller, "Ottam cannot remove worktrees right now")
+            .await?;
         let host = self
             .delegation
             .host
             .get()
             .and_then(|host| host.worktrees.clone())
-            .ok_or("Ottam cannot remove worktrees right now")?;
+            .ok_or_else(|| {
+                Refusal::new(
+                    RefusalKind::Unavailable,
+                    "Ottam cannot remove worktrees right now",
+                )
+            })?;
+        let kept = |message: String| Refusal::new(RefusalKind::Worktree, message);
         let parent = caller.conversation_id.clone();
-        let child = Self::resolve_child(&chat, &parent, &child).await?;
         // With `delegate` and `message_child`, so neither starts this child
         // while its worktree is checked and removed.
         let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
+        let child = Self::resolve_child(&chat, &parent, &child).await?;
         let name = format!("{} ({})", child.name, child.conversation_id.0);
         let Some(root) = Self::own_worktree(&chat, &parent, &child.conversation_id).await else {
-            return Err(format!(
+            return Err(kept(format!(
                 "{name} works in your folder, not a worktree of its own, so there is no \
                  worktree to remove."
-            ));
+            )));
         };
         let (Some(worktree), Some(source_id)) = (root.worktree.clone(), root.source_id.clone())
         else {
-            return Err(format!("Ottam could not tell which worktree {name} works in."));
+            return Err(kept(format!(
+                "Ottam could not tell which worktree {name} works in."
+            )));
         };
         if root.availability != WorkingRootAvailability::Available {
             let (removed, unavailable) =
                 unavailable_worktree(&chat, &root, &worktree.branch).await;
-            return Err(if removed == Some(true) {
+            return Err(kept(if removed == Some(true) {
                 format!("{name}'s {unavailable} already.")
             } else {
                 format!("{name}'s {unavailable}, so nothing was removed.")
-            });
+            }));
         }
-        if self.is_working(&child.conversation_id).await {
-            return Err(format!(
+        let still_working = || {
+            kept(format!(
                 "{name} is still working, so its worktree was kept. Wait for its report \
                  before removing it."
-            ));
+            ))
+        };
+        if self.is_working(&child.conversation_id).await {
+            return Err(still_working());
         }
-        let parent_root = chat
-            .working_root(&parent)
-            .await
-            .map_err(|error| error.message)?;
+        let parent_root = chat.working_root(&parent).await.map_err(failed)?;
         let (path, branch, base) = (
             root.canonical_path.clone(),
             worktree.branch.clone(),
@@ -1443,9 +1551,12 @@ impl ConversationRunCoordinator {
             let changes = crate::git::worktree_changes(&path, &branch, &base)?;
             let parent_head = crate::git::head_commit(&parent_path)?;
             let mut unmerged = false;
-            for commit in [crate::git::branch_commit(&path, &branch)?, crate::git::head_commit(&path)?]
-                .into_iter()
-                .flatten()
+            for commit in [
+                crate::git::branch_commit(&path, &branch)?,
+                crate::git::head_commit(&path)?,
+            ]
+            .into_iter()
+            .flatten()
             {
                 unmerged |= match &parent_head {
                     Some(head) => !crate::git::is_ancestor(&parent_path, &commit, head)?,
@@ -1456,32 +1567,34 @@ impl ConversationRunCoordinator {
         })
         .await;
         let (changes, unmerged) = checked.map_err(|error| {
-            format!(
+            kept(format!(
                 "Ottam could not read {name}'s worktree, so it was kept: {}",
                 error.message
-            )
+            ))
         })?;
         if changes.uncommitted > 0 {
-            return Err(format!(
+            return Err(kept(format!(
                 "{name}'s worktree has {}, so it was kept. Ask {} to commit them, or leave \
                  the worktree for the user to delete.",
                 count(changes.uncommitted, "uncommitted file"),
                 child.name
-            ));
+            )));
         }
         if unmerged {
-            return Err(format!(
+            return Err(kept(format!(
                 "{name}'s worktree has commits your checkout at {} does not contain, so it \
                  was kept. Merge branch {} first, or leave the worktree for the user to \
                  delete.",
                 parent_root.canonical_path, worktree.branch
-            ));
+            )));
         }
         let (Ok(source_id), Ok(conversation)) = (
             ProjectSourceId::try_from(source_id.0.as_str()),
             ConversationId::try_from(child.conversation_id.0.as_str()),
         ) else {
-            return Err(format!("Ottam could not tell which worktree {name} works in."));
+            return Err(kept(format!(
+                "Ottam could not tell which worktree {name} works in."
+            )));
         };
         let removal = host
             .remove_sole(SoleRemoval {
@@ -1492,42 +1605,34 @@ impl ConversationRunCoordinator {
             })
             .await
             .map_err(|error| match error.kind {
-                "worktreeShared" => format!(
+                "worktreeShared" => kept(format!(
                     "Another conversation also works in {name}'s worktree, so it was kept."
-                ),
-                "conversationWorking" => format!(
-                    "{name} is still working, so its worktree was kept. Wait for its report \
-                     before removing it."
-                ),
-                _ => format!("{name}'s worktree was kept: {}", error.message),
+                )),
+                "conversationWorking" => still_working(),
+                _ => kept(format!("{name}'s worktree was kept: {}", error.message)),
             })?;
         // Git checked the folder again as it removed it; nothing was
         // detached when it refused.
         if !removal.removed {
-            return Err(format!(
+            return Err(kept(format!(
                 "{name}'s worktree at {} was kept: {}",
                 removal.path,
-                removal.message.as_deref().unwrap_or("Ottam could not remove it.")
-            ));
+                removal
+                    .message
+                    .as_deref()
+                    .unwrap_or("Ottam could not remove it.")
+            )));
         }
-        let branch = if removal.branch_kept {
-            format!("Its branch {} is kept.", removal.branch)
-        } else {
-            format!(
-                "Its branch {} had no commits of its own and was deleted.",
-                removal.branch
-            )
-        };
-        let note = removal
-            .message
-            .as_deref()
-            .map(|message| format!(" {message}"))
-            .unwrap_or_default();
-        Ok(format!(
-            "Removed {name}'s worktree at {}. {branch}{note} Its conversation stays \
-             readable with get_session_messages, but it cannot work again.",
-            removal.path
-        ))
+        Ok(RemovedWorktree {
+            child: ChildName {
+                name: child.name,
+                conversation_id: child.conversation_id,
+            },
+            path: removal.path,
+            branch: removal.branch,
+            branch_kept: removal.branch_kept,
+            note: removal.message,
+        })
     }
 
     /// One of `parent`'s children, by conversation id, or by its task title
@@ -1536,10 +1641,13 @@ impl ConversationRunCoordinator {
         chat: &ChatService,
         parent: &ConversationID,
         reference: &str,
-    ) -> Result<DelegatedChild, String> {
-        let children = chat.children(parent).await.map_err(|error| error.message)?;
+    ) -> Result<DelegatedChild, Refusal> {
+        let unknown = |message: String| Refusal::new(RefusalKind::UnknownChild, message);
+        let children = chat.children(parent).await.map_err(failed)?;
         if children.is_empty() {
-            return Err("This conversation has not delegated to any agent.".to_owned());
+            return Err(unknown(
+                "This conversation has not delegated to any agent.".to_owned(),
+            ));
         }
         let reference = reference.trim();
         if let Some(child) = children
@@ -1569,15 +1677,15 @@ impl ConversationRunCoordinator {
         };
         match named.as_slice() {
             [only] => Ok((*only).clone()),
-            [] => Err(format!(
+            [] => Err(unknown(format!(
                 "No delegated agent of this conversation is {reference}. Its agents are: {}.",
                 listing()
-            )),
-            _ => Err(format!(
+            ))),
+            _ => Err(unknown(format!(
                 "More than one delegated agent is {reference}; name one by its conversation \
                  id: {}.",
                 listing()
-            )),
+            ))),
         }
     }
 
@@ -1599,14 +1707,15 @@ impl ConversationRunCoordinator {
 
     async fn message_child(
         self: &Arc<Self>,
-        caller: McpCaller,
+        caller: AgentCaller,
         child: String,
         message: String,
-    ) -> Result<String, String> {
+    ) -> Result<(ChildName, Delivery), Refusal> {
         let chat = self
-            .chat(&caller.workspace_id)
-            .ok_or("Ottam cannot send messages right now")?;
+            .parent_chat(&caller, "Ottam cannot send messages right now")
+            .await?;
         let parent = caller.conversation_id.clone();
+        let admitted = self.callers_turn(&caller).await;
         let child = Self::resolve_child(&chat, &parent, &child).await?;
         // Waking an idle child counts against the cap as delegating does.
         // Held before the worktree is read, so a removal in progress
@@ -1621,28 +1730,43 @@ impl ConversationRunCoordinator {
                     .unwrap_or_default();
                 let (removed, unavailable) = unavailable_worktree(&chat, &root, &branch).await;
                 let name = format!("{} ({})", child.name, child.conversation_id.0);
-                return Err(match removed {
-                    Some(true) => format!(
-                        "{name} cannot work again: its {unavailable}. Its conversation \
-                         stays readable with get_session_messages; to continue its work, \
-                         delegate a new task."
-                    ),
-                    Some(false) => format!(
-                        "{name} cannot work now: its {unavailable}. The user can add the \
-                         project back to this workspace."
-                    ),
-                    None => format!("{name} cannot work now: its {unavailable}."),
-                });
+                return Err(Refusal::new(
+                    RefusalKind::Worktree,
+                    match removed {
+                        Some(true) => format!(
+                            "{name} cannot work again: its {unavailable}. Its conversation \
+                             stays readable with get_session_messages; to continue its work, \
+                             delegate a new task."
+                        ),
+                        Some(false) => format!(
+                            "{name} cannot work now: its {unavailable}. The user can add the \
+                             project back to this workspace."
+                        ),
+                        None => format!("{name} cannot work now: its {unavailable}."),
+                    },
+                ));
             }
         }
+        self.refuse_if_stale(
+            &caller,
+            &admitted,
+            "Your turn ended before the message was sent, so nothing was sent.",
+        )
+        .await?;
         if !self.is_working(&child.conversation_id).await {
-            let working = self.working_children(&chat, &parent).await?;
+            let working = self
+                .working_children(&chat, &parent)
+                .await
+                .map_err(|message| Refusal::new(RefusalKind::Failed, message))?;
             if working.len() >= MAX_WORKING_CHILDREN {
-                return Err(format!(
-                    "{MAX_WORKING_CHILDREN} delegated agents are already working: {}. Wait \
-                     for one to report back before messaging {}, which is idle.",
-                    working.join(", "),
-                    child.name
+                return Err(Refusal::new(
+                    RefusalKind::TooManyWorking,
+                    format!(
+                        "{MAX_WORKING_CHILDREN} delegated agents are already working: {}. \
+                         Wait for one to report back before messaging {}, which is idle.",
+                        working.join(", "),
+                        child.name
+                    ),
                 ));
             }
         }
@@ -1659,47 +1783,48 @@ impl ConversationRunCoordinator {
         };
         chat.post_note(&child.conversation_id, &note, message, false)
             .await
-            .map_err(|error| error.message)?;
+            .map_err(failed)?;
         let delivered = self
             .try_deliver(&chat, &child.conversation_id)
             .await
             .map_err(|error| {
-                format!(
-                    "The message is in {}'s conversation ({}), but its agent could not \
-                     start: {}",
-                    child.name, child.conversation_id.0, error.message
+                Refusal::new(
+                    RefusalKind::Failed,
+                    format!(
+                        "The message is in {}'s conversation ({}), but its agent could not \
+                         start: {}",
+                        child.name, child.conversation_id.0, error.message
+                    ),
                 )
             })?;
-        Ok(if delivered.is_some() {
-            format!(
-                "{} ({}) is reading your message now. Its reply arrives in this \
-                 conversation as a new message when it finishes, so do not wait or poll \
-                 for it.",
-                child.name, child.conversation_id.0
-            )
+        let delivery = if delivered.is_some() {
+            Delivery::Now
         } else {
-            format!(
-                "{} ({}) is working, so your message waits for the end of its turn. It \
-                 reads it then, and its reply arrives here as a new message.",
-                child.name, child.conversation_id.0
-            )
-        })
+            Delivery::AtTurnEnd
+        };
+        Ok((
+            ChildName {
+                name: child.name,
+                conversation_id: child.conversation_id,
+            },
+            delivery,
+        ))
     }
 
     async fn message_parent(
         self: &Arc<Self>,
-        caller: McpCaller,
+        caller: AgentCaller,
         message: String,
-    ) -> Result<String, String> {
+    ) -> Result<Delivery, Refusal> {
         let chat = self
             .chat(&caller.workspace_id)
-            .ok_or("Ottam cannot send messages right now")?;
+            .ok_or_else(|| unavailable("Ottam cannot send messages right now"))?;
         let child = caller.conversation_id.clone();
         let (parent, name) = chat
             .delegation_of(&child)
             .await
-            .map_err(|error| error.message)?
-            .ok_or("This conversation was not delegated, so it has no parent to message.")?;
+            .map_err(failed)?
+            .ok_or_else(Refusal::not_delegated)?;
         let capped = self.wake_ups_capped(&parent, &child);
         let note = DelegationNote {
             child_conversation_id: child.clone(),
@@ -1714,43 +1839,35 @@ impl ConversationRunCoordinator {
         };
         chat.post_note(&parent, &note, message, false)
             .await
-            .map_err(|error| error.message)?;
+            .map_err(failed)?;
         if capped {
-            return Ok(
-                "Your parent has been woken often enough without the user, so your \
-                       message waits for the user's next message. Keep working on your task."
-                    .to_owned(),
-            );
+            return Ok(Delivery::HeldForUser);
         }
-        let delivered = self
-            .try_deliver(&chat, &parent)
-            .await
-            .map_err(|error| error.message)?;
+        let delivered = self.try_deliver(&chat, &parent).await.map_err(failed)?;
         Ok(if delivered.is_some() {
-            "Your parent is reading your message now. Keep working on your task; its \
-             reply, if any, arrives as a new message after your turn."
-                .to_owned()
+            Delivery::Now
         } else {
-            "Your parent is busy, so your message waits for the end of its turn. Keep \
-             working on your task."
-                .to_owned()
+            Delivery::AtTurnEnd
         })
     }
 
-    async fn stop_child(&self, caller: McpCaller, child: String) -> Result<String, String> {
+    async fn stop_child(
+        &self,
+        caller: AgentCaller,
+        child: String,
+    ) -> Result<(ChildName, ChildStop), Refusal> {
         let chat = self
-            .chat(&caller.workspace_id)
-            .ok_or("Ottam cannot stop agents right now")?;
+            .parent_chat(&caller, "Ottam cannot stop agents right now")
+            .await?;
         let child = Self::resolve_child(&chat, &caller.conversation_id, &child).await?;
+        let name = ChildName {
+            name: child.name.clone(),
+            conversation_id: child.conversation_id.clone(),
+        };
         let run_id = self.active_run_id(&child.conversation_id).await;
         let Some(run_id) = run_id else {
             let (state, _) = self.child_state(&chat, &child.conversation_id).await;
-            return Ok(format!(
-                "{} ({}) is not working; it is {}.",
-                child.name,
-                child.conversation_id.0,
-                state.label()
-            ));
+            return Ok((name, ChildStop::NotWorking(state)));
         };
         self.delegation
             .stopped_by_parent_agent()
@@ -1760,16 +1877,12 @@ impl ConversationRunCoordinator {
             .await
         {
             self.delegation.stopped_by_parent_agent().remove(&run_id);
-            return Err(format!(
-                "{} could not be stopped: {}",
-                child.name, error.message
+            return Err(Refusal::new(
+                RefusalKind::Failed,
+                format!("{} could not be stopped: {}", child.name, error.message),
             ));
         }
-        Ok(format!(
-            "Stopped {} ({}). Its conversation keeps what it did so far; message_child \
-             starts it again.",
-            child.name, child.conversation_id.0
-        ))
+        Ok((name, ChildStop::Stopped))
     }
 
     /// The conversation a history tool reads: one of the caller's children,
@@ -1777,11 +1890,11 @@ impl ConversationRunCoordinator {
     /// default for a conversation that was not delegated).
     async fn history_target(
         chat: &ChatService,
-        caller: &McpCaller,
+        caller: &AgentCaller,
         conversation: Option<String>,
-    ) -> Result<ConversationID, String> {
+    ) -> Result<ConversationID, Refusal> {
         let me = &caller.conversation_id;
-        let parent = chat.parent_of(me).await.map_err(|error| error.message)?;
+        let parent = chat.parent_of(me).await.map_err(failed)?;
         match conversation.as_deref().map(str::trim) {
             None | Some("") => Ok(parent.unwrap_or_else(|| me.clone())),
             Some(reference) if reference == me.0 => Ok(me.clone()),
@@ -1790,48 +1903,48 @@ impl ConversationRunCoordinator {
             }
             Some(reference) => match Self::resolve_child(chat, me, reference).await {
                 Ok(child) => Ok(child.conversation_id),
-                Err(_) if parent.is_some() => Err(format!(
-                    "You can read your parent's conversation ({}) and your own, not {reference}.",
-                    parent.map(|parent| parent.0).unwrap_or_default()
+                Err(_) if parent.is_some() => Err(Refusal::new(
+                    RefusalKind::UnknownChild,
+                    format!(
+                        "You can read your parent's conversation ({}) and your own, not \
+                         {reference}.",
+                        parent.map(|parent| parent.0).unwrap_or_default()
+                    ),
                 )),
                 Err(error) => Err(error),
             },
         }
     }
 
-    async fn session_messages(
+    async fn read_history(
         &self,
-        caller: McpCaller,
-        conversation: Option<String>,
-        before: Option<u64>,
-        limit: Option<u64>,
-    ) -> Result<String, String> {
+        caller: AgentCaller,
+        command: ReadHistory,
+    ) -> Result<String, Refusal> {
         let chat = self
             .chat(&caller.workspace_id)
-            .ok_or("Ottam cannot read history right now")?;
-        let target = Self::history_target(&chat, &caller, conversation).await?;
-        let limit = limit.map_or(HISTORY_DEFAULT_ENTRIES, |limit| {
+            .ok_or_else(|| unavailable("Ottam cannot read history right now"))?;
+        let target = Self::history_target(&chat, &caller, command.conversation).await?;
+        let limit = command.limit.map_or(HISTORY_DEFAULT_ENTRIES, |limit| {
             (limit as usize).clamp(1, HISTORY_MAX_ENTRIES)
         });
-        chat.history_page(&target, before, limit)
+        chat.history_page(&target, command.before, limit)
             .await
-            .map_err(|error| error.message)
+            .map_err(failed)
     }
 
-    async fn toolcall_output(
+    async fn read_tool_call(
         &self,
-        caller: McpCaller,
-        conversation: Option<String>,
-        tool_call_id: String,
-        offset: Option<u64>,
-    ) -> Result<String, String> {
+        caller: AgentCaller,
+        command: ReadToolCall,
+    ) -> Result<String, Refusal> {
         let chat = self
             .chat(&caller.workspace_id)
-            .ok_or("Ottam cannot read history right now")?;
-        let target = Self::history_target(&chat, &caller, conversation).await?;
-        chat.tool_output(&target, &tool_call_id, offset.unwrap_or(0))
+            .ok_or_else(|| unavailable("Ottam cannot read history right now"))?;
+        let target = Self::history_target(&chat, &caller, command.conversation).await?;
+        chat.tool_output(&target, &command.tool_call_id, command.offset.unwrap_or(0))
             .await
-            .map_err(|error| error.message)
+            .map_err(failed)
     }
 
     /// Whether `child` has caused its 5 automatic follow-ups in `parent`
@@ -2464,7 +2577,7 @@ impl ConversationRunCoordinator {
         self: &Arc<Self>,
         chat: &ChatService,
         conversation: &ConversationID,
-    ) -> Result<ConversationContinueDelegationResult, CoreError> {
+    ) -> Result<NotesDelivered, CoreError> {
         let _delivering = super::lock_conversation(&self.delegation.delivering, conversation).await;
         if self.is_working(conversation).await {
             return Err(CoreError::new(
@@ -2476,10 +2589,10 @@ impl ConversationRunCoordinator {
         self.user_wrote(conversation);
         let notes = chat.waiting_notes(conversation).await?;
         if notes.is_empty() {
-            return Ok(ConversationContinueDelegationResult { run: None });
+            return Ok(NotesDelivered { run: None });
         }
         let run = self.deliver(chat, conversation, notes, false).await?;
-        Ok(ConversationContinueDelegationResult { run: Some(run) })
+        Ok(NotesDelivered { run: Some(run) })
     }
 
     /// Send to Parent in a child: its deferred reports stop being deferred
@@ -2491,7 +2604,7 @@ impl ConversationRunCoordinator {
         chat: &ChatService,
         workspace_id: &WorkspaceID,
         child: &ConversationID,
-    ) -> Result<ConversationSendToParentResult, CoreError> {
+    ) -> Result<NotesDelivered, CoreError> {
         let (parent, _) = chat.delegation_of(child).await?.ok_or_else(|| {
             CoreError::new("notDelegated", "the conversation has no parent to send to")
         })?;
@@ -2510,7 +2623,7 @@ impl ConversationRunCoordinator {
             .filter(|waiting| waiting.note.deferred && waiting.note.child_conversation_id == *child)
             .collect();
         if deferred.is_empty() {
-            return Ok(ConversationSendToParentResult { run: None });
+            return Ok(NotesDelivered { run: None });
         }
         chat.undefer_notes(&deferred).await?;
         // The user asked, so this child's wake-ups start again.
@@ -2520,7 +2633,7 @@ impl ConversationRunCoordinator {
         self.notify_list_changed(workspace_id);
         let notes = Self::wake_notes(chat, &parent).await?;
         let run = self.deliver(chat, &parent, notes, false).await?;
-        Ok(ConversationSendToParentResult { run: Some(run) })
+        Ok(NotesDelivered { run: Some(run) })
     }
 
     /// Deletes `conversation` and, as `children` says, its delegated
@@ -2531,7 +2644,7 @@ impl ConversationRunCoordinator {
         chat: &ChatService,
         workspace_id: &WorkspaceID,
         conversation: &ConversationID,
-        children: ConversationDeleteChildren,
+        children: ChildrenOnDelete,
         confirmed: Option<&[ottam_protocol::ProjectSourceID]>,
     ) -> Result<(ConversationDeleteResult, Vec<ReleasedWorktree>), CoreError> {
         // The check and the deletes share this list: a child delegated after
@@ -2541,7 +2654,7 @@ impl ConversationRunCoordinator {
         let delegated = chat.children(conversation).await?;
         if let Some(confirmed) = confirmed {
             let mut deleted = vec![conversation.clone()];
-            if children == ConversationDeleteChildren::Delete {
+            if children == ChildrenOnDelete::Delete {
                 deleted.extend(delegated.iter().map(|child| child.conversation_id.clone()));
             }
             let unconfirmed = chat
@@ -2570,7 +2683,7 @@ impl ConversationRunCoordinator {
         let (mut result, mut released) = self.delete_conversation(chat, conversation).await?;
         for child in &delegated {
             match children {
-                ConversationDeleteChildren::Delete => {
+                ChildrenOnDelete::Delete => {
                     match self.delete_conversation(chat, &child.conversation_id).await {
                         Ok((deleted, child_released)) => {
                             result
@@ -2583,7 +2696,7 @@ impl ConversationRunCoordinator {
                         }
                     }
                 }
-                ConversationDeleteChildren::Keep => {
+                ChildrenOnDelete::Keep => {
                     let run_id = self.active_run_id(&child.conversation_id).await;
                     let Some(run_id) = run_id else { continue };
                     if let Err(error) = self
@@ -2602,12 +2715,15 @@ impl ConversationRunCoordinator {
     }
 
     /// The user stopped `parent`'s turn: stop its working children too.
-    /// Their notes wait for the user.
+    /// Their notes wait for the user. Waits for a `delegate` or
+    /// `message_child` in flight, which then either has started its child,
+    /// stopped here, or sees the stopped turn and starts none.
     pub(in crate::server::agents) async fn stop_children(
         &self,
         chat: &ChatService,
         parent: &ConversationID,
     ) {
+        let _starting = super::lock_conversation(&self.delegation.starting, parent).await;
         let Ok(children) = chat.children(parent).await else {
             return;
         };
@@ -2630,18 +2746,18 @@ impl ConversationRunCoordinator {
     }
 }
 
-/// The `ottam` path's tools, answered by the coordinator.
+/// The agent commands, answered by the coordinator.
 struct DelegationTools {
     coordinator: Weak<ConversationRunCoordinator>,
 }
 
-impl OttamTools for DelegationTools {
-    fn is_child(&self, caller: &McpCaller) -> BoxFuture<'_, bool> {
+impl Orchestrator for DelegationTools {
+    fn role(&self, caller: &AgentCaller) -> BoxFuture<'_, Role> {
         let caller = caller.clone();
         Box::pin(async move {
             match self.coordinator.upgrade() {
-                Some(coordinator) => coordinator.is_child(&caller).await,
-                None => false,
+                Some(coordinator) => coordinator.role(&caller).await,
+                None => Role::Parent,
             }
         })
     }
@@ -2675,32 +2791,25 @@ impl OttamTools for DelegationTools {
 
     fn delegate(
         &self,
-        caller: McpCaller,
-        request: DelegateRequest,
-    ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async move {
-            let coordinator = self
-                .coordinator
-                .upgrade()
-                .ok_or("Ottam is shutting down")?;
-            coordinator.delegate(caller, request).await
-        })
+        caller: AgentCaller,
+        command: Delegate,
+    ) -> BoxFuture<'_, Result<ChildName, Refusal>> {
+        Box::pin(async move { self.coordinator()?.delegate(caller, command).await })
     }
 
-    fn list_children(&self, caller: McpCaller) -> BoxFuture<'_, Result<String, String>> {
+    fn list_children(
+        &self,
+        caller: AgentCaller,
+    ) -> BoxFuture<'_, Result<Vec<ChildListing>, Refusal>> {
         Box::pin(async move { self.coordinator()?.list_children(caller).await })
-    }
-
-    fn conversation_info(&self, caller: McpCaller) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async move { self.coordinator()?.conversation_info(caller).await })
     }
 
     fn message_child(
         &self,
-        caller: McpCaller,
+        caller: AgentCaller,
         child: String,
         message: String,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<(ChildName, Delivery), Refusal>> {
         Box::pin(async move {
             self.coordinator()?
                 .message_child(caller, child, message)
@@ -2710,61 +2819,53 @@ impl OttamTools for DelegationTools {
 
     fn stop_child(
         &self,
-        caller: McpCaller,
+        caller: AgentCaller,
         child: String,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<(ChildName, ChildStop), Refusal>> {
         Box::pin(async move { self.coordinator()?.stop_child(caller, child).await })
     }
 
     fn message_parent(
         &self,
-        caller: McpCaller,
+        caller: AgentCaller,
         message: String,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<Delivery, Refusal>> {
         Box::pin(async move { self.coordinator()?.message_parent(caller, message).await })
     }
 
     fn remove_child_worktree(
         &self,
-        caller: McpCaller,
+        caller: AgentCaller,
         child: String,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<RemovedWorktree, Refusal>> {
         Box::pin(async move { self.coordinator()?.remove_child_worktree(caller, child).await })
     }
 
-    fn session_messages(
-        &self,
-        caller: McpCaller,
-        conversation: Option<String>,
-        before: Option<u64>,
-        limit: Option<u64>,
-    ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async move {
-            self.coordinator()?
-                .session_messages(caller, conversation, before, limit)
-                .await
-        })
+    fn conversation_info(&self, caller: AgentCaller) -> BoxFuture<'_, Result<String, Refusal>> {
+        Box::pin(async move { self.coordinator()?.conversation_info(caller).await })
     }
 
-    fn toolcall_output(
+    fn read_history(
         &self,
-        caller: McpCaller,
-        conversation: Option<String>,
-        tool_call_id: String,
-        offset: Option<u64>,
-    ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async move {
-            self.coordinator()?
-                .toolcall_output(caller, conversation, tool_call_id, offset)
-                .await
-        })
+        caller: AgentCaller,
+        command: ReadHistory,
+    ) -> BoxFuture<'_, Result<String, Refusal>> {
+        Box::pin(async move { self.coordinator()?.read_history(caller, command).await })
+    }
+
+    fn read_tool_call(
+        &self,
+        caller: AgentCaller,
+        command: ReadToolCall,
+    ) -> BoxFuture<'_, Result<String, Refusal>> {
+        Box::pin(async move { self.coordinator()?.read_tool_call(caller, command).await })
     }
 }
 
 impl DelegationTools {
-    fn coordinator(&self) -> Result<Arc<ConversationRunCoordinator>, String> {
+    fn coordinator(&self) -> Result<Arc<ConversationRunCoordinator>, Refusal> {
         self.coordinator
             .upgrade()
-            .ok_or_else(|| "Ottam is shutting down".to_owned())
+            .ok_or_else(|| unavailable("Ottam is shutting down"))
     }
 }

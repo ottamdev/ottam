@@ -242,12 +242,23 @@ An agent delegates work to another agent through Ottam's own MCP tools on the
 `ottam-protocol/src/delegation.rs`); each child is a separate Ottam
 conversation linked to its parent.
 
+Delegation is decided by orchestration commands, not by a transport
+(`ottam-core/src/orchestration.rs`, decided 2026-12-19 so an agent's tool
+call and a user's action follow one set of rules). The `ottam` route
+validates the token, names the calling session, and words outcomes for the
+agent; the JSONL handlers for Continue, Send to Parent, Stop and delete map
+their requests the same way. Role, ownership, approval and turn checks belong
+to the coordinator, and a caller's identity is only ever the validated
+session, never an argument.
+
 ### Tools And Roles
 
 Parent-only: `delegate`, `message_child`, `list_children`, `stop_child`,
-`remove_child_worktree` (`PARENT_ONLY`). Children get `message_parent`. Both get the history tools and
+`remove_child_worktree`. Children get `message_parent`. Both get the history
+tools and
 `get_conversation_info`. Delegation is one level deep; a call outside the
-caller's role is refused. Every tool returns at once and none waits on a
+caller's role, or naming a child that is not the caller's, is refused and
+changes nothing. Every tool returns at once and none waits on a
 child, so no harness MCP timeout applies. Tool text says children are
 unreachable through the agent's own agent tools (`NOT_PEERS`): Claude sessions
 sharing a config home see one another through `ListAgents`/`SendMessage`, and
@@ -259,7 +270,12 @@ must name one of the agent's choices, by id or display name, or the call fails
 and lists them. For an agent whose choices core has not seen, `delegate` probes
 it first (`CHOICES_WAIT`, skipped within the probe backoff); if the agent still
 lists none, the name is passed as given and a refusal fails the child instead.
-A child is started only while the turn that called `delegate` runs. A parent has at
+A `delegate` or `message_child` made in a turn core tracks starts nothing once
+that turn has stopped or ended, and Stop's cascade waits for one in flight, so
+no child starts after it. A call from work no run tracks, such as a
+background task or a continuation whose follow-up run has not opened, is not
+refused for that, because tool calls reach core apart from the ACP updates
+that open runs (decided 2026-12-19). A parent has at
 most `MAX_WORKING_CHILDREN` working children. `message_child` runs an idle
 child at once and a working child at its turn end. `stop_child` cancels the
 child with stop cause `parentAgent` and wakes no one.
