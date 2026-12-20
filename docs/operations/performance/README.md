@@ -217,16 +217,20 @@ Other harnesses:
   target is deleted once its disk usage, counting hard-linked files once, is
   recorded. Timings cover only `cargo` and the processes it waits for.
   A trial is invalid when a command fails, another tree runs `cargo` or
-  `rustc`, a compiler wrapper is set in the environment or Cargo config,
-  power or thermal state is unknown, on battery, or throttled after any step,
-  the source is dirty, or the focused run fails, runs no tests, or its passed
-  and ignored counts differ from the listing.
+  `rustc`, a compiler wrapper is set in the environment or Cargo config (or
+  config `include`s files the scan does not read), power or thermal state is
+  unknown, on battery, or throttled at the start or after any step, the
+  source is dirty, or the focused run fails, runs no tests, or its passed and
+  ignored counts differ from the listing. Power is sampled between steps, so
+  a brief event inside one step is not detected.
   `scripts/performance/summarize-rust-builds.py` counts each trial once and
   aggregates only valid trials. It compares two groups only when every valid
   trial shares the method version, toolchain, machine, profile, build
   settings from outside the checkout, and normalized test and ignored-test
-  names, and only over at least three matched pairs with both sides valid. A
-  change is material when the medians differ by at least 10% and the trial
+  names. A feature comparison uses only matched pairs from one invocation
+  with both sides valid, at least three of them. Repeated baselines come from
+  separate invocations, so they are compared with `--unpaired`, which needs
+  three valid trials in each series. A change is material when the medians differ by at least 10% and the trial
   ranges do not overlap; a spread above 20% of the median is reported as
   noisy. Near the threshold, rerun with `--trials 5` rather than changing
   the rule. A change that moves the focused tests or an edited file into

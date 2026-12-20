@@ -5,10 +5,12 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,6 +44,17 @@ if arguments[0] == "test" and "--no-run" not in arguments:
     print(f"test result: ok. {passed} passed; {failed} failed; {len(ignored)} ignored; 0 measured; "
           f"40 filtered out; finished in 0.25s")
     sys.exit(1 if failed else 0)
+if os.environ.get("FAKE_CARGO_HANG") and arguments[0] == "build":
+    import subprocess, time
+    child = subprocess.Popen(["sleep", "60"])
+    with open(os.environ["FAKE_CHILD_PID"], "w") as handle:
+        handle.write(str(child.pid))
+    time.sleep(60)
+if os.environ.get("FAKE_LOCK_TARGET"):
+    locked = os.path.join(target, "locked")
+    os.makedirs(locked, exist_ok=True)
+    open(os.path.join(locked, "file"), "w").close()
+    os.chmod(locked, 0o500)
 deps = os.path.join(target, "debug", "deps")
 os.makedirs(deps, exist_ok=True)
 archive = os.path.join(deps, "libottam_core-abc.rlib")
@@ -173,6 +186,36 @@ class SupportTests(unittest.TestCase):
             environment = support.build_settings({"CARGO_BUILD_RUSTC_WRAPPER": "sccache"},
                                                  str(checkout / "backend"), str(root / "none"), str(checkout))
             self.assertEqual(environment["wrappers"], ["CARGO_BUILD_RUSTC_WRAPPER=sccache"])
+            # Cargo reads only the extensionless file when both exist.
+            (home / "config").write_text("[build]\njobs = 4\n")
+            preferred = support.build_settings({}, str(checkout / "backend"), str(home), str(checkout))
+            self.assertEqual(preferred["wrappers"], [])
+            self.assertEqual(list(preferred["externalCargoConfigSHA256"]), [str(home / "config")])
+
+    def test_credentials_are_never_recorded(self):
+        environment = support.build_environment({
+            "CARGO_REGISTRIES_PRIVATE_TOKEN": "secret-1", "CARGO_BUILD_TOKEN": "secret-2",
+            "CARGO_PROFILE_DEV_PASSWORD": "secret-3", "CARGO_BUILD_JOBS": "4"})
+        self.assertNotIn("secret", json.dumps(environment))
+        self.assertEqual(environment, {"CARGO_BUILD_JOBS": "4", "CARGO_BUILD_TOKEN": support.REDACTED,
+                                       "CARGO_PROFILE_DEV_PASSWORD": support.REDACTED})
+
+    def test_config_scan_finds_every_wrapper_spelling_and_includes(self):
+        for text in ('[build]\n"rustc-wrapper" = "sccache"\n',
+                     "[build]\n'rustc-workspace-wrapper' = 'sccache'\n",
+                     'build.rustc-wrapper = "sccache"\n',
+                     'build = { jobs = 2, rustc-wrapper = "sccache" }\n',
+                     '[build]\nrustc-wrapper = "sccache" # cache\n'):
+            with self.subTest(text=text):
+                self.assertEqual(len(support.config_problems(text)[0]), 1)
+        for text in ('[build]\nrustc-wrapper = ""\n', '# rustc-wrapper = "sccache"\n',
+                     '[env]\nNOTE = "see rustc-wrapper docs # here"\n'):
+            with self.subTest(text=text):
+                self.assertEqual(support.config_problems(text), ([], []))
+        for text in ('include = "shared.toml"\n', 'include = ["a.toml"]\n', '[[include]]\npath = "a.toml"\n',
+                     '"include" = "a.toml"\n'):
+            with self.subTest(text=text):
+                self.assertEqual(len(support.config_problems(text)[1]), 1)
 
     def test_disk_usage_counts_hard_links_once(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -209,7 +252,8 @@ class SupportTests(unittest.TestCase):
 
 def synthetic_trial(directory: Path, run: str, variant: str, pair: int, seconds: float, **fields) -> Path:
     summary = {
-        "methodVersion": support.METHOD_VERSION, "trialId": f"{run}-id", "run": run, "runPrefix": "s",
+        "methodVersion": support.METHOD_VERSION, "trialId": f"{run}-id", "invocationId": "invocation-1",
+        "run": run, "runPrefix": "s",
         "variant": variant, "pair": pair, "valid": True, "invalidReasons": [],
         "revision": {"commit": variant}, "toolchain": {"rustcVerbose": "rustc"},
         "machine": {"identitySHA256": "m"}, "profile": "dev", "mixed": False,
@@ -266,6 +310,37 @@ class SummarizerTests(unittest.TestCase):
         comparison = self.summarize(*runs)["comparison"]
         self.assertTrue(comparison["complete"], comparison["problems"])
         self.assertEqual(comparison["materialChanges"], ["build-fresh.cpuSeconds", "build-fresh.wallSeconds"])
+
+    def test_pairs_never_cross_invocations(self):
+        first, second = self.root / "first", self.root / "second"
+        first.mkdir()
+        second.mkdir()
+        runs = []
+        for pair in range(1, 4):
+            runs.append(synthetic_trial(first, f"s-baseline-{pair}", "baseline", pair, 10.0))
+            runs.append(synthetic_trial(second, f"s-feature-{pair}", "feature", pair, 5.0,
+                                        invocationId="invocation-2", trialId=f"second-{pair}"))
+        comparison = self.summarize(*runs)["comparison"]
+        self.assertFalse(comparison["complete"])
+        self.assertEqual(comparison["matchedPairs"], [])
+        self.assertTrue(any("different invocations" in problem for problem in comparison["problems"]))
+        unpaired = self.summarize("--unpaired", *runs)["comparison"]
+        self.assertTrue(unpaired["complete"], unpaired["problems"])
+        self.assertEqual(unpaired["pairing"], "unpaired")
+        short = self.summarize("--unpaired", *runs[:5])["comparison"]
+        self.assertIn("s/feature has 2 valid trials, needs 3", short["problems"])
+
+    def test_a_group_mixing_invocations_is_reported(self):
+        runs = [synthetic_trial(self.root, f"s-baseline-{pair}", "baseline", pair, 10.0,
+                                invocationId=f"invocation-{pair}") for pair in range(1, 4)]
+        report = self.summarize(*runs)
+        self.assertEqual(report["groups"]["s/baseline"]["problems"], ["mismatched invocationId"])
+
+    def test_comparing_a_group_with_itself_is_a_diagnostic(self):
+        runs = [synthetic_trial(self.root, f"s-baseline-{pair}", "baseline", pair, 10.0) for pair in range(1, 4)]
+        comparison = self.summarize("--compare", "s/baseline", "s/baseline", *runs)["comparison"]
+        self.assertEqual(comparison["problems"], ["s/baseline cannot be compared with itself"])
+        self.assertFalse(comparison["complete"])
 
     def test_build_settings_and_ignored_tests_must_match(self):
         runs = []
@@ -390,6 +465,8 @@ class DriverTests(unittest.TestCase):
         self.assertTrue(comparison["complete"], comparison["problems"])
         self.assertEqual((comparison["baseline"], comparison["feature"]), ("split/baseline", "split/feature"))
         self.assertEqual(comparison["matchedPairs"], [1, 2, 3])
+        invocations = {self.summary(path.name, output_root)["invocationId"] for path in output_root.glob("split-*")}
+        self.assertEqual(len(invocations), 1)
         self.assertIn("build-fresh.wallSeconds", comparison["metrics"])
 
         rerun = self.measure("--run-prefix", "split", "--baseline", "HEAD", "--trials", "1")
@@ -441,6 +518,88 @@ class DriverTests(unittest.TestCase):
         self.git("worktree", "unlock", trial.source)
         self.assertEqual(trial.cleanup(), [])
         self.assertFalse(Path(trial.scratch).exists())
+
+    def test_a_symlinked_scratch_directory_is_refused(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        self.output.mkdir()
+        (self.output / ".scratch").symlink_to(elsewhere)
+        result = self.baseline("linked")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symlinked scratch", result.stderr)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertFalse((self.output / "linked-baseline-1").exists())
+
+    def test_checkout_hooks_do_not_run_and_a_failed_add_is_unregistered(self):
+        hooks = self.repo / ".git/hooks"
+        executable(hooks / "post-checkout", "#!/bin/sh\nexit 1\n")
+        result = self.baseline("hooked")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.worktree_count(), 1)
+
+        driver = load_driver(self.repo / "scripts/performance/measure-rust-build.py")
+        real_git = driver.git
+
+        def failing_add(*arguments, **options):
+            output = real_git(*arguments, **options)
+            if "add" in arguments:
+                raise subprocess.CalledProcessError(1, ["git", *arguments])
+            return output
+
+        driver.git = failing_add
+        arguments = SimpleNamespace(run_prefix="broken", keep_target=False, mixed=False, selection="git")
+        trial = driver.Trial(arguments, "broken-baseline-1", "baseline", 1, "HEAD", str(self.output))
+        trial.reserve()
+        with self.assertRaises(subprocess.CalledProcessError):
+            trial.checkout()
+        self.assertEqual(self.worktree_count(), 2)
+        self.assertEqual(trial.cleanup(), [])
+        self.assertEqual(self.worktree_count(), 1)
+        self.assertFalse(Path(trial.scratch).exists())
+
+    def test_an_interrupt_stops_cargo_before_cleanup(self):
+        child_pid = self.root / "child.pid"
+        process = subprocess.Popen(
+            [sys.executable, str(self.repo / "scripts/performance/measure-rust-build.py"), "--run-prefix", "stop",
+             "--baseline", "HEAD", "--trials", "1", "--output-root", str(self.output)],
+            cwd=self.root, env=dict(self.env, FAKE_CARGO_HANG="1", FAKE_CHILD_PID=str(child_pid)),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(200):
+            if child_pid.exists() and child_pid.read_text():
+                break
+            time.sleep(0.05)
+        else:
+            process.kill()
+            self.fail("fake cargo never started")
+        process.send_signal(signal.SIGINT)
+        process.communicate(timeout=30)
+        self.assertNotEqual(process.returncode, 0)
+        pid = int(child_pid.read_text())
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            self.fail("cargo's child survived the interrupt")
+        self.assertIn("interrupted", self.summary("stop-baseline-1")["invalidReasons"])
+        self.assertFalse((self.output / ".scratch/stop-baseline-1").exists())
+        self.assertEqual(self.worktree_count(), 1)
+
+    def test_a_cleanup_failure_is_recorded_and_later_trials_run(self):
+        try:
+            result = self.measure("--run-prefix", "locked", "--baseline", "HEAD", "--trials", "2",
+                                  "--output-root", str(self.output), FAKE_LOCK_TARGET="1")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            for pair in (1, 2):
+                reasons = self.summary(f"locked-baseline-{pair}")["invalidReasons"]
+                self.assertTrue(any(reason.startswith("cleanup: could not remove scratch") for reason in reasons),
+                                reasons)
+        finally:
+            for locked in self.output.glob(".scratch/*/target/locked"):
+                locked.chmod(0o700)
 
     def test_invalid_trials_are_kept_and_excluded(self):
         cases = {

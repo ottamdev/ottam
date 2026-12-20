@@ -15,7 +15,7 @@ from typing import Iterable, Optional
 
 # Bump when the workload or a recorded metric changes meaning; trials recorded
 # with different method versions are never compared.
-METHOD_VERSION = 2
+METHOD_VERSION = 3
 
 # The bundled executable every app build produces.
 EXECUTABLE_ARGS = ["-p", "ottam-core"]
@@ -93,7 +93,9 @@ COMPARABILITY_FIELDS = (
 )
 
 # Settings outside the measured revision that change what or how Cargo builds.
-BUILD_ENVIRONMENT_PREFIXES = ("CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_REGISTRIES_")
+BUILD_ENVIRONMENT_PREFIXES = ("CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_")
+SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
+REDACTED = "<redacted>"
 BUILD_ENVIRONMENT_NAMES = (
     "RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
     "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_INCREMENTAL", "RUSTUP_TOOLCHAIN",
@@ -103,15 +105,28 @@ BUILD_ENVIRONMENT_NAMES = (
 DRIVER_ENVIRONMENT = ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR")
 WRAPPER_ENVIRONMENT = ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
                        "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
-WRAPPER_CONFIG_KEY = re.compile(r"^\s*(?:build\.)?(rustc-wrapper|rustc-workspace-wrapper)\s*=\s*(.*?)\s*$")
+WRAPPER_CONFIG_KEY = re.compile(
+    r"""(?:^|[\s{,.])["']?(rustc-wrapper|rustc-workspace-wrapper)["']?\s*=\s*("[^"]*"|'[^']*'|[^,}\s]+)""")
+CONFIG_INCLUDE = re.compile(r"""^\s*(?:\[\[?\s*["']?include["']?\s*\]\]?|["']?include["']?\s*[=.])""")
 
 
 def build_environment(environ: dict) -> dict:
+    """Build-affecting variables; values of credential-like names are never recorded."""
     return {
-        name: value for name, value in sorted(environ.items())
+        name: REDACTED if SECRET_NAME.search(name) else value
+        for name, value in sorted(environ.items())
         if name not in DRIVER_ENVIRONMENT
         and (name in BUILD_ENVIRONMENT_NAMES or name.startswith(BUILD_ENVIRONMENT_PREFIXES))
     }
+
+
+def config_in(directory: str) -> Optional[str]:
+    """The file Cargo reads from one directory: extensionless `config` wins."""
+    for name in ("config", "config.toml"):
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
 
 
 def cargo_config_files(start: str, cargo_home: str) -> list:
@@ -119,20 +134,50 @@ def cargo_config_files(start: str, cargo_home: str) -> list:
     files, seen = [], set()
     directory = os.path.abspath(start)
     while True:
-        for name in ("config.toml", "config"):
-            candidate = os.path.join(directory, ".cargo", name)
-            if os.path.isfile(candidate):
-                files.append(candidate)
-                seen.add(os.path.realpath(candidate))
+        candidate = config_in(os.path.join(directory, ".cargo"))
+        if candidate:
+            files.append(candidate)
+            seen.add(os.path.realpath(candidate))
         parent = os.path.dirname(directory)
         if parent == directory:
             break
         directory = parent
-    for name in ("config.toml", "config"):
-        candidate = os.path.join(cargo_home, name)
-        if os.path.isfile(candidate) and os.path.realpath(candidate) not in seen:
-            files.append(candidate)
+    candidate = config_in(cargo_home)
+    if candidate and os.path.realpath(candidate) not in seen:
+        files.append(candidate)
     return files
+
+
+def strip_toml_comment(line: str) -> str:
+    quote = None
+    for index, character in enumerate(line):
+        if quote:
+            if character == quote:
+                quote = None
+        elif character in "\"'":
+            quote = character
+        elif character == "#":
+            return line[:index]
+    return line
+
+
+def config_problems(text: str) -> tuple:
+    """(wrapper lines, lines Cargo may expand beyond this file).
+
+    A line-level scan rather than a TOML parser (the scripts target Python
+    3.9, before tomllib): any assignment to a wrapper key, quoted, dotted, or
+    inline, counts, and `include` is reported because its files are not read.
+    """
+    wrappers, unknown = [], []
+    for raw in text.splitlines():
+        line = strip_toml_comment(raw)
+        for match in WRAPPER_CONFIG_KEY.finditer(line):
+            if match.group(2).strip("\"'"):
+                wrappers.append(raw.strip())
+                break
+        if CONFIG_INCLUDE.search(line):
+            unknown.append(raw.strip())
+    return wrappers, unknown
 
 
 def build_settings(environ: dict, start: str, cargo_home: str, checkout: str) -> dict:
@@ -143,17 +188,16 @@ def build_settings(environ: dict, start: str, cargo_home: str, checkout: str) ->
     """
     environment = build_environment(environ)
     checkout = os.path.realpath(checkout) + os.sep
-    external, internal, wrappers = {}, [], []
+    external, internal, wrappers, unknown = {}, [], [], []
     for name in WRAPPER_ENVIRONMENT:
         if environ.get(name):
             wrappers.append(f"{name}={environ[name]}")
     for path in cargo_config_files(start, cargo_home):
         with open(path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
-        for line in text.splitlines():
-            match = WRAPPER_CONFIG_KEY.match(line)
-            if match and match.group(2).strip("\"' "):
-                wrappers.append(f"{path}: {line.strip()}")
+        found, includes = config_problems(text)
+        wrappers.extend(f"{path}: {line}" for line in found)
+        unknown.extend(f"{path}: {line}" for line in includes)
         if os.path.realpath(path).startswith(checkout):
             internal.append(os.path.relpath(os.path.realpath(path), checkout))
         else:
@@ -164,6 +208,7 @@ def build_settings(environ: dict, start: str, cargo_home: str, checkout: str) ->
         "externalCargoConfigSHA256": external,
         "checkoutCargoConfig": internal,
         "wrappers": wrappers,
+        "unreadConfig": unknown,
         "SHA256": digest(comparable),
     }
 

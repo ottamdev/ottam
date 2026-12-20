@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -46,6 +47,31 @@ def capture(command: list, cwd: Optional[str] = None, env: Optional[dict] = None
 def git(*arguments: str, cwd: str = REPO_ROOT) -> str:
     return subprocess.run(["git", *arguments], cwd=cwd, check=True, stdout=subprocess.PIPE,
                           text=True).stdout.strip()
+
+
+def worktree_registered(path: str) -> bool:
+    listing = capture(["git", "worktree", "list", "--porcelain"], cwd=REPO_ROOT) or ""
+    target = os.path.realpath(path)
+    return any(line.startswith("worktree ") and os.path.realpath(line[len("worktree "):]) == target
+               for line in listing.splitlines())
+
+
+def stop_process_group(process: subprocess.Popen, grace: float = 10.0):
+    """Interrupt cargo's process group, escalate to SIGKILL, and reap cargo."""
+    def signal_group(number):
+        try:
+            os.killpg(process.pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    signal_group(signal.SIGINT)
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        signal_group(signal.SIGKILL)
+        process.wait()
+    # rustc children may outlive cargo briefly.
+    signal_group(signal.SIGKILL)
 
 
 def default_output_root() -> str:
@@ -199,6 +225,8 @@ class Trial:
         self.source = os.path.join(self.scratch, "src")
         self.target = os.path.join(self.scratch, "target")
         self.trial_id = str(uuid.uuid4())
+        # Shared by every trial of one invocation: only its trials form matched pairs.
+        self.invocation_id = getattr(arguments, "invocation_id", None)
         self.invalid: list = []
         self.edit_values = {"git": 0, "transport": 0}
         self.trial_number = int(time.time())
@@ -213,6 +241,9 @@ class Trial:
     def reserve(self):
         """Claim the run and scratch directories atomically, or fail without
         touching either: a concurrent or earlier run keeps what it owns."""
+        scratch_root = os.path.dirname(self.scratch)
+        if os.path.islink(scratch_root):
+            raise ReservationError(f"refusing a symlinked scratch directory: {scratch_root}")
         try:
             os.mkdir(self.directory)
         except FileExistsError:
@@ -249,9 +280,16 @@ class Trial:
             handle.flush()
             with sampler:
                 started = time.monotonic()
+                # Its own process group, so an interrupted driver can stop cargo
+                # and every rustc it started before cleanup removes their files.
                 process = subprocess.Popen(["cargo", *arguments], cwd=os.path.join(self.source, "backend"),
-                                           env=self.environment(), stdout=handle, stderr=subprocess.STDOUT)
-                _, status, usage = os.wait4(process.pid, 0)
+                                           env=self.environment(), stdout=handle, stderr=subprocess.STDOUT,
+                                           start_new_session=True)
+                try:
+                    _, status, usage = os.wait4(process.pid, 0)
+                except BaseException:
+                    stop_process_group(process)
+                    raise
                 wall = time.monotonic() - started
             process.returncode = os.waitstatus_to_exitcode(status)
         with open(log, encoding="utf-8", errors="replace") as handle:
@@ -288,7 +326,14 @@ class Trial:
         return os.path.relpath(destination, self.directory)
 
     def checkout(self) -> dict:
-        git("worktree", "add", "--quiet", "--detach", self.source, self.revision)
+        # Hooks off: the measured checkout is plain source, not a developer worktree.
+        try:
+            git("-c", f"core.hooksPath={os.devnull}", "worktree", "add", "--quiet", "--detach", self.source,
+                self.revision)
+        except subprocess.CalledProcessError:
+            # Git can register the worktree before failing; cleanup must still remove it.
+            self.owns_worktree = worktree_registered(self.source)
+            raise
         self.owns_worktree = True
         self.dirty = bool(git("status", "--porcelain", cwd=self.source))
         if self.dirty:
@@ -304,6 +349,7 @@ class Trial:
         return {
             "methodVersion": support.METHOD_VERSION,
             "trialId": self.trial_id,
+            "invocationId": self.invocation_id,
             "run": self.run,
             "runPrefix": self.arguments.run_prefix,
             "variant": self.variant,
@@ -325,6 +371,8 @@ class Trial:
                                           if name in os.environ}
         for wrapper in settings["wrappers"]:
             self.invalidate(f"compiler wrapper configured ({wrapper}); cached compilation is not measured")
+        for line in settings["unreadConfig"]:
+            self.invalidate(f"Cargo config includes files that are not checked for wrappers ({line})")
         power: list = []
         self.check_power("start", power)
         selection = support.resolve_selection(self.source, self.arguments.selection)
@@ -444,7 +492,10 @@ class Trial:
             if self.arguments.keep_target:
                 print(f"kept target: {self.target}", file=sys.stderr)
             else:
-                shutil.rmtree(self.scratch)
+                try:
+                    shutil.rmtree(self.scratch)
+                except OSError as error:
+                    problems.append(f"cleanup: could not remove scratch {self.scratch}: {error}")
         return problems
 
 
@@ -488,7 +539,12 @@ def main(argv: list) -> int:
         variants.append(("feature", git("rev-parse", "--verify", arguments.feature + "^{commit}")))
     planned = [(f"{arguments.run_prefix}-{variant}-{pair}", variant, pair, revision)
                for pair in range(1, arguments.trials + 1) for variant, revision in variants]
+    arguments.invocation_id = str(uuid.uuid4())
     # Early refusal for the common mistake; Trial.reserve is the authoritative check.
+    scratch_root = os.path.join(output_root, ".scratch")
+    if os.path.islink(scratch_root):
+        print(f"refusing a symlinked scratch directory: {scratch_root}", file=sys.stderr)
+        return 1
     for run, *_ in planned:
         for path in (os.path.join(output_root, run), os.path.join(output_root, ".scratch", run)):
             if os.path.exists(path):
@@ -511,7 +567,10 @@ def main(argv: list) -> int:
         except Exception as error:  # recorded as an invalid trial, then the next trial runs
             summary = trial.failure_summary(f"error: {error!r}")
         finally:
-            problems = trial.cleanup()
+            try:
+                problems = trial.cleanup()
+            except Exception as error:  # the summary is written whatever cleanup does
+                problems = [f"cleanup: {error!r}"]
             if summary is None:
                 summary = trial.failure_summary("interrupted")
             write_summary(trial, summary, problems)
