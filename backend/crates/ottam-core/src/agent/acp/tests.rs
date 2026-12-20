@@ -1,4 +1,3 @@
-use super::super::types::*;
 use super::actor::{
     map_and_record_auth_error, run_command_loop, send_ready, AcpCommandConnection, AdapterBackend,
     AdapterCommand, BackendContext, BackendReady, CommandNewSessionResponse, SharedState,
@@ -8,6 +7,7 @@ use super::adapter::AcpHarnessAdapter;
 use super::features::AcpFeature;
 use super::session_config::SessionConfigSetter;
 use super::steering::{steering_capability, SteerOutcome, SteerResponse};
+use crate::agent::*;
 use agent_client_protocol::v1::schema::{
     ContentBlock, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
     SetSessionConfigOptionRequest, StopReason,
@@ -2087,7 +2087,7 @@ fn background_children_shared() -> Arc<SharedState> {
         update_sequences: Mutex::new(BTreeMap::new()),
         announced_commands: Mutex::new(BTreeMap::new()),
         child_sessions: Some(super::child_sessions::ChildSessions::new(
-            super::super::types::ChildSessionTags {
+            crate::agent::ChildSessionTags {
                 meta_key: "opencode/child-session",
                 control_tool: "subagent",
                 name: "description",
@@ -3034,8 +3034,8 @@ async fn shutdown_forcibly_closes_a_backend_that_acks_but_does_not_exit() {
 fn test_definition() -> AgentDefinition {
     let definition = AgentDefinition::for_test("fake");
     AgentDefinition {
-        terminal_login_reveal: super::super::types::TerminalLoginReveal::WhenStuck,
-        launch: super::super::types::AgentLaunchSpec {
+        terminal_login_reveal: crate::agent::TerminalLoginReveal::WhenStuck,
+        launch: crate::agent::AgentLaunchSpec {
             command: "fake".to_string(),
             ..definition.launch.clone()
         },
@@ -4109,8 +4109,8 @@ async fn an_agent_that_advertised_steering_it_lacks_is_demoted_once() {
             .status()
             .capabilities
             .agent_advertises
-            .get(&AcpFeature::SessionSteering),
-        Some(&false)
+            .get(&AcpFeature::SessionSteering.wire_name()),
+        Some(false)
     );
 
     connection.prompt_release.notify_one();

@@ -2,9 +2,10 @@ use super::client_link::ClientLink;
 use super::deferred::{DeferredLane, DeferredResponseTasks};
 use super::outbound::{ConnectionId, OutboundSink};
 use crate::agent::{
-    AgentDefinition, AgentId, AgentInstallService, AgentRegistry, AgentSignInService,
-    AuthEventSink, AuthTerminalHost, HarnessAuthState, HarnessError, HarnessErrorKind,
-    HarnessPermissionBroker, ModelCatalogService, RuntimeInstallService, SignedInSink,
+    AdapterServices, AgentDefinition, AgentId, AgentInstallService, AgentRegistry,
+    AgentSignInService, AuthEventSink, AuthTerminalHost, CoreAdapterFactory, HarnessAuthState,
+    HarnessError, HarnessErrorKind, HarnessPermissionBroker, ModelCatalogService,
+    RuntimeInstallService, SignedInSink,
 };
 use crate::core_error::CoreError;
 
@@ -82,7 +83,13 @@ impl AgentRuntimeBridge {
         ));
         let permission_control = permission_broker.clone();
         let broker: Arc<dyn HarnessPermissionBroker> = permission_broker.clone();
-        let registry = Arc::new(AgentRegistry::built_in_with_permission_broker(broker));
+        // Core chooses the harness providers; the registry only sees the factory.
+        let registry = Arc::new(AgentRegistry::built_in(
+            Arc::new(CoreAdapterFactory),
+            AdapterServices {
+                permission_broker: broker,
+            },
+        ));
         let regular_lane = DeferredLane::new(regular_limit);
         let conversation: Arc<ConversationRunCoordinator> = Arc::new_cyclic(
             |conversation: &std::sync::Weak<ConversationRunCoordinator>| {

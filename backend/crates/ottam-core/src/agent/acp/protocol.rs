@@ -1,9 +1,9 @@
-use super::super::types::{
+use super::features::{air_capabilities, client_supports, AcpFeature};
+use crate::agent::{
     AgentDefinition, AsyncTaskUpdate, HarnessAuthMethod, HarnessAuthMethodKind,
     HarnessAuthTerminalCommand, HarnessError, HarnessErrorKind, HarnessPermissionOutcome,
     HarnessPrompt, HarnessSessionId, HarnessStopReason, HarnessUpdateKind,
 };
-use super::features::{air_capabilities, client_supports, AcpFeature};
 use crate::diagnostics::{dropped_paths, record_unhandled, shape};
 use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthMethodTerminal, ClientCapabilities, ContentBlock,
@@ -758,17 +758,16 @@ pub(super) fn map_observed_prompt(
                 .as_ref()
                 .is_some_and(|failure| failure.revision.is_some() && failure.severity == "error")
         }) {
-            let mut error = HarnessError::new(
-                HarnessErrorKind::PromptExecution,
-                signal
-                    .failure
-                    .as_ref()
-                    .expect("terminal failure")
-                    .message
-                    .clone(),
+            let message = signal
+                .failure
+                .as_ref()
+                .expect("terminal failure")
+                .message
+                .clone();
+            return Err(
+                HarnessError::new(HarnessErrorKind::PromptExecution, message)
+                    .with_terminal_signal(signal),
             );
-            error.terminal_signal = Some(Box::new(signal));
-            return Err(error);
         }
     }
     Ok(map_stop_reason(reason))

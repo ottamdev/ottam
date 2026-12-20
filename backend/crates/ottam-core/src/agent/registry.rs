@@ -1,18 +1,14 @@
-use super::acp::AcpHarnessAdapter;
 use super::catalog_probe::ProbeCleanup;
-#[cfg(test_seams)]
-use super::native_test::NativeTestAdapter;
 use super::node_resolver::{NodeResolution, NodeResolver, NodeSource, ResolvedNodeRuntime};
-use super::types::{
-    AccountKind, AdapterLifecycleState, AdapterPackage, AdapterSource, AdapterStatus,
-    AgentDefinition, AgentId, AgentLaunchSpec, AgentModelOption, AgentModelSelects,
-    AgentPresentation, AgentRuntimeStatus, AgentSessionSelects, BinaryAdapter, BinaryArchive,
-    BinaryArtifact, CancelPermissionBroker, ChildSessionTags, ClientPlugin, FormSkip,
-    HarnessAdapter, HarnessAuthState, HarnessError, HarnessErrorKind, HarnessPermissionBroker,
-    HomeArgument, HomeSetting, HomeTarget, HomeVariable, LaunchConfig, McpConnections,
-    RuntimeAvailability,
-    RuntimeSource, SignInProof, SignInScope, SubagentFollowUpTool, SubagentHandbackTool,
-    SubagentMessageTools, TerminalLoginReveal,
+use crate::agent::{
+    AccountKind, AdapterFactory, AdapterLifecycleState, AdapterPackage, AdapterServices,
+    AdapterSource, AdapterStatus, AgentDefinition, AgentId, AgentLaunchSpec, AgentModelOption,
+    AgentModelSelects, AgentPresentation, AgentRuntimeStatus, AgentSessionSelects, BinaryAdapter,
+    BinaryArchive, BinaryArtifact, ChildSessionTags, ClientPlugin, FormSkip, HarnessAdapter,
+    HarnessAuthState, HarnessError, HarnessErrorKind, HomeArgument, HomeSetting, HomeTarget,
+    HomeVariable, LaunchConfig, McpConnections, RuntimeAvailability, RuntimeSource, SignInProof,
+    SignInScope, SubagentFollowUpTool, SubagentHandbackTool, SubagentMessageTools,
+    TerminalLoginReveal,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -325,28 +321,6 @@ fn drain_pipe(pipe: Option<impl io::Read + Send + 'static>) -> std::thread::Join
     })
 }
 
-pub(crate) trait AdapterFactory: Send + Sync {
-    fn create(&self, definition: AgentDefinition, generation: u64) -> Arc<dyn HarnessAdapter>;
-}
-
-struct AcpAdapterFactory {
-    permission_broker: Arc<dyn HarnessPermissionBroker>,
-}
-
-impl AdapterFactory for AcpAdapterFactory {
-    fn create(&self, definition: AgentDefinition, generation: u64) -> Arc<dyn HarnessAdapter> {
-        #[cfg(test_seams)]
-        if definition.agent_id.0 == TEST_NATIVE_AGENT_ID {
-            return Arc::new(NativeTestAdapter::new(definition, generation));
-        }
-        Arc::new(AcpHarnessAdapter::with_generation_and_permission_broker(
-            definition,
-            generation,
-            Arc::clone(&self.permission_broker),
-        ))
-    }
-}
-
 struct ManagedAdapter {
     adapter: Arc<dyn HarnessAdapter>,
     status_watch: tokio::task::JoinHandle<()>,
@@ -472,6 +446,7 @@ pub struct AgentRegistry {
     adapters: Mutex<BTreeMap<AgentId, ManagedAdapter>>,
     probe: Arc<dyn RuntimeProbe>,
     factory: Arc<dyn AdapterFactory>,
+    services: AdapterServices,
     resolver: Arc<NodeResolver>,
     home_policy: Option<AgentHomePolicy>,
     /// Absent in test registries and when the user has opted out; without it,
@@ -522,20 +497,10 @@ impl AgentHomePolicy {
     }
 }
 
-impl Default for AgentRegistry {
-    fn default() -> Self {
-        Self::built_in()
-    }
-}
-
 impl AgentRegistry {
-    pub fn built_in() -> Self {
-        Self::built_in_with_permission_broker(Arc::new(CancelPermissionBroker))
-    }
-
-    pub fn built_in_with_permission_broker(
-        permission_broker: Arc<dyn HarnessPermissionBroker>,
-    ) -> Self {
+    /// The production registry over the built-in agents, building harnesses
+    /// with the `factory` Core injects and lending each of them `services`.
+    pub fn built_in(factory: Arc<dyn AdapterFactory>, services: AdapterServices) -> Self {
         // One resolver shared by the probe and the registry: the probe warms
         // the cache, and the launch rewrite below reads it. Production only:
         // the test constructors leave the managed runtime out entirely, so unit
@@ -546,9 +511,10 @@ impl AgentRegistry {
         let mut registry = Self::with_components_and_resolver(
             built_in_definitions(),
             Arc::new(SystemRuntimeProbe::with_resolver(Arc::clone(&resolver))),
-            Arc::new(AcpAdapterFactory { permission_broker }),
+            factory,
             resolver,
         );
+        registry.services = services;
         // Production only: the test constructors leave homes shared so unit
         // tests never touch the real filesystem.
         registry.home_policy = AgentHomePolicy::from_environment();
@@ -557,16 +523,7 @@ impl AgentRegistry {
         registry
     }
 
-    pub fn with_runtime_probe(probe: Arc<dyn RuntimeProbe>) -> Self {
-        Self::with_components(
-            built_in_definitions(),
-            probe,
-            Arc::new(AcpAdapterFactory {
-                permission_broker: Arc::new(CancelPermissionBroker),
-            }),
-        )
-    }
-
+    /// A registry with no user to answer its harnesses' requests.
     pub(crate) fn with_components(
         definitions: Vec<AgentDefinition>,
         probe: Arc<dyn RuntimeProbe>,
@@ -580,7 +537,7 @@ impl AgentRegistry {
         )
     }
 
-    pub(crate) fn with_components_and_resolver(
+    fn with_components_and_resolver(
         definitions: Vec<AgentDefinition>,
         probe: Arc<dyn RuntimeProbe>,
         factory: Arc<dyn AdapterFactory>,
@@ -618,6 +575,7 @@ impl AgentRegistry {
             adapters: Mutex::new(BTreeMap::new()),
             probe,
             factory,
+            services: AdapterServices::unattended(),
             resolver,
             home_policy: None,
             adapter_installs: None,
@@ -1589,7 +1547,7 @@ impl AgentRegistry {
                 Some(&store.to_string_lossy()),
             );
         }
-        let adapter = self.factory.create(definition, 1);
+        let adapter = self.factory.create(definition, 1, self.services.clone());
         self.track_adapter(&adapter);
         // After tracking: shutdown sets the flag before it snapshots live
         // adapters, so either that snapshot holds this one or this sees it.
@@ -1656,7 +1614,7 @@ impl AgentRegistry {
         })?;
         set_home_environment(&mut definition, &home);
         self.write_client_plugin(&definition)?;
-        Ok(self.factory.create(definition, 1))
+        Ok(self.factory.create(definition, 1, self.services.clone()))
     }
 
     /// Where a definition's client plugin lives: beside the harness's
@@ -1801,13 +1759,10 @@ impl AgentRegistry {
                 "Ottam is quitting",
             ));
         }
-        let adapter: Arc<dyn HarnessAdapter> = Arc::new(
-            super::acp::AcpHarnessAdapter::with_generation_and_permission_broker(
-                self.definition(agent_id)?,
-                1,
-                Arc::new(super::types::CancelPermissionBroker),
-            ),
-        );
+        // A replay has no user to answer the agent: it is unattended.
+        let adapter =
+            self.factory
+                .create(self.definition(agent_id)?, 1, AdapterServices::unattended());
         self.track_adapter(&adapter);
         // Start under the same gate as chat adapters. Keep ownership even on
         // initialization failure so replay cleanup can join the supervisor.
@@ -1865,7 +1820,7 @@ impl AgentRegistry {
     pub async fn cached_status(
         &self,
         agent_id: &AgentId,
-    ) -> Result<super::types::AdapterStatus, HarnessError> {
+    ) -> Result<crate::agent::AdapterStatus, HarnessError> {
         self.definition(agent_id)?;
         let adapters = self.adapters.lock().await;
         Ok(adapters
@@ -1892,7 +1847,7 @@ impl AgentRegistry {
                 status
             })
             .unwrap_or_else(|| {
-                let mut status = super::types::AdapterStatus::stopped();
+                let mut status = crate::agent::AdapterStatus::stopped();
                 // Nothing managed has run, but the catalog probe may have: a
                 // signed-out verdict from it is what lets Settings and the
                 // engine picker offer Sign In on a cold launch instead of
@@ -1901,9 +1856,9 @@ impl AgentRegistry {
                     status.auth_state = auth_state;
                 }
                 status.capabilities.steering = if agent_id.0 == TEST_NATIVE_AGENT_ID {
-                    super::types::SteeringCapability::Native
+                    crate::agent::SteeringCapability::Native
                 } else {
-                    super::types::SteeringCapability::InterruptThenPrompt
+                    crate::agent::SteeringCapability::InterruptThenPrompt
                 };
                 status
             }))
@@ -2043,7 +1998,9 @@ impl AgentRegistry {
                         .borrow()
                         .generation
                         .saturating_add(1);
-                    let adapter = self.factory.create(definition, generation);
+                    let adapter =
+                        self.factory
+                            .create(definition, generation, self.services.clone());
                     adapters.insert(agent_id.clone(), self.manage(&adapter));
                     adapter
                 } else {
@@ -2058,7 +2015,7 @@ impl AgentRegistry {
             // before the resolver cache is warm.
             self.require_runtime(agent_id).await?;
             let definition = self.definition(agent_id)?;
-            let adapter = self.factory.create(definition, 1);
+            let adapter = self.factory.create(definition, 1, self.services.clone());
             adapters.insert(agent_id.clone(), self.manage(&adapter));
             adapter
         };
@@ -2311,7 +2268,9 @@ impl AgentRegistry {
             previous.shutdown().await?;
         }
 
-        let adapter = self.factory.create(definition, next_generation);
+        let adapter = self
+            .factory
+            .create(definition, next_generation, self.services.clone());
         let mut adapters = self.adapters.lock().await;
         adapters.insert(agent_id.clone(), self.manage(&adapter));
         self.prepare_managed_start(agent_id);
@@ -2568,7 +2527,12 @@ pub(crate) fn managed_fixture_launches(
 ) -> Result<Vec<ManagedFixtureLaunch>, HarnessError> {
     struct NoAdapters;
     impl AdapterFactory for NoAdapters {
-        fn create(&self, _: AgentDefinition, _: u64) -> Arc<dyn HarnessAdapter> {
+        fn create(
+            &self,
+            _: AgentDefinition,
+            _: u64,
+            _: AdapterServices,
+        ) -> Arc<dyn HarnessAdapter> {
             unreachable!("a fixture launch starts no adapter")
         }
     }
@@ -5481,7 +5445,7 @@ mod tests {
             let default_model_id = models.first().map(|model| model.model_id.clone());
             let selects = if selects_changed {
                 AgentSessionSelects {
-                    modes: vec![crate::agent::types::AgentSelectOption {
+                    modes: vec![crate::agent::AgentSelectOption {
                         id: "plan".into(),
                         display_name: "Plan".into(),
                     }],
@@ -5579,7 +5543,12 @@ mod tests {
     }
 
     impl AdapterFactory for FakeFactory {
-        fn create(&self, definition: AgentDefinition, generation: u64) -> Arc<dyn HarnessAdapter> {
+        fn create(
+            &self,
+            definition: AgentDefinition,
+            generation: u64,
+            _services: crate::agent::AdapterServices,
+        ) -> Arc<dyn HarnessAdapter> {
             self.created.fetch_add(1, Ordering::SeqCst);
             self.agent_ids
                 .lock()

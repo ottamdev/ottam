@@ -1,11 +1,11 @@
-use super::super::types::{
+use super::actor::{
+    AcpBackend, AdapterBackend, AdapterCommand, BackendContext, SharedState, COMMAND_CAPACITY,
+};
+use crate::agent::{
     AdapterLifecycleState, AdapterStatus, AgentDefinition, HarnessAdapter, HarnessError,
     HarnessErrorKind, HarnessFuture, HarnessPermissionBroker, HarnessPrompt, HarnessSessionId,
     HarnessSessionSummary, HarnessStopReason, HarnessUpdateReceiver, HarnessUpdateSender,
     McpServerEntry, ModelSwitch, SessionConfigRequest, SteeringCapability,
-};
-use super::actor::{
-    AcpBackend, AdapterBackend, AdapterCommand, BackendContext, SharedState, COMMAND_CAPACITY,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -95,7 +95,7 @@ impl AcpHarnessAdapter {
             definition,
             generation,
             backend,
-            Arc::new(super::super::types::CancelPermissionBroker),
+            Arc::new(crate::agent::CancelPermissionBroker),
         )
     }
 

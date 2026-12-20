@@ -176,7 +176,7 @@ fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
         }),
         ..AgentDefinition::for_test("claude")
     };
-    let cached: std::collections::BTreeMap<AcpFeature, bool> =
+    let cached: crate::agent::ProviderFeatures =
         [(AcpFeature::LoadSession, true)].into_iter().collect();
     let row = |summary: &ottam_protocol::AgentSummary, feature: &str| {
         summary
@@ -536,7 +536,12 @@ impl FakeFactory {
 }
 
 impl AdapterFactory for FakeFactory {
-    fn create(&self, definition: AgentDefinition, generation: u64) -> Arc<dyn HarnessAdapter> {
+    fn create(
+        &self,
+        definition: AgentDefinition,
+        generation: u64,
+        _services: crate::agent::AdapterServices,
+    ) -> Arc<dyn HarnessAdapter> {
         let adapter = Arc::new(FakeConversationAdapter {
             pause_release: Arc::clone(&self.pause_release),
             ..FakeConversationAdapter::new(
@@ -1082,12 +1087,11 @@ impl HarnessAdapter for FakeConversationAdapter {
                         .unwrap();
                 let mut signal = crate::agent::metadata::session_signal(&fixtures[5]).unwrap();
                 signal.session_id = session_id.0;
-                let mut error = HarnessError::new(
+                return Err(HarnessError::new(
                     HarnessErrorKind::PromptExecution,
                     "Provider temporarily unavailable",
-                );
-                error.terminal_signal = Some(Box::new(signal));
-                return Err(error);
+                )
+                .with_terminal_signal(signal));
             }
             if prompt.contains("shutdown-partial") {
                 let _ = self.updates_tx.send(HarnessUpdate {
@@ -1253,13 +1257,11 @@ impl HarnessAdapter for FakeConversationAdapter {
                         update,
                     });
                 }
-                return Err(HarnessError {
-                    detached_turn: true,
-                    ..HarnessError::new(
-                        HarnessErrorKind::PromptExecution,
-                        "simulated detached steer turn",
-                    )
-                });
+                return Err(HarnessError::new(
+                    HarnessErrorKind::PromptExecution,
+                    "simulated detached steer turn",
+                )
+                .with_delivery(crate::agent::Delivery::Detached));
             }
             if prompt.contains("transport-error") {
                 return Err(HarnessError::new(

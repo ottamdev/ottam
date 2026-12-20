@@ -12,6 +12,13 @@ named with an observation is where it was taken, not rechecked at the pin.
 
 ## Ownership
 
+- ACP is one provider behind the agent-owned harness contract
+  (`agent/harness.rs`): the registry builds harnesses only through the
+  `AdapterFactory` Core injects, and no ACP SDK type crosses it (decided
+  2026-12-19, because Ottam orchestrates several harnesses and ACP only
+  reaches one). The harness, not its caller, reports whether failed input was
+  delivered; only a refused or unsupported send may be resent. `cancel`
+  answers once the stop starts; the turn settles separately.
 - One ordered actor per adapter (`agent/acp/actor.rs`) owns connection
   commands and completion events. Its shutdown acknowledgement is the teardown
   commit: after it, cancellation never restores a false Ready. Shutdown sends

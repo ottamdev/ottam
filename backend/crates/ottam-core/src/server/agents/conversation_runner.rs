@@ -13,9 +13,9 @@ use super::wire::{
     sanitize_transport_message,
 };
 use crate::agent::{
-    AgentId, AgentRegistry, HarnessAdapter, HarnessError, HarnessErrorKind, HarnessPrompt,
-    HarnessPromptImage, HarnessSessionId, HarnessSessionState, HarnessStopReason, ModelSwitch,
-    PlanUsageService, SessionConfigRequest, SteeringCapability,
+    AgentId, AgentRegistry, Delivery, HarnessAdapter, HarnessError, HarnessErrorKind,
+    HarnessPrompt, HarnessPromptImage, HarnessSessionId, HarnessSessionState, HarnessStopReason,
+    ModelSwitch, PlanUsageService, SessionConfigRequest, SteeringCapability,
 };
 use crate::core_error::CoreError;
 use crate::diagnostics::{record_unhandled, shape};
@@ -1741,7 +1741,10 @@ impl ConversationRunCoordinator {
             )
             .await;
             let steered = adapter.steer(session_id.clone(), steer_prompt).await;
-            if steered.as_ref().is_err_and(|error| error.detached_turn) {
+            if steered
+                .as_ref()
+                .is_err_and(|error| error.delivery == Delivery::Detached)
+            {
                 steering.detached();
             }
             drop(steering);
@@ -1773,10 +1776,9 @@ impl ConversationRunCoordinator {
                 // without native steering takes. The paths below already handle
                 // both a run that completed under us and one still winding down.
                 Err(error)
-                    if matches!(
-                        error.kind,
-                        HarnessErrorKind::NoActivePrompt | HarnessErrorKind::SteeringUnsupported
-                    ) =>
+                    if error.delivery == Delivery::Unsupported
+                        || (error.delivery == Delivery::Refused
+                            && error.kind == HarnessErrorKind::NoActivePrompt) =>
                 {
                     tracing::debug!(
                         run_id = %params.run_id.0,
@@ -1787,12 +1789,7 @@ impl ConversationRunCoordinator {
                         .await?;
                 }
                 Err(error) => {
-                    if matches!(
-                        error.kind,
-                        HarnessErrorKind::AdapterDead
-                            | HarnessErrorKind::AdapterExited
-                            | HarnessErrorKind::PromptExecution
-                    ) {
+                    if error.delivery.may_have_reached() {
                         chat.mark_input_delivery_unknown(
                             &params.conversation_id,
                             &input.run_input_id,
@@ -2254,7 +2251,7 @@ impl ConversationRunCoordinator {
         let Some(run_input_id) = &context.run_input_id else {
             return;
         };
-        if delivery_unknown(error.kind) {
+        if error.delivery.may_have_reached() {
             if let Err(mark_error) = context
                 .chat
                 .mark_input_delivery_unknown(&context.conversation_id, run_input_id)
@@ -2681,7 +2678,7 @@ impl ConversationRunCoordinator {
                     .await;
                 }
                 Err(error) => {
-                    if error.terminal_signal.is_some() {
+                    if error.delivery == Delivery::Delivered {
                         self.mark_context_input_delivered(context).await;
                     } else {
                         self.mark_context_input_undelivered(context, &error).await;
@@ -3859,16 +3856,8 @@ fn prompt_reached_agent(result: &Result<HarnessStopReason, HarnessError>, sent: 
     match result {
         Ok(HarnessStopReason::Cancelled) => sent,
         Ok(_) => true,
-        Err(error) => error.terminal_signal.is_some() || delivery_unknown(error.kind),
+        Err(error) => error.delivery.may_have_reached(),
     }
-}
-
-/// A transport loss after send, with no word on whether the agent took it.
-fn delivery_unknown(kind: HarnessErrorKind) -> bool {
-    matches!(
-        kind,
-        HarnessErrorKind::AdapterDead | HarnessErrorKind::AdapterExited
-    )
 }
 
 /// The agents earlier runs used, newest first, as `engine (model)`.

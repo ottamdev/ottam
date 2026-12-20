@@ -898,3 +898,118 @@ fn a_steer_the_agent_could_not_account_for_is_left_unresolved() {
         core.shutdown();
     }
 }
+
+/// Reads until every id in `ids` has answered, returning those answers.
+/// Panics if `pending` answers first or the budget runs out.
+fn read_answers(
+    core: &mut CoreProcess,
+    ids: &[Value],
+    pending: &Value,
+    budget: Duration,
+) -> Vec<Value> {
+    let deadline = Instant::now() + budget;
+    let mut answers = Vec::new();
+    while answers.len() < ids.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let message = core
+            .read_response_timeout(remaining)
+            .unwrap_or_else(|| panic!("no answer to {ids:?} within {budget:?}: {answers:?}"));
+        let Some(id) = message.get("id") else {
+            continue;
+        };
+        assert_ne!(id, pending, "the held request answered early: {message}");
+        if ids.contains(id) {
+            answers.push(message);
+        }
+    }
+    answers
+}
+
+/// Stop must reach a run whose native steer the agent has not answered, and
+/// unrelated requests must not queue behind it. Today the dispatcher awaits
+/// the steer, so both wait for its answer.
+#[cfg(unix)]
+#[test]
+#[ignore = "the dispatcher awaits a native steer, so Stop and later requests wait for its answer"]
+fn stop_and_other_work_proceed_while_a_native_steer_is_held() {
+    let repo = GitRepoFixture::init();
+    repo.write("README.md", "held steering\n");
+    repo.commit_all("initial");
+    let runtime = FakeAcpRuntime::new();
+    runtime.set_next_prompt(FakePromptBehavior::HoldUntilCancel);
+    let mut core = CoreProcess::new_with_env(runtime.environment_with_a_held_steer());
+    core.initialize();
+    let opened = core.open_path(repo.path());
+    let project_id = opened["project"]["projectID"].as_str().expect("projectID");
+    let workspace_id = core.workspace_id(project_id);
+    let conversation =
+        core.create_conversation(project_id, Some("Held steer"), Some("Hold the ACP turn"));
+    let conversation_id = conversation["conversation"]["conversationID"]
+        .as_str()
+        .expect("conversationID");
+    let input_id = conversation["latestRunInputPage"]["runInputs"][0]["runInputID"]
+        .as_str()
+        .expect("initial input");
+    let started = core.start_conversation_run(project_id, conversation_id, "codex", input_id);
+    let run_id = started["run"]["runID"].as_str().expect("runID").to_string();
+    wait_for_run_status(
+        &mut core,
+        &workspace_id,
+        conversation_id,
+        &run_id,
+        &["running"],
+        Duration::from_secs(5),
+    );
+
+    let release = runtime.steer_release_guard();
+    core.write_message(json!({
+        "id": 741,
+        "method": "conversation.steerRun",
+        "params": {
+            "workspaceID": workspace_id,
+            "conversationID": conversation_id,
+            "runID": run_id,
+            "message": "Change direction",
+            "idempotencyKey": "acp-held-steer"
+        }
+    }));
+    runtime.wait_for_steer_seen(Duration::from_secs(5));
+
+    // Stop and an unrelated request both answer while the steer is held.
+    core.write_message(json!({
+        "id": 742,
+        "method": "conversation.cancelRun",
+        "params": {"workspaceID": workspace_id, "conversationID": conversation_id, "runID": run_id}
+    }));
+    core.write_message(json!({"id": 743, "method": "workspace.list", "params": {}}));
+    let answers = read_answers(
+        &mut core,
+        &[json!(742), json!(743)],
+        &json!(741),
+        Duration::from_secs(5),
+    );
+    for answer in &answers {
+        assert_success_response(answer, &answer["id"]);
+    }
+
+    release.release();
+    let (steered, _) = core.read_until_response_id(&json!(741), Duration::from_secs(5));
+    assert!(steered.get("id").is_some());
+    let detail = wait_for_run_status(
+        &mut core,
+        &workspace_id,
+        conversation_id,
+        &run_id,
+        &["canceled"],
+        Duration::from_secs(5),
+    );
+    // A late answer neither revives the stopped run nor starts another.
+    assert_eq!(
+        detail["latestRunPage"]["runs"]
+            .as_array()
+            .expect("runs")
+            .len(),
+        1
+    );
+    core.shutdown();
+}

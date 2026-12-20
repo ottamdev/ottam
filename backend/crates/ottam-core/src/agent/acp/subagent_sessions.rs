@@ -16,7 +16,7 @@
 //! held until the child's first frame and takes that message's text. Any
 //! other first frame releases it without one. Later `session_message`s are
 //! left to the decoder, which counts them as unhandled.
-use super::super::types::{HarnessSessionId, HarnessUpdateKind};
+use crate::agent::{HarnessSessionId, HarnessUpdateKind};
 use ottam_protocol::SubagentThreadState;
 use serde_json::Value;
 use std::collections::HashMap;

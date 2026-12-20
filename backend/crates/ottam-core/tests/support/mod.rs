@@ -299,6 +299,23 @@ impl FakeAcpRuntime {
         environment
     }
 
+    /// Advertise `_session/steering` and hold each steer's answer until the
+    /// test releases it with [`Self::steer_release_guard`], publishing
+    /// `steer-seen` when the steer arrives.
+    pub fn environment_with_a_held_steer(&self) -> Vec<(String, String)> {
+        let mut environment = self.environment_with_native_steering();
+        environment.push(("OTTAM_TEST_ACP_STEER_HOLD".to_string(), "1".to_string()));
+        environment
+    }
+
+    pub fn wait_for_steer_seen(&self, timeout: Duration) {
+        self.wait_for_control_marker("steer-seen", timeout);
+    }
+
+    pub fn steer_release_guard(&self) -> FakeRuntimeReleaseGuard {
+        self.release_guard("steer-release")
+    }
+
     /// Advertise `method_id` as an authentication method whose `authenticate`
     /// succeeds at once — an adapter-executed login the user finishes.
     pub fn environment_with_a_login(&self, method_id: &str) -> Vec<(String, String)> {

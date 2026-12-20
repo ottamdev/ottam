@@ -8,10 +8,10 @@
 //! Results are cached in memory and persisted to `~/.ottam/model-catalog.json`
 //! so the composer has model choices immediately on relaunch.
 
-use super::acp::AcpFeature;
 use super::catalog_probe;
 use super::registry::AgentRegistry;
-use super::types::{
+use super::ProviderFeatures;
+use crate::agent::{
     AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentId, AgentModelOption,
     AgentModelSelects, AgentSessionSelects, HarnessAuthState, HarnessError, HarnessErrorKind,
 };
@@ -107,7 +107,7 @@ struct CatalogEntry {
     /// runs. `None` means "never observed" (an entry written before this
     /// field existed) and triggers a re-probe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    agent_advertises: Option<BTreeMap<AcpFeature, bool>>,
+    agent_advertises: Option<ProviderFeatures>,
     /// Recent same-pin live sessions outrank short-lived probes, including
     /// after the adapter stops or Core restarts. Legacy entries have no live
     /// provenance and retain their existing probe/TTL behavior.
@@ -305,7 +305,7 @@ impl ModelCatalogService {
         &self,
         agent_id: &AgentId,
         adapter_version: Option<&str>,
-    ) -> Option<BTreeMap<AcpFeature, bool>> {
+    ) -> Option<ProviderFeatures> {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -317,11 +317,7 @@ impl ModelCatalogService {
     /// Store what a probe's `initialize` reported. Kept separate from
     /// [`Self::record`] like the sign-in fields: `record` also folds in live
     /// adapters, and those have nothing new to say about `initialize`.
-    fn record_advertised_features(
-        &self,
-        agent_id: &AgentId,
-        agent_advertises: BTreeMap<AcpFeature, bool>,
-    ) {
+    fn record_advertised_features(&self, agent_id: &AgentId, agent_advertises: ProviderFeatures) {
         let now = unix_now();
         let changed = {
             let mut entries = self
@@ -1320,6 +1316,7 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::AcpFeature;
 
     #[tokio::test]
     async fn delete_fences_are_owned_and_survive_a_cancelled_waiter() {
@@ -1387,7 +1384,7 @@ mod tests {
         // empty) answer or the reload below would ask for a fresh probe.
         catalog.record_auth_methods(&agent_id, Vec::new());
         catalog.record_auth_state(&agent_id, HarnessAuthState::Missing);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
 
         let reloaded = ModelCatalogService::load(Some(path));
         assert_eq!(
@@ -1500,7 +1497,7 @@ mod tests {
         assert_eq!(catalog.models_for(&agent_id), vec![option("sonnet-5")]);
 
         let mut live = AdapterStatus::stopped();
-        live.lifecycle = super::super::types::AdapterLifecycleState::Ready;
+        live.lifecycle = crate::agent::AdapterLifecycleState::Ready;
         live.models = vec![option("sonnet-5"), option("sonnet-5-5")];
         live.default_model_id = Some("sonnet-5-5".to_string());
         live.capabilities.prompt_image = true;
@@ -1520,7 +1517,7 @@ mod tests {
 
     fn live_status(models: Vec<AgentModelOption>) -> AdapterStatus {
         let mut status = AdapterStatus::stopped();
-        status.lifecycle = super::super::types::AdapterLifecycleState::Ready;
+        status.lifecycle = crate::agent::AdapterLifecycleState::Ready;
         status.default_model_id = models.first().map(|model| model.model_id.clone());
         status.models = models;
         status.session_selects = no_selects();
@@ -1575,7 +1572,7 @@ mod tests {
         let agent_id = &definition.agent_id;
         let catalog = ModelCatalogService::load(Some(path.clone()));
         let level = |id: &str| AgentModelSelects {
-            thought_levels: vec![super::super::types::AgentSelectOption {
+            thought_levels: vec![crate::agent::AgentSelectOption {
                 id: id.into(),
                 display_name: id.into(),
             }],
@@ -1695,7 +1692,7 @@ mod tests {
             );
             catalog.record_auth_methods(agent_id, Vec::new());
             catalog.record_auth_state(agent_id, HarnessAuthState::Ready);
-            catalog.record_advertised_features(agent_id, BTreeMap::new());
+            catalog.record_advertised_features(agent_id, ProviderFeatures::default());
             let mut persisted: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             persisted[&agent_id.0]["probedAtUnix"] = (unix_now() - CATALOG_TTL.as_secs()).into();
@@ -1851,10 +1848,10 @@ mod tests {
         let catalog = ModelCatalogService::load(Some(path));
 
         for lifecycle in [
-            super::super::types::AdapterLifecycleState::Stopped,
-            super::super::types::AdapterLifecycleState::Starting,
-            super::super::types::AdapterLifecycleState::Stopping,
-            super::super::types::AdapterLifecycleState::Dead,
+            crate::agent::AdapterLifecycleState::Stopped,
+            crate::agent::AdapterLifecycleState::Starting,
+            crate::agent::AdapterLifecycleState::Stopping,
+            crate::agent::AdapterLifecycleState::Dead,
         ] {
             let mut stopped = live.clone();
             stopped.lifecycle = lifecycle;
@@ -1936,12 +1933,12 @@ mod tests {
         let catalog = ModelCatalogService::load(Some(path.clone()));
         let agent_id = AgentId::new("claude");
         let selects = AgentSessionSelects {
-            modes: vec![super::super::types::AgentSelectOption {
+            modes: vec![crate::agent::AgentSelectOption {
                 id: "plan".to_string(),
                 display_name: "Plan".to_string(),
             }],
             default_mode_id: Some("plan".to_string()),
-            thought_levels: vec![super::super::types::AgentSelectOption {
+            thought_levels: vec![crate::agent::AgentSelectOption {
                 id: "high".to_string(),
                 display_name: "High".to_string(),
             }],
@@ -1957,7 +1954,7 @@ mod tests {
         );
         catalog.record_auth_methods(&agent_id, Vec::new());
         catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
         assert!(!catalog.needs_probe(&agent_id, pin().as_deref()));
 
         // A fold-in with no session observed leaves the answer alone.
@@ -1995,7 +1992,7 @@ mod tests {
         );
         catalog.record_auth_methods(&agent_id, Vec::new());
         catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
         assert!(catalog.needs_probe(&agent_id, pin().as_deref()));
 
         catalog.record(&agent_id, Vec::new(), None, None, pin(), no_selects());
@@ -2048,7 +2045,7 @@ mod tests {
 
         catalog.record_auth_methods(&agent_id, Vec::new());
         catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
         assert!(!catalog.needs_probe(&agent_id, pin().as_deref()));
 
         {
@@ -2081,7 +2078,7 @@ mod tests {
             catalog.record(&agent_id, models, default, Some(true), pin(), no_selects());
             catalog.record_auth_methods(&agent_id, Vec::new());
             catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
-            catalog.record_advertised_features(&agent_id, BTreeMap::new());
+            catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
             make_stale(id);
             assert!(catalog.needs_probe(&agent_id, pin().as_deref()));
 
@@ -2109,7 +2106,7 @@ mod tests {
         );
         catalog.record_auth_methods(&agent_id, Vec::new());
         catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
         assert!(!catalog.needs_probe(&agent_id, pin().as_deref()));
 
         assert!(catalog.needs_probe(&agent_id, Some("adapter@2.0.0")));
@@ -2137,13 +2134,13 @@ mod tests {
     #[test]
     fn the_pinned_package_is_the_definitions_adapter_spec() {
         let definition = AgentDefinition {
-            launch: super::super::types::AgentLaunchSpec {
+            launch: crate::agent::AgentLaunchSpec {
                 command: "npx".to_string(),
                 arguments: vec!["-y".to_string(), "pkg@1.2.3".to_string()],
                 environment: Vec::new(),
                 minimum_node_major: 18,
             },
-            adapter: Some(super::super::types::AdapterPackage {
+            adapter: Some(crate::agent::AdapterPackage {
                 name: "pkg".to_string(),
                 version: "1.2.3".to_string(),
                 source: crate::agent::AdapterSource::Npm,
@@ -2156,7 +2153,7 @@ mod tests {
         );
 
         let in_process = AgentDefinition {
-            launch: super::super::types::AgentLaunchSpec {
+            launch: crate::agent::AgentLaunchSpec {
                 command: "in-process".to_string(),
                 arguments: Vec::new(),
                 ..definition.launch.clone()
@@ -2262,7 +2259,7 @@ mod tests {
         );
         catalog.record_auth_methods(&agent_id, vec![wire_method("claude-ai-login")]);
         catalog.record_auth_state(&agent_id, HarnessAuthState::Missing);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
         assert!(!catalog.needs_probe(&agent_id, pin().as_deref()));
 
         catalog.forget_auth_state(&agent_id);
@@ -2286,7 +2283,7 @@ mod tests {
             no_selects(),
         );
         catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
         catalog.restore_probed_auth(&registry);
         assert_eq!(
             registry.cached_status(&agent_id).await.unwrap().auth_state,
@@ -2303,7 +2300,7 @@ mod tests {
             no_selects(),
         );
         catalog.record_auth_state(&agent_id, HarnessAuthState::Missing);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
         catalog.restore_probed_auth(&registry);
         assert_eq!(
             registry.cached_status(&agent_id).await.unwrap().auth_state,
@@ -2327,7 +2324,7 @@ mod tests {
         );
         catalog.record_auth_methods(&agent_id, Vec::new());
         catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
         catalog.mark_attempt(&agent_id);
         assert!(!catalog.needs_probe(&agent_id, pin().as_deref()));
 
@@ -2382,7 +2379,7 @@ mod tests {
         // verdict reached while opening the probe session.
         catalog.record_auth_methods(&agent_id, Vec::new());
         catalog.record_auth_state(&agent_id, HarnessAuthState::Ready);
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
 
         let reloaded = ModelCatalogService::load(Some(path));
         let persisted = reloaded
@@ -2445,7 +2442,7 @@ mod tests {
             None
         );
 
-        let advertised: BTreeMap<AcpFeature, bool> = [
+        let advertised: ProviderFeatures = [
             (AcpFeature::LoadSession, true),
             (AcpFeature::SessionList, false),
         ]
@@ -2511,7 +2508,7 @@ mod tests {
         catalog.record_auth_methods(&agent_id, Vec::new());
         catalog.record_auth_state(&agent_id, HarnessAuthState::Unknown);
         assert!(catalog.needs_probe(&agent_id, pin().as_deref()));
-        catalog.record_advertised_features(&agent_id, BTreeMap::new());
+        catalog.record_advertised_features(&agent_id, ProviderFeatures::default());
         assert!(!catalog.needs_probe(&agent_id, pin().as_deref()));
     }
 
@@ -2543,8 +2540,8 @@ mod tests {
 
     mod probe_now {
         use super::*;
-        use crate::agent::registry::AdapterFactory;
-        use crate::agent::types::{
+        use crate::agent::AdapterFactory;
+        use crate::agent::{
             AdapterStatus, AgentLaunchSpec, AgentRuntimeStatus, HarnessAdapter, HarnessFuture,
             HarnessPrompt, HarnessSessionId, HarnessSessionSummary, HarnessStopReason,
             HarnessUpdateReceiver, HarnessUpdateSender, SessionConfigRequest,
@@ -2725,6 +2722,7 @@ mod tests {
                 &self,
                 definition: AgentDefinition,
                 generation: u64,
+                _services: crate::agent::AdapterServices,
             ) -> Arc<dyn HarnessAdapter> {
                 self.created.fetch_add(1, Ordering::SeqCst);
                 self.log
@@ -2763,7 +2761,7 @@ mod tests {
 
         /// What the fake adapter's `initialize` "said"; the probe must carry
         /// it into the catalog unchanged.
-        fn fake_advertised() -> BTreeMap<AcpFeature, bool> {
+        fn fake_advertised() -> ProviderFeatures {
             [
                 (AcpFeature::LoadSession, true),
                 (AcpFeature::SessionFork, false),
@@ -3457,7 +3455,7 @@ mod tests {
             // The adapter stops before the stale answer lands: there is no
             // subsequent engine.list/live record available to repair it.
             let mut stopped = live.clone();
-            stopped.lifecycle = super::super::super::types::AdapterLifecycleState::Stopped;
+            stopped.lifecycle = crate::agent::AdapterLifecycleState::Stopped;
             catalog.record_live(&definition, &stopped);
             gate.cancel();
             probe.await.unwrap().expect("probe still succeeds");

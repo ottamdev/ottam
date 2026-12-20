@@ -18,6 +18,7 @@
 //! later spec flips a row here and the wire follows. Nothing infers support
 //! from which code paths happen to consume an update.
 
+use crate::agent::ProviderFeatures;
 use agent_client_protocol::v1::schema::{AuthMethod, InitializeResponse};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -588,6 +589,12 @@ impl AcpFeature {
         }
     }
 
+    /// What `features` says about this surface; `None` when it could not be
+    /// judged.
+    pub fn advertised_in(self, features: &ProviderFeatures) -> Option<bool> {
+        features.get(&self.wire_name())
+    }
+
     /// The name this feature takes in `_meta.jetbrains.air.capabilities`.
     pub(super) fn air_capability(self) -> Option<&'static str> {
         match self {
@@ -733,7 +740,7 @@ const ACP_ADAPTERS: &[&str] = &["claude-agent-acp", "codex-acp"];
 /// `adapter_slug` is the agent's adapter package slug and drops the
 /// extension rows that belong to other adapters.
 pub fn compatibility(
-    advertised: Option<&BTreeMap<AcpFeature, bool>>,
+    advertised: Option<&ProviderFeatures>,
     adapter_slug: Option<&str>,
 ) -> Vec<FeatureCompatibility> {
     AcpFeature::ALL
@@ -743,10 +750,27 @@ pub fn compatibility(
             feature: *feature,
             group: feature.group(),
             sdk: feature.sdk_status(),
-            agent: advertised.and_then(|map| map.get(feature).copied()),
+            agent: advertised.and_then(|features| feature.advertised_in(features)),
             client: client_support(*feature),
         })
         .collect()
+}
+
+/// An ACP surface's key in the harness-neutral report is its wire name.
+impl From<AcpFeature> for String {
+    fn from(feature: AcpFeature) -> Self {
+        feature.wire_name()
+    }
+}
+
+/// The ACP surfaces are this provider's names in the harness-neutral report.
+impl FromIterator<(AcpFeature, bool)> for ProviderFeatures {
+    fn from_iter<I: IntoIterator<Item = (AcpFeature, bool)>>(entries: I) -> Self {
+        entries
+            .into_iter()
+            .map(|(feature, advertised)| (feature.wire_name(), advertised))
+            .collect()
+    }
 }
 
 pub(super) fn client_supports(feature: AcpFeature) -> bool {
@@ -991,7 +1015,7 @@ mod tests {
                 .count()
         );
 
-        let advertised: BTreeMap<AcpFeature, bool> = [
+        let advertised: ProviderFeatures = [
             (AcpFeature::LoadSession, true),
             (AcpFeature::SessionList, false),
         ]

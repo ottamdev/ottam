@@ -12,7 +12,7 @@
 //!   settled turn it starts a detached turn of its own and answers
 //!   `startedNewTurn`. It is also the only one that answers `failed`.
 
-use super::super::types::{HarnessError, HarnessErrorKind, SteeringCapability};
+use crate::agent::{HarnessError, HarnessErrorKind, SteeringCapability};
 use agent_client_protocol::v1::schema::{ContentBlock, Meta};
 use agent_client_protocol::ErrorCode;
 use serde::{Deserialize, Serialize};
