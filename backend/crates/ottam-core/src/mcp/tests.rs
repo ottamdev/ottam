@@ -444,6 +444,13 @@ async fn an_opencode_token_speaks_for_its_directory_sessions_until_the_last_ends
     adapter.set_session("s1", HarnessSessionState::Dead);
     let caller = tokens.resolve(&token).expect("still live");
     assert_eq!(caller.workspace_id, WorkspaceID("other-workspace".into()));
+    assert!(!caller.names_unbound_session(None));
+    assert!(!caller.names_unbound_session(Some(&meta)));
+    assert!(
+        caller.names_unbound_session(Some(&foreign)),
+        "Ottam's tools refuse a session the token does not hold, though \
+         attribution falls back to the only live one"
+    );
     assert_eq!(
         caller.attributed(None).session_id,
         Some(HarnessSessionId::new("s2")),
@@ -2560,7 +2567,43 @@ mod proxied {
                     .expect("completes"),
                     "A delegated agent cannot delegate; report back to your parent instead"
                 );
+                // A malformed call is refused for the role all the same.
+                for (tool, arguments) in [
+                    (
+                        "delegate",
+                        json!({"agent": "review-bot", "engine": "codex"}),
+                    ),
+                    (
+                        "delegate",
+                        json!({"prompt": "Review it", "worktree": "yes"}),
+                    ),
+                    ("message_child", json!({"child": "review-bot"})),
+                    ("stop_child", json!({})),
+                    ("remove_child_worktree", json!({})),
+                ] {
+                    assert_eq!(
+                        chat.call(tool, arguments).await.expect("completes"),
+                        "A delegated agent cannot delegate; report back to your parent instead",
+                        "{tool}"
+                    );
+                }
             } else {
+                assert_eq!(
+                    chat.call("message_parent", json!({}))
+                        .await
+                        .expect("completes"),
+                    "This conversation was not delegated, so it has no parent to message."
+                );
+                // A missing prompt is named before a conflicting target.
+                assert_eq!(
+                    chat.call(
+                        "delegate",
+                        json!({"agent": "review-bot", "engine": "codex"})
+                    )
+                    .await
+                    .expect("completes"),
+                    chat.call("delegate", json!({})).await.expect("completes"),
+                );
                 let mut expected = PARENT_TOOLS.to_vec();
                 expected.sort();
                 assert_eq!(names, expected);

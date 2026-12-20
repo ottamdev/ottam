@@ -69,7 +69,10 @@ a signed-out server tells the agent the user must sign in and sends the chat
 `mcp.signInNeeded`. Cancelling a call cancels it upstream; the agent's own
 `_meta` is not forwarded. Calls are attributed by token, then by `tools/call`
 `_meta`; core reads only Claude's `claudecode/toolUseId` (`mcp/calls.rs`), so
-Codex and OpenCode subagent calls are attributed to the parent session.
+Codex and OpenCode subagent calls are attributed to the parent session. The
+`ottam` route instead refuses a shared-token call whose `_meta` names a
+session not bound to the token, so an OpenCode subagent never acts as its
+parent conversation (decided 2026-12-20: Ottam's tools act as a conversation).
 Oh-My-Pi subagents get no MCP tools under ACP.
 
 Adapter quirks the proxy absorbs: MCP `2026-07-28` clients (Claude Code) have

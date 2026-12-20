@@ -60,6 +60,28 @@ impl OttamEndpoint {
     pub(crate) fn new(tools: Arc<dyn Orchestrator>) -> Self {
         Self { tools }
     }
+
+    /// A malformed call to a tool the caller's role may not use is refused
+    /// for the role, as a well-formed one is, not for its arguments.
+    async fn argument_error(&self, caller: &AgentCaller, tool: &str, error: String) -> String {
+        let refusal = match tool {
+            DELEGATE | MESSAGE_CHILD | STOP_CHILD | REMOVE_CHILD_WORKTREE => {
+                Refusal::child_cannot_delegate()
+            }
+            MESSAGE_PARENT => Refusal::not_delegated(),
+            _ => return error,
+        };
+        let refused_role = if tool == MESSAGE_PARENT {
+            Role::Parent
+        } else {
+            Role::Child
+        };
+        if self.tools.role(caller).await == refused_role {
+            refusal.message
+        } else {
+            error
+        }
+    }
 }
 
 fn schema(value: Value) -> Arc<Map<String, Value>> {
@@ -289,6 +311,7 @@ fn string_argument(request: &CallToolRequestParams, name: &str) -> Result<String
 /// mode, so it takes neither, nor an engine.
 fn delegate_command(request: &CallToolRequestParams) -> Result<Delegate, String> {
     let optional = |name| string_argument(request, name).ok();
+    let prompt = string_argument(request, "prompt")?;
     let (engine, model, mode) = (optional("engine"), optional("model"), optional("mode"));
     let target = match optional("agent") {
         Some(_) if engine.is_some() || model.is_some() || mode.is_some() => {
@@ -308,7 +331,7 @@ fn delegate_command(request: &CallToolRequestParams) -> Result<Delegate, String>
     Ok(Delegate {
         target,
         title: optional("title"),
-        prompt: string_argument(request, "prompt")?,
+        prompt,
         worktree: bool_argument(request, "worktree")?,
     })
 }
@@ -506,8 +529,12 @@ impl McpEndpoint for OttamEndpoint {
                 .as_ref()
                 .map(|meta| &meta.0 .0)
                 .or(Some(&context.meta.0 .0));
+            // Ottam's tools act as a conversation, so a call that names a
+            // session other than the token's speaks for none of them, even
+            // when attribution would fall back to the only bound one.
+            let unbound = caller.names_unbound_session(meta);
             let caller = caller.attributed(meta);
-            if caller.shared && caller.session_id.is_none() {
+            if unbound || (caller.shared && caller.session_id.is_none()) {
                 return Ok(text_result(Err(
                     "Ottam could not tell which conversation made this call".to_owned(),
                 )));
@@ -525,7 +552,7 @@ impl McpEndpoint for OttamEndpoint {
                             .map(|child| delegated_text(child, worktree))
                             .map_err(refused)
                     }
-                    Err(error) => Err(error),
+                    Err(error) => Err(self.argument_error(&caller, &name, error).await),
                 },
                 LIST_CHILDREN => self
                     .tools
@@ -546,7 +573,9 @@ impl McpEndpoint for OttamEndpoint {
                         .await
                         .map(child_message_text)
                         .map_err(refused),
-                    (Err(error), _) | (_, Err(error)) => Err(error),
+                    (Err(error), _) | (_, Err(error)) => {
+                        Err(self.argument_error(&caller, &name, error).await)
+                    }
                 },
                 STOP_CHILD => match string_argument(&request, "child") {
                     Ok(child) => self
@@ -555,7 +584,7 @@ impl McpEndpoint for OttamEndpoint {
                         .await
                         .map(child_stop_text)
                         .map_err(refused),
-                    Err(error) => Err(error),
+                    Err(error) => Err(self.argument_error(&caller, &name, error).await),
                 },
                 REMOVE_CHILD_WORKTREE => match string_argument(&request, "child") {
                     Ok(child) => self
@@ -564,7 +593,7 @@ impl McpEndpoint for OttamEndpoint {
                         .await
                         .map(worktree_removed_text)
                         .map_err(refused),
-                    Err(error) => Err(error),
+                    Err(error) => Err(self.argument_error(&caller, &name, error).await),
                 },
                 MESSAGE_PARENT => match string_argument(&request, "message") {
                     Ok(message) => self
@@ -573,7 +602,7 @@ impl McpEndpoint for OttamEndpoint {
                         .await
                         .map(parent_message_text)
                         .map_err(refused),
-                    Err(error) => Err(error),
+                    Err(error) => Err(self.argument_error(&caller, &name, error).await),
                 },
                 GET_SESSION_MESSAGES => match (
                     number_argument(&request, "before"),
