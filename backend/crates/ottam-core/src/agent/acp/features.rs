@@ -589,6 +589,11 @@ impl AcpFeature {
         }
     }
 
+    /// The surface whose wire name is `name`, if this build knows it.
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(name.to_string())).ok()
+    }
+
     /// What `features` says about this surface; `None` when it could not be
     /// judged.
     pub fn advertised_in(self, features: &ProviderFeatures) -> Option<bool> {

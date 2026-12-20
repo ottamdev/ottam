@@ -10,7 +10,7 @@
 
 use super::catalog_probe;
 use super::registry::AgentRegistry;
-use super::ProviderFeatures;
+use super::{AcpFeature, ProviderFeatures};
 use crate::agent::{
     AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentId, AgentModelOption,
     AgentModelSelects, AgentSessionSelects, HarnessAuthState, HarnessError, HarnessErrorKind,
@@ -106,8 +106,15 @@ struct CatalogEntry {
     /// surface, so the compatibility view has an answer before any adapter
     /// runs. `None` means "never observed" (an entry written before this
     /// field existed) and triggers a re-probe.
+    ///
+    /// Holds only ACP surface names, the field's shape before providers were
+    /// injected: an older build rejects an unknown name here, which would
+    /// discard the whole catalog. Other providers' names go in
+    /// [`Self::other_features`], which older builds ignore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_advertises: Option<ProviderFeatures>,
+    #[serde(default, skip_serializing_if = "ProviderFeatures::is_empty")]
+    other_features: ProviderFeatures,
     /// Recent same-pin live sessions outrank short-lived probes, including
     /// after the adapter stops or Core restarts. Legacy entries have no live
     /// provenance and retain their existing probe/TTL behavior.
@@ -198,6 +205,27 @@ impl Drop for CatalogDeleteFence<'_> {
             }
         }
     }
+}
+
+impl CatalogEntry {
+    /// The provider's whole report, put back together from its two fields.
+    fn advertised_features(&self) -> Option<ProviderFeatures> {
+        let mut features = self.agent_advertises.clone()?;
+        for (name, advertised) in self.other_features.iter() {
+            features.insert(name, advertised);
+        }
+        Some(features)
+    }
+}
+
+/// Splits a report into the ACP surface names `agentAdvertises` has always
+/// held and everything else.
+fn split_persisted_features(features: ProviderFeatures) -> (ProviderFeatures, ProviderFeatures) {
+    let (acp, other): (Vec<_>, Vec<_>) = features
+        .iter()
+        .map(|(name, advertised)| (name.to_string(), advertised))
+        .partition(|(name, _)| AcpFeature::from_wire_name(name).is_some());
+    (acp.into_iter().collect(), other.into_iter().collect())
 }
 
 impl ModelCatalogService {
@@ -311,7 +339,7 @@ impl ModelCatalogService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(&agent_id.0)
             .filter(|entry| entry.adapter_version.as_deref() == adapter_version)
-            .and_then(|entry| entry.agent_advertises.clone())
+            .and_then(CatalogEntry::advertised_features)
     }
 
     /// Store what a probe's `initialize` reported. Kept separate from
@@ -324,12 +352,17 @@ impl ModelCatalogService {
                 .entries
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (acp, other) = split_persisted_features(agent_advertises);
             match entries.get_mut(&agent_id.0) {
-                Some(existing) if existing.agent_advertises.as_ref() == Some(&agent_advertises) => {
+                Some(existing)
+                    if existing.agent_advertises.as_ref() == Some(&acp)
+                        && existing.other_features == other =>
+                {
                     false
                 }
                 Some(existing) => {
-                    existing.agent_advertises = Some(agent_advertises);
+                    existing.agent_advertises = Some(acp);
+                    existing.other_features = other;
                     true
                 }
                 None => {
@@ -344,7 +377,8 @@ impl ModelCatalogService {
                             adapter_version: None,
                             session_selects: None,
                             model_selects: BTreeMap::new(),
-                            agent_advertises: Some(agent_advertises),
+                            agent_advertises: Some(acp),
+                            other_features: other,
                             live_models_at_unix: None,
                             live_selects_at_unix: None,
                             models_observed_at_unix: None,
@@ -389,6 +423,7 @@ impl ModelCatalogService {
                             session_selects: None,
                             model_selects: BTreeMap::new(),
                             agent_advertises: None,
+                            other_features: ProviderFeatures::default(),
                             live_models_at_unix: None,
                             live_selects_at_unix: None,
                             models_observed_at_unix: None,
@@ -433,6 +468,7 @@ impl ModelCatalogService {
                             session_selects: None,
                             model_selects: BTreeMap::new(),
                             agent_advertises: None,
+                            other_features: ProviderFeatures::default(),
                             live_models_at_unix: None,
                             live_selects_at_unix: None,
                             models_observed_at_unix: None,
@@ -735,6 +771,9 @@ impl ModelCatalogService {
             let auth_methods = existing.and_then(|existing| existing.auth_methods.clone());
             let auth_state = existing.and_then(|existing| existing.auth_state);
             let agent_advertises = existing.and_then(|existing| existing.agent_advertises.clone());
+            let other_features = existing
+                .map(|existing| existing.other_features.clone())
+                .unwrap_or_default();
             let model_selects = existing
                 .filter(|_| same_pin)
                 .map(|existing| {
@@ -787,6 +826,7 @@ impl ModelCatalogService {
                             session_selects,
                             model_selects,
                             agent_advertises,
+                            other_features,
                             live_models_at_unix,
                             live_selects_at_unix,
                             models_observed_at_unix,
@@ -1316,7 +1356,6 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::AcpFeature;
 
     #[tokio::test]
     async fn delete_fences_are_owned_and_survive_a_cancelled_waiter() {
@@ -1668,6 +1707,37 @@ mod tests {
         assert_eq!(
             catalog.session_selects_for(agent_id),
             loaded.session_selects
+        );
+    }
+
+    #[test]
+    fn another_providers_feature_names_do_not_break_an_older_catalog_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model-catalog.json");
+        let agent_id = AgentId::new("claude");
+        let catalog = ModelCatalogService::load(Some(path.clone()));
+        let mut features: ProviderFeatures =
+            [(AcpFeature::LoadSession, true)].into_iter().collect();
+        features.insert("native.checkpoint", true);
+        catalog.record_advertised_features(&agent_id, features.clone());
+
+        // An older build reads the ACP field as ACP surfaces and ignores
+        // fields it does not know.
+        let persisted: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let older: BTreeMap<AcpFeature, bool> =
+            serde_json::from_value(persisted["claude"]["agentAdvertises"].clone())
+                .expect("only ACP names in the ACP field");
+        assert_eq!(older, BTreeMap::from([(AcpFeature::LoadSession, true)]));
+        assert_eq!(
+            persisted["claude"]["otherFeatures"]["native.checkpoint"],
+            true
+        );
+
+        let reloaded = ModelCatalogService::load(Some(path));
+        assert_eq!(
+            reloaded.advertised_features_for(&agent_id, None),
+            Some(features)
         );
     }
 
