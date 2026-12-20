@@ -429,10 +429,12 @@ impl AcpHarnessAdapter {
 
     pub(super) fn command_sender(&self) -> Result<mpsc::Sender<AdapterCommand>, HarnessError> {
         match self.shared.status().lifecycle {
+            // Nothing is queued without a sender, so nothing reached the agent.
             AdapterLifecycleState::Dead => Err(HarnessError::new(
                 HarnessErrorKind::AdapterDead,
                 format!("{} adapter is dead", self.definition.agent_id),
-            )),
+            )
+            .with_delivery(Delivery::Refused)),
             AdapterLifecycleState::Ready => self
                 .runtime
                 .lock()

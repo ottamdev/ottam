@@ -496,10 +496,12 @@ impl SharedState {
                 HarnessErrorKind::SessionBusy,
                 format!("session {session_id} already has an active prompt"),
             )),
+            // Checked before anything goes on the wire.
             HarnessSessionState::Dead => Err(HarnessError::new(
                 HarnessErrorKind::AdapterDead,
                 format!("session {session_id} is dead"),
-            )),
+            )
+            .with_delivery(Delivery::Refused)),
         }
     }
 
@@ -551,10 +553,12 @@ impl SharedState {
         match sessions.get(session_id).map(|session| session.state) {
             Some(HarnessSessionState::Prompting) => Ok(true),
             Some(HarnessSessionState::Active) => Ok(false),
+            // Checked before anything goes on the wire.
             Some(HarnessSessionState::Dead) => Err(HarnessError::new(
                 HarnessErrorKind::AdapterDead,
                 format!("session {session_id} is dead"),
-            )),
+            )
+            .with_delivery(Delivery::Refused)),
             None => Err(HarnessError::new(
                 HarnessErrorKind::SessionNotFound,
                 format!("unknown session {session_id}"),
@@ -1326,6 +1330,14 @@ impl AcpCommandConnection for ConnectionTo<Agent> {
                                 ..turn_usage(usage)
                             })
                     });
+                    // claude-agent-acp reports all zeros for a turn whose
+                    // model never ran; no usage at all proves nothing.
+                    let model_ran = result.as_ref().map_or(true, |response| {
+                        response
+                            .usage
+                            .as_ref()
+                            .is_none_or(|usage| usage.total_tokens > 0)
+                    });
                     let observed = result.and_then(|response| {
                         let mut signal = crate::agent::metadata::session_signal(
                             &serde_json::json!({"_meta": response.meta}),
@@ -1337,6 +1349,7 @@ impl AcpCommandConnection for ConnectionTo<Agent> {
                         match super::protocol::refresh_lock_turn(
                             response.stop_reason,
                             signal.as_ref(),
+                            model_ran,
                         ) {
                             Some(error) => Err(error),
                             None => Ok((response.stop_reason, signal)),

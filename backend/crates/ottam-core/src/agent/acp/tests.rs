@@ -1563,12 +1563,16 @@ fn cancellation_only_notifies_for_a_live_prompting_session() {
     shared.begin_prompt(&session_id).expect("begin prompt");
     assert!(shared.is_prompting(&session_id).expect("prompting session"));
     shared.mark_sessions_dead("adapter exited");
+    let dead = shared.is_prompting(&session_id).expect_err("dead session");
+    assert_eq!(dead.kind, HarnessErrorKind::AdapterDead);
+    // A local check: nothing went on the wire.
+    assert_eq!(dead.delivery, crate::agent::Delivery::Refused);
     assert_eq!(
         shared
-            .is_prompting(&session_id)
+            .begin_prompt(&session_id)
             .expect_err("dead session")
-            .kind,
-        HarnessErrorKind::AdapterDead
+            .delivery,
+        crate::agent::Delivery::Refused
     );
     assert_eq!(
         shared
@@ -2885,10 +2889,12 @@ async fn unexpected_backend_exit_fails_prompt_and_marks_sessions_dead() {
         .await
         .expect("new session");
     let error = adapter
-        .prompt(session_id, HarnessPrompt::text("exit_clean"))
+        .prompt(session_id.clone(), HarnessPrompt::text("exit_clean"))
         .await
         .expect_err("prompt should fail when backend exits");
     assert_eq!(error.kind, HarnessErrorKind::AdapterExited);
+    // The prompt was on the wire when the agent went away.
+    assert_eq!(error.delivery, crate::agent::Delivery::Uncertain);
 
     let mut status = adapter.status();
     while status.borrow().lifecycle != AdapterLifecycleState::Dead {
@@ -2898,6 +2904,13 @@ async fn unexpected_backend_exit_fails_prompt_and_marks_sessions_dead() {
         .sessions()
         .iter()
         .all(|session| session.state == HarnessSessionState::Dead));
+    // A prompt for the dead adapter is never queued, so it is refused.
+    let late = adapter
+        .prompt(session_id, HarnessPrompt::text("late"))
+        .await
+        .expect_err("dead adapter");
+    assert_eq!(late.kind, HarnessErrorKind::AdapterDead);
+    assert_eq!(late.delivery, crate::agent::Delivery::Refused);
 }
 
 #[tokio::test]
