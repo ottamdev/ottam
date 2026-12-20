@@ -394,12 +394,61 @@ class Workflows(unittest.TestCase):
         refused("cert.p12", "cert.p12: key or certificate bundle")
         (self.root / ".env").write_text("")
         refused(".env", ".env: environment file")
+        # Names match without case, and a bare trailing dot still counts.
+        (self.root / "KEY.P12").write_bytes(b"\0\1binary")
+        refused("KEY.P12", "KEY.P12: key or certificate bundle")
+        (self.root / ".env.").write_text("NAME=value\n")
+        refused(".env.", ".env.: environment file")
+        # A `-diff` attribute must not hide text content.
+        (self.root / ".gitattributes").write_text("* -diff\n")
+        (self.root / "hidden.txt").write_text(token + "\n")
+        refused("hidden.txt", "hidden.txt:1: GitHub token")
+        (self.root / ".gitattributes").unlink()
         # A symlink replaced by a file is a type change.
         (self.root / "config").unlink()
         (self.root / "config").write_text(token + "\n")
         self.run_cmd("git", "add", "config")
         self.assertIn("config:1: GitHub token",
                       self.run_cmd("scripts/check-secrets.sh", "--staged", status=1))
+
+    def test_secret_scan_reads_each_commit_in_a_range(self):
+        self.env.pop("DEVELOPER_DIR", None)
+        self.run_cmd("git", "init", "-q", "-b", "main")
+        self.run_cmd("git", "config", "user.name", "Contract Test")
+        self.run_cmd("git", "config", "user.email", "test@example.invalid")
+        self.run_cmd("git", "config", "commit.gpgsign", "false")
+        (self.root / "notes.txt").write_text("one\n")
+        self.run_cmd("git", "add", "notes.txt")
+        self.run_cmd("git", "commit", "-qm", "base")
+        token = "gh" + "p_" + "A1b2C3d4" * 5
+        # A token added and then removed still reached the remote.
+        (self.root / "notes.txt").write_text("one\n" + token + "\n")
+        self.run_cmd("git", "commit", "-qam", "leak")
+        (self.root / "notes.txt").write_text("one\n")
+        self.run_cmd("git", "commit", "-qam", "unleak")
+        output = self.run_cmd("scripts/check-secrets.sh", "HEAD~2", "HEAD", status=1)
+        self.assertIn("notes.txt:2: GitHub token", output)
+        self.assertNotIn(token, output)
+        self.run_cmd("scripts/check-secrets.sh", "HEAD~1", "HEAD")
+        # A merge is judged by what its resolution adds beyond the merge.
+        self.run_cmd("git", "reset", "-q", "--hard", "HEAD~2")
+        self.run_cmd("git", "checkout", "-qb", "side")
+        (self.root / "side.txt").write_text("side\n")
+        self.run_cmd("git", "add", "side.txt")
+        self.run_cmd("git", "commit", "-qm", "side")
+        self.run_cmd("git", "checkout", "-q", "main")
+        (self.root / "main.txt").write_text("main\n")
+        self.run_cmd("git", "add", "main.txt")
+        self.run_cmd("git", "commit", "-qm", "main")
+        self.run_cmd("git", "merge", "-q", "--no-ff", "-m", "clean merge", "side")
+        self.run_cmd("scripts/check-secrets.sh", "HEAD~2", "HEAD")
+        self.run_cmd("git", "reset", "-q", "--hard", "HEAD~1")
+        self.run_cmd("git", "merge", "-q", "--no-ff", "--no-commit", "side")
+        (self.root / "side.txt").write_text("side\n" + token + "\n")
+        self.run_cmd("git", "add", "side.txt")
+        self.run_cmd("git", "commit", "-qm", "evil merge", "--no-verify")
+        self.assertIn("side.txt:2: GitHub token",
+                      self.run_cmd("scripts/check-secrets.sh", "HEAD~2", "HEAD", status=1))
 
 
 if __name__ == "__main__":

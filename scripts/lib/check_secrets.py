@@ -10,8 +10,8 @@ The marker counts only in test files, under a directory in TEST_DIRECTORIES,
 so it cannot wave a real token through product code or config. Paths are never
 allowed by marker; change PATH_RULES.
 
-Content inside files git treats as binary, including UTF-16 text, is not
-scanned; only its path is.
+Binary files are read as text, so a token stored as ASCII is found anywhere;
+UTF-16 text interleaves NULs that the content rules do not match.
 """
 import re
 import subprocess
@@ -34,22 +34,24 @@ CONTENT_RULES = [
     ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
 ]
 
-# Matched against the final path component.
+# Matched against the final path component, ignoring case: a case-insensitive
+# filesystem ignores `KEY.P12` through `*.p12`, so a force-add must not pass.
 PATH_RULES = [
-    ("environment file", re.compile(r"^\.env(?:\.(?!example$|sample$|template$)[^/]+)?$")),
-    ("key or certificate bundle", re.compile(r"\.(?:pem|key|p8|p12|pfx|keystore|jks)$")),
-    ("SSH private key", re.compile(r"^id_(?:rsa|dsa|ecdsa|ed25519)$")),
-    ("credentials file", re.compile(r"^(?:\.netrc|\.npmrc|\.pypirc|\.?credentials\.json)$")),
+    ("environment file", re.compile(r"^\.env(?:\.(?!example$|sample$|template$)[^/]*)?$", re.I)),
+    ("key or certificate bundle", re.compile(r"\.(?:pem|key|p8|p12|pfx|keystore|jks)$", re.I)),
+    ("SSH private key", re.compile(r"^id_(?:rsa|dsa|ecdsa|ed25519)$", re.I)),
+    ("credentials file", re.compile(r"^(?:\.netrc|\.npmrc|\.pypirc|\.?credentials\.json)$", re.I)),
 ]
 
 HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 # Pin every setting that changes diff headers or content, whatever the user's
-# git config says: prefixes, path quoting, relative paths, and textconv.
+# git config or the repository's attributes say: prefixes, path quoting,
+# relative paths, textconv, and `-diff`, which `--text` overrides.
 GIT = ["git", "-c", "core.quotePath=false", "-c", "diff.noprefix=false",
        "-c", "diff.mnemonicPrefix=false", "-c", "diff.relative=false"]
-DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-        "--diff-filter=AMT"]
+OPTIONS = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+           "--diff-filter=AMT"]
 
 ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 
@@ -59,11 +61,17 @@ def usage():
     sys.exit(2)
 
 
-def revisions(argv):
+def changes(argv):
+    """The git command prefix that lists what this run must scan.
+
+    A range is read commit by commit, so a token one commit adds and a later
+    one removes is still found: it reached the remote all the same. A merge
+    shows only what its resolution added beyond the automatic merge."""
     if argv == ["--staged"]:
-        return ["--cached"]
+        return ["diff", "--cached"] + OPTIONS
     if len(argv) == 2 and not argv[0].startswith("-") and not argv[1].startswith("-"):
-        return ["{}...{}".format(argv[0], argv[1])]
+        return (["log", "--format=commit %h", "--diff-merges=remerge", "--no-show-signature"]
+                + OPTIONS + ["{}..{}".format(argv[0], argv[1])])
     usage()
 
 
@@ -114,6 +122,7 @@ def scan(diff):
     first hunk, and a hunk ends when its line counts run out, so an added
     line that itself reads like a header is still scanned as content."""
     findings = []
+    commit = ""
     path = None
     allowable = False
     in_header = False
@@ -127,7 +136,7 @@ def scan(diff):
                 if path is not None and not (allowable and ALLOW_MARKER in text):
                     for rule, pattern in CONTENT_RULES:
                         if pattern.search(text):
-                            findings.append("{}:{}: {}".format(path, line_number, rule))
+                            findings.append("{}{}:{}: {}".format(commit, path, line_number, rule))
                 line_number += 1
             elif raw.startswith("-"):
                 old_left -= 1
@@ -136,6 +145,11 @@ def scan(diff):
                 new_left -= 1
                 line_number += 1
             # "\ No newline at end of file" takes no count.
+            continue
+        if raw.startswith("commit "):
+            commit = raw[7:] + " "
+            in_header = False
+            path = None
             continue
         if raw.startswith("diff --git "):
             in_header = True
@@ -159,9 +173,12 @@ def scan(diff):
 
 
 def main(argv):
-    revision = revisions(argv)
-    findings = scan_paths(git(DIFF + ["--name-only", "-z"] + revision))
-    findings += scan(git(DIFF + ["-U0", "--src-prefix=a/", "--dst-prefix=b/"] + revision))
+    command = changes(argv)
+    names = ["--name-only", "-z"] + (["--format="] if command[0] == "log" else [])
+    findings = scan_paths(git(command + names))
+    findings += scan(git(command + ["-p", "-U0", "--text", "--src-prefix=a/", "--dst-prefix=b/"]))
+    # A range can add the same path or line in several commits.
+    findings = list(dict.fromkeys(findings))
     if not findings:
         return 0
     sys.stderr.write("check-secrets: this change adds what looks like a secret.\n")
