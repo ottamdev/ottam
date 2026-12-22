@@ -837,23 +837,45 @@ impl ChatService {
             .map_err(CoreError::from)
     }
 
+    /// The worktrees deleting `conversations` would release, each with its
+    /// branch.
+    pub(in crate::server) async fn worktrees_released_by(
+        &self,
+        conversations: &[ConversationID],
+    ) -> Result<Vec<(ottam_protocol::ProjectSourceID, String)>, CoreError> {
+        let conversations = conversations
+            .iter()
+            .map(parse_conversation_id)
+            .collect::<Result<Vec<_>, _>>()?;
+        let released = self
+            .database
+            .run("conversation.worktreesReleasedBy", move |connection| {
+                ConversationRepository::worktrees_released_by(connection, &conversations)
+            })
+            .await
+            .map_err(CoreError::from)?;
+        Ok(released
+            .into_iter()
+            .map(|(source_id, branch)| (ottam_protocol::ProjectSourceID(source_id), branch))
+            .collect())
+    }
+
     /// Whether a worktree's source was removed, as opposed to detached only
     /// because its project left the workspace with the folder still there.
-    /// A source Core cannot read counts as removed.
+    /// None when Core cannot read the source.
     pub(in crate::server) async fn worktree_removed(
         &self,
         source_id: &ottam_protocol::ProjectSourceID,
-    ) -> bool {
-        let Ok(source_id) = crate::storage::models::ProjectSourceId::try_from(source_id.0.as_str())
-        else {
-            return true;
-        };
+    ) -> Option<bool> {
+        let source_id =
+            crate::storage::models::ProjectSourceId::try_from(source_id.0.as_str()).ok()?;
         self.database
             .run("worktree.removed", move |connection| {
                 crate::storage::repositories::ProjectRepository::get_source(connection, &source_id)
             })
             .await
-            .map_or(true, |source| source.archived_at.is_some())
+            .ok()
+            .map(|source| source.archived_at.is_some())
     }
 
     pub(in crate::server) async fn list_messages(

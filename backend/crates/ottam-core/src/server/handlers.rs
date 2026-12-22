@@ -665,6 +665,7 @@ impl AgentServer {
                 &params.workspace_id,
                 &params.conversation_id,
                 params.children,
+                params.confirmed_worktree_source_ids.as_deref(),
             )
             .await
         {

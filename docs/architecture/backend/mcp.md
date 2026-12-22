@@ -292,8 +292,12 @@ tasks share (2026-12-13).
   agent's check is the only safeguard, and a file can be saved after it.
   The dispatcher checks the child is idle (user runs start there too) and
   reserves the worktree against runs, new conversations and other removals.
-  Plain `git worktree remove` then checks the folder again as it removes it,
-  with untracked files shown whatever the user's config, and nothing falls
+  Under the worktree's HEAD lock, held until the folder is gone, the parent's
+  HEAD must still contain the branch tip and the worktree's HEAD, so a
+  commit made after the agent's check refuses the removal. The parent's HEAD
+  then holds every commit, so no recovery ref is written. Plain
+  `git worktree remove` then checks the folder again as it removes it, with
+  untracked files shown whatever the user's config, and nothing falls
   back to deleting the folder. The source is archived only after Git
   succeeds, so a refusal changes nothing and leaves no forced removal owed.
 - Known limits: Git deletes ignored files with the folder, and a write racing
@@ -303,7 +307,10 @@ tasks share (2026-12-13).
   a worktree detached because its project left the workspace is unavailable,
   not removed.
 - Deleting with children releases each worktree with its last conversation,
-  once; `ConversationDeleteResult.worktrees` lists every removal.
+  once; `ConversationDeleteResult.worktrees` lists every removal. The app
+  sends the worktrees its alert named (`confirmedWorktreeSourceIDs`), and
+  Core refuses, deleting nothing, a delete that would remove another, such as
+  a child's delegated after the alert opened (2026-12-22).
 
 ### Push-Back And Notes
 

@@ -4691,21 +4691,26 @@ public struct ConversationDeleteParams: Codable, Equatable, Sendable {
     public var conversationID: ConversationID
     /// What becomes of the conversation's delegated children. Kept children stop working and become top-level conversations.
     public var children: ConversationDeleteChildren
+    /// The worktrees the user's confirmation named. When present, Core refuses, deleting nothing, if the delete would also remove another: one a child delegated after the alert opened, say. Absent, Core removes whatever the delete releases.
+    public var confirmedWorktreeSourceIDs: [String]?
 
     public init(
         workspaceID: WorkspaceID,
         conversationID: ConversationID,
-        children: ConversationDeleteChildren
+        children: ConversationDeleteChildren,
+        confirmedWorktreeSourceIDs: [String]? = nil
     ) {
         self.workspaceID = workspaceID
         self.conversationID = conversationID
         self.children = children
+        self.confirmedWorktreeSourceIDs = confirmedWorktreeSourceIDs
     }
 
     private enum CodingKeys: String, CodingKey {
         case workspaceID
         case conversationID
         case children
+        case confirmedWorktreeSourceIDs
     }
 
     public init(from decoder: Decoder) throws {
@@ -4713,6 +4718,7 @@ public struct ConversationDeleteParams: Codable, Equatable, Sendable {
         workspaceID = try container.decode(WorkspaceID.self, forKey: .workspaceID)
         conversationID = try container.decode(ConversationID.self, forKey: .conversationID)
         children = try container.decodeIfPresent(ConversationDeleteChildren.self, forKey: .children) ?? .keep
+        confirmedWorktreeSourceIDs = try container.decodeIfPresent([String].self, forKey: .confirmedWorktreeSourceIDs)
     }
 }
 

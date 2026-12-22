@@ -554,13 +554,15 @@ impl AgentRuntimeBridge {
 
     /// Deletes a conversation, and its delegated children if `children`
     /// says so; kept ones stop working. Also returns the worktrees released
-    /// with the last conversation working in them.
+    /// with the last conversation working in them. With `confirmed`, refuses
+    /// a delete that would release any other worktree.
     pub(super) async fn delete_conversation_with_children(
         &self,
         chat: &ChatService,
         workspace_id: &WorkspaceID,
         conversation_id: &ConversationID,
         children: ottam_protocol::ConversationDeleteChildren,
+        confirmed: Option<&[ottam_protocol::ProjectSourceID]>,
     ) -> Result<
         (
             ConversationDeleteResult,
@@ -569,7 +571,7 @@ impl AgentRuntimeBridge {
         CoreError,
     > {
         self.conversation
-            .delete_with_children(chat, workspace_id, conversation_id, children)
+            .delete_with_children(chat, workspace_id, conversation_id, children, confirmed)
             .await
     }
 
