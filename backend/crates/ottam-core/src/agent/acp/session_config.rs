@@ -1,4 +1,4 @@
-use super::super::types::{
+use crate::agent::{
     AgentModelOption, AgentModelSelects, AgentSelectOption, AgentSessionSelects, HarnessError,
     HarnessErrorKind, HarnessSessionId, ModelSwitch, SessionConfigRequest,
 };

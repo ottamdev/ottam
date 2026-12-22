@@ -1,11 +1,11 @@
-use super::super::types::{
-    AdapterLifecycleState, AdapterStatus, AgentDefinition, HarnessAdapter, HarnessError,
+use super::actor::{
+    AcpBackend, AdapterBackend, AdapterCommand, BackendContext, SharedState, COMMAND_CAPACITY,
+};
+use crate::agent::{
+    AdapterLifecycleState, AdapterStatus, AgentDefinition, Delivery, HarnessAdapter, HarnessError,
     HarnessErrorKind, HarnessFuture, HarnessPermissionBroker, HarnessPrompt, HarnessSessionId,
     HarnessSessionSummary, HarnessStopReason, HarnessUpdateReceiver, HarnessUpdateSender,
     McpServerEntry, ModelSwitch, SessionConfigRequest, SteeringCapability,
-};
-use super::actor::{
-    AcpBackend, AdapterBackend, AdapterCommand, BackendContext, SharedState, COMMAND_CAPACITY,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -95,7 +95,7 @@ impl AcpHarnessAdapter {
             definition,
             generation,
             backend,
-            Arc::new(super::super::types::CancelPermissionBroker),
+            Arc::new(crate::agent::CancelPermissionBroker),
         )
     }
 
@@ -429,10 +429,12 @@ impl AcpHarnessAdapter {
 
     pub(super) fn command_sender(&self) -> Result<mpsc::Sender<AdapterCommand>, HarnessError> {
         match self.shared.status().lifecycle {
+            // Nothing is queued without a sender, so nothing reached the agent.
             AdapterLifecycleState::Dead => Err(HarnessError::new(
                 HarnessErrorKind::AdapterDead,
                 format!("{} adapter is dead", self.definition.agent_id),
-            )),
+            )
+            .with_delivery(Delivery::Refused)),
             AdapterLifecycleState::Ready => self
                 .runtime
                 .lock()
@@ -458,11 +460,14 @@ impl AcpHarnessAdapter {
     ) -> Result<T, HarnessError> {
         let sender = self.command_sender()?;
         let (reply_tx, reply_rx) = oneshot::channel();
+        // The command never entered the actor's queue, so nothing it carried
+        // reached the agent. A lost reply below is another matter.
         sender.send(build(reply_tx)).await.map_err(|_| {
             HarnessError::new(
                 HarnessErrorKind::AdapterExited,
                 "adapter command channel closed",
             )
+            .with_delivery(Delivery::Refused)
         })?;
         reply_rx.await.map_err(|_| {
             HarnessError::new(

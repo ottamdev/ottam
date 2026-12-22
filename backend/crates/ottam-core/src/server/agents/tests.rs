@@ -176,7 +176,7 @@ fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
         }),
         ..AgentDefinition::for_test("claude")
     };
-    let cached: std::collections::BTreeMap<AcpFeature, bool> =
+    let cached: crate::agent::ProviderFeatures =
         [(AcpFeature::LoadSession, true)].into_iter().collect();
     let row = |summary: &ottam_protocol::AgentSummary, feature: &str| {
         summary
@@ -537,7 +537,12 @@ impl FakeFactory {
 }
 
 impl AdapterFactory for FakeFactory {
-    fn create(&self, definition: AgentDefinition, generation: u64) -> Arc<dyn HarnessAdapter> {
+    fn create(
+        &self,
+        definition: AgentDefinition,
+        generation: u64,
+        _services: crate::agent::AdapterServices,
+    ) -> Arc<dyn HarnessAdapter> {
         let adapter = Arc::new(FakeConversationAdapter {
             pause_release: Arc::clone(&self.pause_release),
             ..FakeConversationAdapter::new(
@@ -582,6 +587,8 @@ struct FakeConversationAdapter {
     new_session_cwds: StdMutex<Vec<PathBuf>>,
     fail_loads: AtomicBool,
     vanish_next_prompt: AtomicBool,
+    /// Lose the session after sending the next prompt, unsure it was taken.
+    vanish_after_send: AtomicBool,
     /// Prompts to reject as busy before taking one, as oh-my-pi does.
     busy_prompts: AtomicU64,
     /// Prompts to fail as a refresh blocked by a lock, abandoned in this home
@@ -649,6 +656,7 @@ impl FakeConversationAdapter {
             new_session_cwds: StdMutex::new(Vec::new()),
             fail_loads: AtomicBool::new(false),
             vanish_next_prompt: AtomicBool::new(false),
+            vanish_after_send: AtomicBool::new(false),
             busy_prompts: AtomicU64::new(0),
             refresh_busy_prompts: AtomicU64::new(0),
             abandon_refresh_in: StdMutex::new(None),
@@ -1064,6 +1072,14 @@ impl HarnessAdapter for FakeConversationAdapter {
                     "simulated adapter restart race",
                 ));
             }
+            if self.vanish_after_send.swap(false, Ordering::Relaxed) {
+                self.forget_sessions();
+                return Err(HarnessError::new(
+                    HarnessErrorKind::SessionNotFound,
+                    "simulated session loss after send",
+                )
+                .with_delivery(crate::agent::Delivery::Uncertain));
+            }
             if prompt.contains("panic") {
                 panic!("simulated Chat adapter panic");
             }
@@ -1097,12 +1113,11 @@ impl HarnessAdapter for FakeConversationAdapter {
                         .unwrap();
                 let mut signal = crate::agent::metadata::session_signal(&fixtures[5]).unwrap();
                 signal.session_id = session_id.0;
-                let mut error = HarnessError::new(
+                return Err(HarnessError::new(
                     HarnessErrorKind::PromptExecution,
                     "Provider temporarily unavailable",
-                );
-                error.terminal_signal = Some(Box::new(signal));
-                return Err(error);
+                )
+                .with_terminal_signal(signal));
             }
             if prompt.contains("shutdown-partial") {
                 let _ = self.updates_tx.send(HarnessUpdate {
@@ -1268,19 +1283,24 @@ impl HarnessAdapter for FakeConversationAdapter {
                         update,
                     });
                 }
-                return Err(HarnessError {
-                    detached_turn: true,
-                    ..HarnessError::new(
-                        HarnessErrorKind::PromptExecution,
-                        "simulated detached steer turn",
-                    )
-                });
+                return Err(HarnessError::new(
+                    HarnessErrorKind::PromptExecution,
+                    "simulated detached steer turn",
+                )
+                .with_delivery(crate::agent::Delivery::Detached));
             }
             if prompt.contains("transport-error") {
                 return Err(HarnessError::new(
                     HarnessErrorKind::AdapterExited,
                     "simulated transport failure after send",
                 ));
+            }
+            if prompt.contains("delivered-steer-failure") {
+                return Err(HarnessError::new(
+                    HarnessErrorKind::PromptExecution,
+                    "simulated turn failure after the steer was taken",
+                )
+                .with_delivery(crate::agent::Delivery::Delivered));
             }
             if prompt.contains("reject-steer") {
                 return Err(HarnessError::new(
@@ -2302,6 +2322,7 @@ async fn deleting_conversation_cancels_active_run_and_deletes_harness_session() 
             &harness.env.workspace_id,
             &harness.conversation_id,
             ottam_protocol::ConversationDeleteChildren::Keep,
+            None,
         )
         .await
         .expect("deletes conversation")
@@ -2349,6 +2370,7 @@ async fn deleting_conversation_reports_unsupported_harness_cleanup_but_deletes_l
             &harness.env.workspace_id,
             &harness.conversation_id,
             ottam_protocol::ConversationDeleteChildren::Keep,
+            None,
         )
         .await
         .expect("deletes local conversation")
@@ -4348,6 +4370,22 @@ async fn continued_prompt_recovers_when_the_session_vanished_in_flight() {
     harness.bridge.shutdown().await;
 }
 
+/// A session lost after the prompt went out may hold it, so the run fails
+/// instead of sending the prompt again on another session.
+#[tokio::test]
+async fn a_session_lost_after_an_uncertain_send_is_not_prompted_again() {
+    let harness = continuity_harness("conversation_vanish_uncertain", FakeFactory::new(true)).await;
+    harness.run_to_terminal("codex").await;
+    let adapter = harness.adapter();
+    adapter.vanish_after_send.store(true, Ordering::Relaxed);
+    let second = harness.run_to_terminal("codex").await;
+
+    assert_eq!(second.status, ConversationRunStatus::Failed);
+    assert!(adapter.recorded_load_calls().is_empty());
+    assert_eq!(adapter.recorded_prompts().len(), 2);
+    harness.bridge.shutdown().await;
+}
+
 /// When the vanished session cannot be restored either, the retry lands on
 /// a fresh session, which is sent the earlier turns.
 #[tokio::test]
@@ -5280,6 +5318,30 @@ async fn native_steer_rejection_transport_ambiguity_and_resolution_are_typed() {
         .run_inputs
         .iter()
         .any(|input| input.status == RunInputStatus::Failed));
+
+    // Taken, then the turn failed: delivered, so nothing waits on the user.
+    bridge
+        .steer_conversation_run(
+            steer("delivered-steer-failure", "delivered-key"),
+            env.chat.clone(),
+            conversation.root.clone(),
+            None,
+        )
+        .await
+        .expect_err("the turn failure is returned");
+    let page = env
+        .chat
+        .list_run_inputs(&conversation.conversation_id, Some(100), None)
+        .await
+        .expect("inputs after a delivered failure");
+    assert_eq!(
+        page.run_inputs
+            .iter()
+            .find(|input| input.idempotency_key == "delivered-key")
+            .expect("delivered steer input")
+            .status,
+        RunInputStatus::Delivered
+    );
 
     let transport = bridge
         .steer_conversation_run(
@@ -10185,6 +10247,7 @@ async fn deleting_a_parent_deletes_or_keeps_its_children() {
                 &harness.env.workspace_id,
                 &harness.conversation_id,
                 children,
+                None,
             )
             .await
             .expect("deletes the parent");
@@ -10264,6 +10327,8 @@ enum Meanwhile {
     Nothing,
     /// An editor saves this file.
     Write(PathBuf),
+    /// Someone commits a new file in this checkout.
+    Commit(PathBuf),
     /// The user starts the child working.
     UserRun,
 }
@@ -10471,6 +10536,9 @@ impl WorktreeDelegation {
                     match meanwhile.take() {
                         Some(Meanwhile::Write(path)) => {
                             std::fs::write(path, "saved late").expect("writes");
+                        }
+                        Some(Meanwhile::Commit(checkout)) => {
+                            commit_file(&checkout, "late.md", "committed late\n");
                         }
                         Some(Meanwhile::UserRun) => {
                             let input = self.harness.env.post_message(child, "hold").await;
@@ -10879,8 +10947,45 @@ async fn a_late_change_keeps_the_childs_worktree() {
     .await
     .expect("the user's run ends");
 
-    fixture.remove(&child).await.expect("removes once nothing changed");
+    let error = fixture
+        .remove_after(&child, Meanwhile::Commit(checkout.clone()))
+        .await
+        .expect_err("an unmerged commit");
+    assert!(error.contains("has commits your checkout does not contain"), "{error}");
+    assert!(checkout.join("late.md").exists());
+    assert_eq!(fixture.root(&child).await.availability, WorkingRootAvailability::Available);
+    assert_eq!(recovery_refs(&fixture.primary), "");
+
+    let branch = fixture.root(&child).await.worktree.expect("a worktree").branch;
+    git_in(&fixture.primary, &["merge", "-q", "--ff-only", &branch]);
+    fixture.remove(&child).await.expect("removes once merged");
     assert!(!checkout.exists());
+    fixture.harness.bridge.shutdown().await;
+}
+
+fn recovery_refs(repo: &Path) -> String {
+    git_in(repo, &["for-each-ref", "--format=%(refname)", "refs/ottam/removed/"])
+}
+
+/// A refused removal writes nothing to Git, even where a user's removal
+/// would keep a recovery ref: here the child's commit is on no branch, only
+/// in its parent's detached HEAD.
+#[tokio::test]
+async fn a_refused_removal_writes_no_recovery_ref() {
+    let mut fixture = worktree_delegation(ParentAt::Detached).await;
+    let (child, checkout) = removable_child(&fixture).await;
+    git_in(&checkout, &["checkout", "-q", "--detach"]);
+    commit_file(&checkout, "notes.md", "on no branch\n");
+    let commit = git_in(&checkout, &["rev-parse", "HEAD"]);
+    git_in(&fixture.harness.root, &["checkout", "-q", "--detach", &commit]);
+
+    let error = fixture
+        .remove_after(&child, Meanwhile::Write(checkout.join("late.md")))
+        .await
+        .expect_err("git refuses");
+    assert!(error.contains("uncommitted or untracked files"), "{error}");
+    assert_eq!(recovery_refs(&fixture.primary), "");
+    assert!(checkout.exists());
     fixture.harness.bridge.shutdown().await;
 }
 
@@ -10949,6 +11054,26 @@ async fn deleting_a_parent_releases_each_worktree_once() {
     for child in &children[1..] {
         expected.push(fixture.root(child).await.source_id.expect("a worktree"));
     }
+    // An alert that opened before the last child was delegated named only
+    // the others: Core refuses, and nothing is deleted.
+    let late_child = fixture.root(&children[2]).await;
+    let error = harness
+        .bridge
+        .delete_conversation_with_children(
+            &harness.env.chat,
+            &harness.env.workspace_id,
+            &harness.conversation_id,
+            ottam_protocol::ConversationDeleteChildren::Delete,
+            Some(&expected[..expected.len() - 1]),
+        )
+        .await
+        .expect_err("an unconfirmed worktree");
+    assert_eq!(error.kind, "deletionChanged");
+    let late_branch = late_child.worktree.expect("a worktree").branch;
+    assert!(error.message.contains(&late_branch), "{}", error.message);
+    assert_eq!(harness.child_ids().await.len(), 3);
+    assert!(Path::new(&late_child.canonical_path).exists());
+
     expected.sort_by(|a, b| a.0.cmp(&b.0));
     let (_, released) = harness
         .bridge
@@ -10957,6 +11082,7 @@ async fn deleting_a_parent_releases_each_worktree_once() {
             &harness.env.workspace_id,
             &harness.conversation_id,
             ottam_protocol::ConversationDeleteChildren::Delete,
+            Some(&expected),
         )
         .await
         .expect("deletes");

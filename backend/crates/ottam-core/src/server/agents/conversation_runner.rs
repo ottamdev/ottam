@@ -13,9 +13,9 @@ use super::wire::{
     sanitize_transport_message,
 };
 use crate::agent::{
-    AgentId, AgentRegistry, HarnessAdapter, HarnessError, HarnessErrorKind, HarnessPrompt,
-    HarnessPromptImage, HarnessSessionId, HarnessSessionState, HarnessStopReason, ModelSwitch,
-    PlanUsageService, SessionConfigRequest, SteeringCapability,
+    AgentId, AgentRegistry, Delivery, HarnessAdapter, HarnessError, HarnessErrorKind,
+    HarnessPrompt, HarnessPromptImage, HarnessSessionId, HarnessSessionState, HarnessStopReason,
+    ModelSwitch, PlanUsageService, SessionConfigRequest, SteeringCapability,
 };
 use crate::core_error::CoreError;
 use crate::diagnostics::{record_unhandled, shape};
@@ -1741,7 +1741,10 @@ impl ConversationRunCoordinator {
             )
             .await;
             let steered = adapter.steer(session_id.clone(), steer_prompt).await;
-            if steered.as_ref().is_err_and(|error| error.detached_turn) {
+            if steered
+                .as_ref()
+                .is_err_and(|error| error.delivery == Delivery::Detached)
+            {
                 steering.detached();
             }
             drop(steering);
@@ -1773,10 +1776,9 @@ impl ConversationRunCoordinator {
                 // without native steering takes. The paths below already handle
                 // both a run that completed under us and one still winding down.
                 Err(error)
-                    if matches!(
-                        error.kind,
-                        HarnessErrorKind::NoActivePrompt | HarnessErrorKind::SteeringUnsupported
-                    ) =>
+                    if error.delivery == Delivery::Unsupported
+                        || (error.delivery == Delivery::Refused
+                            && error.kind == HarnessErrorKind::NoActivePrompt) =>
                 {
                     tracing::debug!(
                         run_id = %params.run_id.0,
@@ -1787,12 +1789,11 @@ impl ConversationRunCoordinator {
                         .await?;
                 }
                 Err(error) => {
-                    if matches!(
-                        error.kind,
-                        HarnessErrorKind::AdapterDead
-                            | HarnessErrorKind::AdapterExited
-                            | HarnessErrorKind::PromptExecution
-                    ) {
+                    if error.delivery == Delivery::Delivered {
+                        // Taken, and the turn then failed: nothing to resolve.
+                        chat.mark_input_delivered(&params.conversation_id, &input.run_input_id)
+                            .await?;
+                    } else if error.delivery.may_have_reached() {
                         chat.mark_input_delivery_unknown(
                             &params.conversation_id,
                             &input.run_input_id,
@@ -2146,10 +2147,12 @@ impl ConversationRunCoordinator {
         }
         // A continued session can race an adapter restart between resolution and
         // prompt. Recover once onto a restored or fresh session, then re-prompt;
-        // the retry seeds the session it lands on.
+        // the retry seeds the session it lands on. Only when the harness says
+        // the prompt was refused: a resend must never repeat input it may hold.
         let (result, _session_id, session_key) = match result {
             Err(error)
                 if error.kind == HarnessErrorKind::SessionNotFound
+                    && error.delivery == Delivery::Refused
                     && origin == SessionOrigin::Continued
                     && !cancel.is_cancelled() =>
             {
@@ -2254,7 +2257,7 @@ impl ConversationRunCoordinator {
         let Some(run_input_id) = &context.run_input_id else {
             return;
         };
-        if delivery_unknown(error.kind) {
+        if error.delivery.may_have_reached() {
             if let Err(mark_error) = context
                 .chat
                 .mark_input_delivery_unknown(&context.conversation_id, run_input_id)
@@ -2313,6 +2316,7 @@ impl ConversationRunCoordinator {
             match result {
                 Err(error)
                     if error.kind == HarnessErrorKind::RemoteSessionBusy
+                        && error.delivery == Delivery::Refused
                         && started.elapsed() < CONVERSATION_REMOTE_BUSY_RETRY =>
                 {
                     tracing::debug!(
@@ -2331,6 +2335,7 @@ impl ConversationRunCoordinator {
                 // now needs sign-in, that error takes the ordinary sign-in path.
                 Err(error)
                     if error.kind == HarnessErrorKind::AuthRefreshBusy
+                        && error.delivery == Delivery::Refused
                         && !cleared_refresh_lock
                         && self.registry.clear_abandoned_refresh_lock(agent_id) =>
                 {
@@ -2681,7 +2686,7 @@ impl ConversationRunCoordinator {
                     .await;
                 }
                 Err(error) => {
-                    if error.terminal_signal.is_some() {
+                    if error.delivery == Delivery::Delivered {
                         self.mark_context_input_delivered(context).await;
                     } else {
                         self.mark_context_input_undelivered(context, &error).await;
@@ -3866,16 +3871,8 @@ fn prompt_reached_agent(result: &Result<HarnessStopReason, HarnessError>, sent: 
     match result {
         Ok(HarnessStopReason::Cancelled) => sent,
         Ok(_) => true,
-        Err(error) => error.terminal_signal.is_some() || delivery_unknown(error.kind),
+        Err(error) => error.delivery.may_have_reached(),
     }
-}
-
-/// A transport loss after send, with no word on whether the agent took it.
-fn delivery_unknown(kind: HarnessErrorKind) -> bool {
-    matches!(
-        kind,
-        HarnessErrorKind::AdapterDead | HarnessErrorKind::AdapterExited
-    )
 }
 
 /// The agents earlier runs used, newest first, as `engine (model)`.

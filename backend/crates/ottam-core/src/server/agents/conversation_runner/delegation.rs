@@ -25,7 +25,7 @@ use crate::server::chat::{
 };
 use crate::server::chat::NewWorktreeSource;
 use crate::server::text::excerpt;
-use crate::server::worktrees::{HeldCheckout, WorktreeHost};
+use crate::server::worktrees::{HeldCheckout, SoleRemoval, WorktreeHost};
 use crate::storage::models::{ConversationId, ProjectId, ProjectSourceId, WorkspaceId};
 use crate::storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
 use crate::storage::Database;
@@ -352,23 +352,27 @@ fn count(n: u32, noun: &str) -> String {
 
 /// Why a child's own worktree is unavailable, after "its": removed, or
 /// detached only because its project left the workspace, folder intact.
-/// The flag says it was removed.
+/// The flag says which, None when Core could not read the source; only an
+/// archived source counts as removed.
 async fn unavailable_worktree(
     chat: &ChatService,
     root: &WorkingRootSummary,
     branch: &str,
-) -> (bool, String) {
+) -> (Option<bool>, String) {
     let removed = match &root.source_id {
         Some(source_id) => chat.worktree_removed(source_id).await,
-        None => true,
+        None => None,
     };
-    let why = if removed {
-        format!("worktree on branch {branch} was removed")
-    } else {
-        format!(
+    let why = match removed {
+        Some(true) => format!("worktree on branch {branch} was removed"),
+        Some(false) => format!(
             "worktree on branch {branch} is unavailable because its project is no longer in \
              this workspace"
-        )
+        ),
+        None => format!(
+            "worktree on branch {branch} is unavailable, and Ottam could not tell whether it \
+             was removed"
+        ),
     };
     (removed, why)
 }
@@ -1419,7 +1423,7 @@ impl ConversationRunCoordinator {
         if root.availability != WorkingRootAvailability::Available {
             let (removed, unavailable) =
                 unavailable_worktree(&chat, &root, &worktree.branch).await;
-            return Err(if removed {
+            return Err(if removed == Some(true) {
                 format!("{name}'s {unavailable} already.")
             } else {
                 format!("{name}'s {unavailable}, so nothing was removed.")
@@ -1486,7 +1490,12 @@ impl ConversationRunCoordinator {
             return Err(format!("Ottam could not tell which worktree {name} works in."));
         };
         let removal = host
-            .remove_sole(caller.workspace_id.clone(), source_id, conversation)
+            .remove_sole(SoleRemoval {
+                workspace_id: caller.workspace_id.clone(),
+                source_id,
+                conversation,
+                parent_path: parent_root.canonical_path.clone(),
+            })
             .await
             .map_err(|error| match error.kind {
                 "worktreeShared" => format!(
@@ -1618,17 +1627,17 @@ impl ConversationRunCoordinator {
                     .unwrap_or_default();
                 let (removed, unavailable) = unavailable_worktree(&chat, &root, &branch).await;
                 let name = format!("{} ({})", child.name, child.conversation_id.0);
-                return Err(if removed {
-                    format!(
+                return Err(match removed {
+                    Some(true) => format!(
                         "{name} cannot work again: its {unavailable}. Its conversation \
                          stays readable with get_session_messages; to continue its work, \
                          delegate a new task."
-                    )
-                } else {
-                    format!(
+                    ),
+                    Some(false) => format!(
                         "{name} cannot work now: its {unavailable}. The user can add the \
                          project back to this workspace."
-                    )
+                    ),
+                    None => format!("{name} cannot work now: its {unavailable}."),
                 });
             }
         }
@@ -2529,8 +2538,37 @@ impl ConversationRunCoordinator {
         workspace_id: &WorkspaceID,
         conversation: &ConversationID,
         children: ConversationDeleteChildren,
+        confirmed: Option<&[ottam_protocol::ProjectSourceID]>,
     ) -> Result<(ConversationDeleteResult, Vec<ReleasedWorktree>), CoreError> {
+        // The check and the deletes share this list: a child delegated after
+        // it is not deleted, so its worktree is not released. No lock is
+        // taken, since a parent's worktree removal holds the delegation lock
+        // while it waits on the dispatcher this runs on.
         let delegated = chat.children(conversation).await?;
+        if let Some(confirmed) = confirmed {
+            let mut deleted = vec![conversation.clone()];
+            if children == ConversationDeleteChildren::Delete {
+                deleted.extend(delegated.iter().map(|child| child.conversation_id.clone()));
+            }
+            let unconfirmed = chat
+                .worktrees_released_by(&deleted)
+                .await?
+                .into_iter()
+                .filter(|(source_id, _)| !confirmed.contains(source_id))
+                .map(|(_, branch)| branch)
+                .collect::<Vec<_>>();
+            if !unconfirmed.is_empty() {
+                return Err(CoreError::new(
+                    "deletionChanged",
+                    format!(
+                        "Nothing was deleted: since you confirmed, deleting would also remove \
+                         the worktree on {}. Delete again to review it.",
+                        unconfirmed.join(", ")
+                    ),
+                )
+                .recoverable(true));
+            }
+        }
         // Each delete releases the worktrees it was the last conversation
         // on: one a parent shares with its children goes with the last of
         // them, and a child's own goes with that child. Storage archives a

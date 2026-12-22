@@ -691,6 +691,16 @@ pub struct ConversationDeleteParams {
     /// children stop working and become top-level conversations.
     #[serde(default)]
     pub children: ConversationDeleteChildren,
+    /// The worktrees the user's confirmation named. When present, Core
+    /// refuses, deleting nothing, if the delete would also remove another:
+    /// one a child delegated after the alert opened, say. Absent, Core
+    /// removes whatever the delete releases.
+    #[serde(
+        rename = "confirmedWorktreeSourceIDs",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub confirmed_worktree_source_ids: Option<Vec<ProjectSourceID>>,
 }
 
 /// What deleting a parent does to its delegated children.

@@ -233,14 +233,16 @@ pub(super) fn discard_checkout(created: &CreatedCheckout) {
 
 /// What a removal may do to what is in the folder.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RemovalMode {
+pub(super) enum RemovalMode<'a> {
     /// The user confirmed after seeing the folder's status, or the source is
     /// archived and owes it: remove the folder whatever it holds.
     Confirmed,
-    /// A parent agent's removal, before anything is archived: Git checks the
-    /// folder as it removes it and refuses anything uncommitted, and nothing
-    /// falls back to deleting the folder.
-    Checked,
+    /// A parent agent's removal, before anything is archived. Under the
+    /// worktree's HEAD lock the parent's checkout at `parent_path` must hold
+    /// every commit, and Git checks the folder as it removes it, refusing
+    /// anything uncommitted. A refusal writes nothing, and nothing falls back
+    /// to deleting the folder.
+    Checked { parent_path: &'a str },
 }
 
 /// Remove a worktree's directory, then its branch when it has no commits
@@ -250,7 +252,7 @@ pub(super) enum RemovalMode {
 pub(super) fn remove_checkout(
     home: &Path,
     released: &ReleasedWorktree,
-    mode: RemovalMode,
+    mode: RemovalMode<'_>,
 ) -> (WorktreeRemoval, bool) {
     let path = PathBuf::from(&released.source.canonical_path);
     let primary = released
@@ -281,7 +283,8 @@ pub(super) fn remove_checkout(
             removal.message = Some("Ottam removes only worktrees it made in its own folder.".into());
             return (removal, false);
         }
-        if mode == RemovalMode::Checked && primary.is_none() {
+        let checked = matches!(mode, RemovalMode::Checked { .. });
+        if checked && primary.is_none() {
             removal.message = Some(
                 "The project's checkout is gone, so Git cannot check the worktree before \
                  removing it."
@@ -295,7 +298,28 @@ pub(super) fn remove_checkout(
         // after the read. With the project's checkout gone there is no
         // repository left to keep it in. A folder a failed removal already
         // emptied of its `.git` has no HEAD left to keep.
-        let _head_lock = if primary.is_some() && path.join(".git").exists() {
+        let _head_lock = if let RemovalMode::Checked { parent_path } = mode {
+            match git::lock_merged_head(
+                &released.source.canonical_path,
+                &released.worktree.branch,
+                parent_path,
+            ) {
+                Ok((lock, true)) => Some(lock),
+                Ok((_, false)) => {
+                    removal.message = Some(
+                        "It has commits your checkout does not contain; one may have landed \
+                         after the check."
+                            .into(),
+                    );
+                    return (removal, false);
+                }
+                Err(error) => {
+                    tracing::warn!(kind = error.kind, "a worktree's commits were not checked");
+                    removal.message = Some(format!("Ottam could not check its commits: {}", error.message));
+                    return (removal, false);
+                }
+            }
+        } else if primary.is_some() && path.join(".git").exists() {
             match git::keep_unbranched_head(&released.source.canonical_path, &released.worktree.branch) {
                 Ok((lock, kept)) => {
                     kept_ref = kept;
@@ -314,14 +338,14 @@ pub(super) fn remove_checkout(
         } else {
             None
         };
-        if let (RemovalMode::Checked, Some(primary)) = (mode, primary) {
+        if let (true, Some(primary)) = (checked, primary) {
             if let Err(error) = git::worktree_remove_clean(primary, &path) {
                 tracing::info!(kind = error.kind, "git kept a worktree a parent asked to remove");
                 removal.message = Some(checked_refusal(&error.message));
                 return (removal, false);
             }
         }
-        let removed_by_git = mode == RemovalMode::Checked || primary.is_some_and(|primary| {
+        let removed_by_git = checked || primary.is_some_and(|primary| {
             git::worktree_remove(primary, &path)
                 .inspect_err(|error| {
                     tracing::warn!(kind = error.kind, "git worktree remove failed; deleting the folder")
@@ -566,9 +590,7 @@ pub(in crate::server) enum WorktreeCommand {
     /// uncommitted; the source is archived only after that succeeds, so a
     /// refusal leaves everything as it was.
     RemoveSole {
-        workspace_id: WorkspaceID,
-        source_id: ProjectSourceId,
-        conversation: ConversationId,
+        request: SoleRemoval,
         reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
     },
     /// Git's part of a [`Self::RemoveSole`] finished.
@@ -579,6 +601,15 @@ pub(in crate::server) enum WorktreeCommand {
         settled: bool,
         reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
     },
+}
+
+/// What a parent asks to remove: the worktree only `conversation` works in,
+/// whose commits the parent's checkout at `parent_path` must all hold.
+pub(in crate::server) struct SoleRemoval {
+    pub workspace_id: WorkspaceID,
+    pub source_id: ProjectSourceId,
+    pub conversation: ConversationId,
+    pub parent_path: String,
 }
 
 /// Worktrees for work that runs beside the dispatcher, as delegation does.
@@ -657,20 +688,13 @@ impl WorktreeHost {
     /// does, leaving the conversation detached.
     pub(in crate::server) async fn remove_sole(
         &self,
-        workspace_id: WorkspaceID,
-        source_id: ProjectSourceId,
-        conversation: ConversationId,
+        request: SoleRemoval,
     ) -> Result<WorktreeRemoval, CoreError> {
         let (reply, answer) = oneshot::channel();
         let unavailable =
             || CoreError::new("worktreeRemoveFailed", "Ottam is shutting down").recoverable(true);
         self.commands
-            .send(WorktreeCommand::RemoveSole {
-                workspace_id,
-                source_id,
-                conversation,
-                reply,
-            })
+            .send(WorktreeCommand::RemoveSole { request, reply })
             .map_err(|_| unavailable())?;
         answer.await.map_err(|_| unavailable())?
     }
@@ -925,15 +949,8 @@ impl AgentServer {
     /// A [`WorktreeCommand`] from work running beside the dispatcher.
     pub(super) async fn handle_worktree_command(&mut self, command: WorktreeCommand) {
         match command {
-            WorktreeCommand::RemoveSole {
-                workspace_id,
-                source_id,
-                conversation,
-                reply,
-            } => {
-                if let Err(error) = self
-                    .begin_sole_removal(workspace_id, source_id, conversation, reply)
-                    .await
+            WorktreeCommand::RemoveSole { request, reply } => {
+                if let Err(error) = self.begin_sole_removal(request, reply).await
                 {
                     let (error, reply) = *error;
                     let _ = reply.send(Err(error));
@@ -959,11 +976,15 @@ impl AgentServer {
     /// back with the reply it is owed.
     async fn begin_sole_removal(
         &mut self,
-        workspace_id: WorkspaceID,
-        source_id: ProjectSourceId,
-        conversation: ConversationId,
+        request: SoleRemoval,
         reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
     ) -> Result<(), Box<(CoreError, oneshot::Sender<Result<WorktreeRemoval, CoreError>>)>> {
+        let SoleRemoval {
+            workspace_id,
+            source_id,
+            conversation,
+            parent_path,
+        } = request;
         let refuse = |error: CoreError, reply| Err(Box::new((error, reply)));
         // A slot first, so a busy lane refuses before anything is checked.
         let Some(Ok(permit)) = self.worktree_lane.as_ref().map(|lane| lane.try_admit()) else {
@@ -1015,7 +1036,10 @@ impl AgentServer {
         lane.spawn_admitted_quiet(permit, async move {
             let checking = released.clone();
             let (removal, settled) = git::run_blocking("worktreeRemove", move || {
-                Ok(remove_checkout(&home, &checking, RemovalMode::Checked))
+                let mode = RemovalMode::Checked {
+                    parent_path: &parent_path,
+                };
+                Ok(remove_checkout(&home, &checking, mode))
             })
             .await
             .unwrap_or_else(|error| (owed_removal(&released, &error.message), false));

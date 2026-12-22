@@ -423,6 +423,13 @@ fn forced_steer_outcome() -> Option<String> {
     env::var("OTTAM_TEST_ACP_STEER_OUTCOME").ok()
 }
 
+/// Whether the fake holds each steer's answer until the test publishes
+/// `steer-release`, as `OTTAM_TEST_ACP_STEER_HOLD=1`. It publishes
+/// `steer-seen` once the steer arrives.
+fn hold_steer_until_released() -> bool {
+    env::var("OTTAM_TEST_ACP_STEER_HOLD").as_deref() == Ok("1")
+}
+
 fn hold_initialize_until_released(control_dir: Option<&Path>) {
     let control_dir = control_dir.expect("initialize hold requires the fake ACP control directory");
     fs::write(control_dir.join("initialize-seen"), b"seen\n")
@@ -1590,32 +1597,50 @@ fn main() {
                     );
                     continue;
                 }
+                let mut frames = Vec::new();
                 if outcome == "injected" {
                     // The steered message's own output streams as an ordinary
                     // update rather than through this response, so the running
                     // turn's body grows to cover it.
-                    emit(
-                        &output,
-                        json!({
-                            "jsonrpc": "2.0", "method": "session/update",
-                            "params": {
-                                "sessionId": session_id,
-                                "update": {
-                                    "sessionUpdate": "agent_message_chunk",
-                                    "content": {"type": "text", "text": format!(" Steered: {text}")}
-                                }
+                    frames.push(json!({
+                        "jsonrpc": "2.0", "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": format!(" Steered: {text}")}
                             }
-                        }),
-                    );
+                        }
+                    }));
                 }
                 let mut result = json!({"outcome": outcome});
                 if outcome == "promptRequired" {
                     result["reason"] = json!("noRunningTurn");
                 }
-                emit(
-                    &output,
-                    json!({"jsonrpc": "2.0", "id": request_id, "result": result}),
-                );
+                frames.push(json!({"jsonrpc": "2.0", "id": request_id, "result": result}));
+                if hold_steer_until_released() {
+                    // The answer waits while every later message, including
+                    // the cancel, is still read and handled.
+                    let control_dir = control_dir
+                        .clone()
+                        .expect("a steer hold requires the fake ACP control directory");
+                    let output = Arc::clone(&output);
+                    thread::spawn(move || {
+                        fs::write(control_dir.join("steer-seen"), b"seen\n")
+                            .expect("publishes steer-seen marker");
+                        if !wait_for_marker(&control_dir, "steer-release") {
+                            eprintln!("timed out waiting for steer-release");
+                            return;
+                        }
+                        for frame in frames {
+                            emit(&output, frame);
+                        }
+                    });
+                } else {
+                    for frame in frames {
+                        emit(&output, frame);
+                    }
+                }
             }
             // Both adapters' stop request: Claude's `stopTask`, Codex's
             // background-terminal terminate. A task that already ended

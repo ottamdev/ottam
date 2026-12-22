@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use super::types::{AdapterPackage, AdapterSource, BinaryAdapter, BinaryArchive};
+use crate::agent::{AdapterPackage, AdapterSource, BinaryAdapter, BinaryArchive};
 use crate::net::{DownloadError, DownloadRequest, HttpClient};
 
 /// npm resolves and downloads a full dependency tree; give it real time, but

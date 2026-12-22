@@ -137,22 +137,28 @@ struct SidebarView: View {
             isPresented: deleteConfirmationPresented,
             presenting: deletionTarget
         ) { conversation in
+            // What this alert named, read as it opens: dismissing clears it.
+            let confirmed = ([deletionWorktree].compactMap { $0 } + deletionChildWorktrees).map(\.projectSourceID)
             if delegatedChildren(of: conversation).isEmpty {
                 Button("Delete", role: .destructive) {
                     Task {
-                        await chatWorkspace.delete(conversation, backend: backend)
+                        await chatWorkspace.delete(conversation, confirmedWorktrees: confirmed, backend: backend)
                     }
                 }
             } else {
                 Button("Delete All", role: .destructive) {
                     Task {
-                        await chatWorkspace.delete(conversation, children: .delete, backend: backend)
+                        await chatWorkspace.delete(
+                            conversation, children: .delete, confirmedWorktrees: confirmed, backend: backend
+                        )
                     }
                 }
                 Button(delegatedChildren(of: conversation).count == 1
                     ? "Keep Delegated Conversation" : "Keep Delegated Conversations") {
                     Task {
-                        await chatWorkspace.delete(conversation, children: .keep, backend: backend)
+                        await chatWorkspace.delete(
+                            conversation, children: .keep, confirmedWorktrees: confirmed, backend: backend
+                        )
                     }
                 }
             }

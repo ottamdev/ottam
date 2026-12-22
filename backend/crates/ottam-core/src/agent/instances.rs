@@ -1,4 +1,4 @@
-use super::types::{
+use crate::agent::{
     AdapterPackage, AgentDefinition, AgentId, AgentLaunchSpec, AgentPresentation, ChildSessionTags,
     ClientPlugin, FormSkip, HomeArgument, HomeSetting, HomeVariable, LaunchConfig, McpConnections,
     SignInProof,
