@@ -2981,17 +2981,8 @@ final class ChatWorkspaceModel {
             for index in conversations.indices where conversations[index].parentConversationID == conversation.conversationID {
                 conversations[index].parentConversationID = nil
             }
-            for item in result.harnessSessionCleanup where item.status != .deleted {
-                Self.logger.info(
-                    "harness session kept engineID=\(item.engineID.rawValue, privacy: .public) status=\(item.status.rawValue, privacy: .public) message=\(item.message ?? "none", privacy: .private)"
-                )
-            }
-            let notices = [
-                HarnessCleanupText.failureNotice(result.harnessSessionCleanup) { engineID in
-                    engines.first { $0.engineID == engineID }?.displayName
-                },
-                WorktreeText.removalNotice(result.worktrees),
-            ].compactMap { $0 }
+            let notices = ([Self.harnessCleanupNotice(result.harnessSessionCleanup)]
+                + result.worktrees.map(WorktreeText.removalNotice)).compactMap { $0 }
             noticeText = notices.isEmpty ? nil : notices.joined(separator: " ")
             isMutating = false
             Self.logger.info(
@@ -3028,32 +3019,6 @@ final class ChatWorkspaceModel {
             Self.logger.error("worktree status failed: \(error.localizedDescription, privacy: .private)")
             return WorktreeConfirmation(uncounted: root, conversations: conversations)
         }
-    }
-
-    /// Whether deleting the last conversation on `root` still removes a
-    /// worktree. One detached only by its project leaving goes too; one Core
-    /// reported gone (detached while its project is a member) is not there.
-    func hasRemovableWorktree(_ root: WorkingRootSummary) -> Bool {
-        let projectIsMember = projects.contains { $0.project.projectID == root.projectID }
-        return root.worktree != nil && (root.availability == .available || !projectIsMember)
-    }
-
-    /// The worktrees that `children` work in and their parent, on `root`,
-    /// does not, each once. Asked one at a time: Core refuses a burst.
-    func worktreeConfirmations(
-        of children: [ConversationSummary],
-        apartFrom root: WorkingRootSummary,
-        backend: DiffReviewModel
-    ) async -> [WorktreeConfirmation] {
-        var seen = Set([root.sourceID].compactMap { $0 })
-        var worktrees: [WorktreeConfirmation] = []
-        for child in children.map(\.workingRoot) where hasRemovableWorktree(child) {
-            guard let sourceID = child.sourceID, seen.insert(sourceID).inserted else { continue }
-            if let worktree = await worktreeConfirmation(of: child, backend: backend) {
-                worktrees.append(worktree)
-            }
-        }
-        return worktrees
     }
 
     /// Removes a worktree while its conversations stay: Core stops their
@@ -4442,6 +4407,25 @@ final class ChatWorkspaceModel {
         }
     }
 
+    private static func harnessCleanupNotice(
+        _ cleanup: [HarnessSessionCleanup]
+    ) -> String? {
+        let incomplete = cleanup.filter { $0.status != .deleted }
+        guard !incomplete.isEmpty else { return nil }
+        return incomplete.compactMap { item in
+            switch item.status {
+            case .unsupported:
+                return "\(item.engineID.rawValue) does not support deleting its harness session."
+            case .failed:
+                let detail = item.message.map { ": \($0)" } ?? "."
+                return "Could not remove the \(item.engineID.rawValue) harness session\(detail)"
+            case .deleted:
+                return nil
+            }
+        }
+        .joined(separator: " ")
+    }
+
     /// Removes and resolves every pending permission matching `predicate`. Single
     /// home for the filter/remove/resolve sequence the callers below all shared.
     private func resolvePermissions(
@@ -4646,10 +4630,7 @@ final class ChatWorkspaceModel {
         // most recent one. Chat is a home you return to, not a resumed thread.
         if let selectedConversationID,
            !conversations.contains(where: { $0.conversationID == selectedConversationID }) {
-            showDraftTranscript()
-            cancelDetailLoad()
             self.selectedConversationID = nil
-            selectedDetail = nil
         }
     }
 

@@ -64,7 +64,10 @@ final class WorkspaceSplitViewController: NSSplitViewController {
         // The window controller owns the toolbar and title.
         mainHost.sceneBridgingOptions = []
         mainItem = NSSplitViewItem(viewController: mainHost)
-        mainItem.minimumThickness = 320
+        // Room for the composer's control row at its most compact (session
+        // pill as a glyph, a queued badge, both gauges), so the card never
+        // overflows the column.
+        mainItem.minimumThickness = 360
         mainItem.holdingPriority = NSLayoutConstraint.Priority(250)
         // The main column runs under the sidebar with a matching safe area, so
         // the sidebar glass shows the canvas, as it does in `NavigationSplitView`.

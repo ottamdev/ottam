@@ -146,10 +146,42 @@ impl DeferredResponses {
         capacity: usize,
         failure_context: &'static str,
     ) -> Self {
+        Self::on_lane(outbound, DeferredLane::new(capacity), failure_context)
+    }
+
+    /// A lane whose slots others share: work that holds a slot outside this
+    /// owner's tasks still counts against its capacity.
+    pub(super) fn on_lane(
+        outbound: OutboundSink,
+        lane: DeferredLane,
+        failure_context: &'static str,
+    ) -> Self {
         Self {
-            lane: DeferredLane::new(capacity),
+            lane,
             tasks: DeferredResponseTasks::new(outbound, failure_context),
         }
+    }
+
+    /// A slot, taken before work whose refusal must leave nothing changed.
+    pub(super) fn try_admit(&self) -> Result<OwnedSemaphorePermit, ()> {
+        self.lane.try_acquire()
+    }
+
+    /// Run admitted work that answers no request itself, so shutdown still
+    /// abandons it with the rest.
+    pub(super) fn spawn_admitted_quiet<F>(&mut self, permit: OwnedSemaphorePermit, future: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.tasks.reap_finished();
+        let span = tracing::Span::current();
+        self.tasks.tasks.spawn(
+            async move {
+                let _permit = permit;
+                future.await;
+            }
+            .instrument(span),
+        );
     }
 
     pub(super) fn spawn<F>(&mut self, origin: ConnectionId, future: F) -> Result<(), ()>
@@ -160,6 +192,19 @@ impl DeferredResponses {
         let permit = self.lane.try_acquire()?;
         self.tasks.spawn_admitted(origin, permit, future);
         Ok(())
+    }
+
+    /// Answer `origin` with admitted work's response.
+    pub(super) fn spawn_admitted<F>(
+        &mut self,
+        origin: ConnectionId,
+        permit: OwnedSemaphorePermit,
+        future: F,
+    ) where
+        F: Future<Output = Value> + Send + 'static,
+    {
+        self.tasks.reap_finished();
+        self.tasks.spawn_admitted(origin, permit, future);
     }
 
     /// Abandon in-flight work. Called once the dispatch loop has stopped, so

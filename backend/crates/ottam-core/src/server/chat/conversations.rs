@@ -7,7 +7,7 @@ use super::wire::{
     event_to_delta, input_to_wire, iso, link_to_wire, message_with_input_to_wire, run_to_wire,
     session_to_wire,
 };
-use super::{ensure_workspace_active, ChatService, NewChild};
+use super::{ensure_workspace_active, ChatService};
 use crate::core_error::CoreError;
 use crate::server::workspaces::workspace_summary;
 use crate::storage::database::{read_snapshot, recorded_transaction};
@@ -391,8 +391,7 @@ pub(in crate::server) struct NewWorktreeSource {
 impl ChatService {
     /// Create a conversation. A project root links the source it names when
     /// that is one of the project's managed worktrees, or the new `worktree`
-    /// when given; otherwise the workspace's default source. `child` links it
-    /// to the parent that delegated it.
+    /// when given; otherwise the workspace's default source.
     pub(in crate::server) async fn create_conversation(
         &self,
         working_root: WorkingRootSelection,
@@ -400,7 +399,6 @@ impl ChatService {
         title: Option<String>,
         message: Option<ConversationInitialMessage>,
         worktree: Option<NewWorktreeSource>,
-        child: Option<NewChild>,
     ) -> Result<ConversationCreateResult, CoreError> {
         let workspace_id = self.workspace()?;
         let home = self.home.clone();
@@ -504,19 +502,6 @@ impl ChatService {
                                 &initial.message.id,
                                 &attachment_ids,
                                 now,
-                            )?;
-                        }
-                        if let Some(child) = &child {
-                            let initial = record.initial_input.as_ref().ok_or_else(|| {
-                                StorageError::new(
-                                    "taskUnavailable",
-                                    "a delegated conversation needs a first message",
-                                )
-                            })?;
-                            child.link_in_transaction(
-                                connection,
-                                &record.conversation.id,
-                                &initial.message.id,
                             )?;
                         }
                         // Read inside the transaction: an error after commit
@@ -850,6 +835,25 @@ impl ChatService {
             })
             .await
             .map_err(CoreError::from)
+    }
+
+    /// Whether a worktree's source was removed, as opposed to detached only
+    /// because its project left the workspace with the folder still there.
+    /// A source Core cannot read counts as removed.
+    pub(in crate::server) async fn worktree_removed(
+        &self,
+        source_id: &ottam_protocol::ProjectSourceID,
+    ) -> bool {
+        let Ok(source_id) = crate::storage::models::ProjectSourceId::try_from(source_id.0.as_str())
+        else {
+            return true;
+        };
+        self.database
+            .run("worktree.removed", move |connection| {
+                crate::storage::repositories::ProjectRepository::get_source(connection, &source_id)
+            })
+            .await
+            .map_or(true, |source| source.archived_at.is_some())
     }
 
     pub(in crate::server) async fn list_messages(

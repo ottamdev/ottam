@@ -3,9 +3,9 @@
 //! the server's: see [`OttamTools`] and `docs/architecture/backend/mcp.md`
 //! § Delegation.
 //!
-//! No call waits on a child: its report reaches its parent later, as a note.
-//! The slowest, a `delegate` that cuts a worktree, waits on git, whose
-//! deadline is shorter than any harness's tool timeout.
+//! Every call returns at once. A delegated child's report reaches its parent
+//! later, as a note, so no tool waits on a child and no harness's tool
+//! timeout applies.
 
 use super::proxy::McpEndpoint;
 use super::tokens::McpCaller;
@@ -26,6 +26,7 @@ const DELEGATE: &str = "delegate";
 const MESSAGE_CHILD: &str = "message_child";
 const LIST_CHILDREN: &str = "list_children";
 const STOP_CHILD: &str = "stop_child";
+const REMOVE_CHILD_WORKTREE: &str = "remove_child_worktree";
 const MESSAGE_PARENT: &str = "message_parent";
 const GET_SESSION_MESSAGES: &str = "get_session_messages";
 const GET_SESSION_TOOLCALL_OUTPUT: &str = "get_session_toolcall_output";
@@ -33,7 +34,13 @@ const GET_CONVERSATION_INFO: &str = "get_conversation_info";
 
 /// Tools only a parent may call: a child cannot delegate, so it has none of
 /// its own to reach.
-const PARENT_ONLY: [&str; 4] = [DELEGATE, MESSAGE_CHILD, LIST_CHILDREN, STOP_CHILD];
+const PARENT_ONLY: [&str; 5] = [
+    DELEGATE,
+    MESSAGE_CHILD,
+    LIST_CHILDREN,
+    STOP_CHILD,
+    REMOVE_CHILD_WORKTREE,
+];
 
 /// The agents a parent can delegate to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,7 +64,8 @@ pub(crate) struct DelegateRequest {
     /// first line does.
     pub(crate) title: Option<String>,
     pub(crate) prompt: String,
-    /// Run the child in a new worktree of its own, not the caller's folder.
+    /// Whether the child works in a new worktree of its own rather than
+    /// its parent's folder.
     pub(crate) worktree: bool,
 }
 
@@ -85,6 +93,13 @@ pub(crate) trait OttamTools: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<String, String>>;
     fn stop_child(&self, caller: McpCaller, child: String)
         -> BoxFuture<'_, Result<String, String>>;
+    /// Remove the worktree a child works in alone, once nothing in it would
+    /// be lost.
+    fn remove_child_worktree(
+        &self,
+        caller: McpCaller,
+        child: String,
+    ) -> BoxFuture<'_, Result<String, String>>;
     fn message_parent(
         &self,
         caller: McpCaller,
@@ -241,7 +256,7 @@ fn parent_tools(targets: &DelegationTargets) -> Vec<Tool> {
                     "mode": {"type": "string", "description": "A mode the engine offers, by id or name. By default its read-only mode; Oh-My-Pi's is a planning workflow, so it starts in `default` (asks before shell commands, not edits) unless you ask before acting. If you ask before acting, only a mode that asks too."},
                     "title": {"type": "string", "description": "A short name for the task, under 60 characters, shown to the user."},
                     "prompt": {"type": "string", "description": "The task, with the context it needs."},
-                    "worktree": {"type": "boolean", "description": "Run the agent in its own new git worktree, cut from your last commit without uncommitted changes. Only when the user asks, or when it would edit the same files as other running work. Use relative paths in the prompt."}
+                    "worktree": {"type": "boolean", "description": "Run the agent in a new Ottam worktree: its own branch and folder, cut from your checkout's last commit, so your uncommitted changes do not come along. Use it only when the user asks for a worktree, or when the agent would edit the same files as other running work; otherwise leave it out and the agent shares your folder. Its report names the branch and folder to merge from; once merged, remove_child_worktree cleans up."}
                 },
                 "required": ["prompt"]
             })),
@@ -276,6 +291,19 @@ fn parent_tools(targets: &DelegationTargets) -> Vec<Tool> {
             STOP_CHILD,
             "Stop a delegated agent's running turn. Its conversation keeps what it did; \
              message_child starts it again.",
+            schema(json!({
+                "type": "object",
+                "properties": {"child": child},
+                "required": ["child"]
+            })),
+        ),
+        Tool::new(
+            REMOVE_CHILD_WORKTREE,
+            "Remove the worktree a delegated agent worked in, once its branch is merged \
+             into your checkout. Refused, removing nothing, while the agent works, when \
+             the worktree has uncommitted changes or commits your checkout does not \
+             contain, or when another conversation uses it: those are the user's to \
+             delete. The agent's conversation stays readable but cannot work again.",
             schema(json!({
                 "type": "object",
                 "properties": {"child": child},
@@ -341,7 +369,7 @@ fn delegate_request(request: &CallToolRequestParams) -> Result<DelegateRequest, 
         mode: optional("mode"),
         title: optional("title"),
         prompt: string_argument(request, "prompt")?,
-        worktree: flag_argument(request, "worktree")?,
+        worktree: bool_argument(request, "worktree")?,
     };
     if delegation.agent.is_some()
         && (delegation.engine.is_some() || delegation.model.is_some() || delegation.mode.is_some())
@@ -353,6 +381,26 @@ fn delegate_request(request: &CallToolRequestParams) -> Result<DelegateRequest, 
         );
     }
     Ok(delegation)
+}
+
+/// A flag, absent as false, which some agents send as a string.
+fn bool_argument(request: &CallToolRequestParams, name: &str) -> Result<bool, String> {
+    let Some(value) = request
+        .arguments
+        .as_ref()
+        .and_then(|arguments| arguments.get(name))
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(false);
+    };
+    value
+        .as_bool()
+        .or_else(|| match value.as_str().map(str::trim) {
+            Some(text) if text.eq_ignore_ascii_case("true") => Some(true),
+            Some(text) if text.eq_ignore_ascii_case("false") => Some(false),
+            _ => None,
+        })
+        .ok_or_else(|| format!("`{name}` must be true or false"))
 }
 
 /// A whole number argument, which some agents send as a string.
@@ -370,23 +418,6 @@ fn number_argument(request: &CallToolRequestParams, name: &str) -> Result<Option
         .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
         .map(Some)
         .ok_or_else(|| format!("`{name}` must be a whole number"))
-}
-
-/// A true or false argument, false when absent, which some agents send as a
-/// string.
-fn flag_argument(request: &CallToolRequestParams, name: &str) -> Result<bool, String> {
-    let value = request
-        .arguments
-        .as_ref()
-        .and_then(|arguments| arguments.get(name));
-    match value {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(flag)) => Ok(*flag),
-        Some(value) => value
-            .as_str()
-            .and_then(|text| text.trim().to_ascii_lowercase().parse().ok())
-            .ok_or_else(|| format!("`{name}` must be true or false")),
-    }
 }
 
 impl McpEndpoint for OttamEndpoint {
@@ -468,6 +499,10 @@ impl McpEndpoint for OttamEndpoint {
                 },
                 STOP_CHILD => match string_argument(&request, "child") {
                     Ok(child) => self.tools.stop_child(caller, child).await,
+                    Err(error) => Err(error),
+                },
+                REMOVE_CHILD_WORKTREE => match string_argument(&request, "child") {
+                    Ok(child) => self.tools.remove_child_worktree(caller, child).await,
                     Err(error) => Err(error),
                 },
                 MESSAGE_PARENT => match string_argument(&request, "message") {

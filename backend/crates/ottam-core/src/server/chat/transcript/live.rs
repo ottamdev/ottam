@@ -2875,7 +2875,6 @@ mod clock_tests {
                 Some("Other".into()),
                 None,
                 None,
-                None,
             )
             .await
             .unwrap()

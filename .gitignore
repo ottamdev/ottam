@@ -31,6 +31,24 @@ references/
 # worktree's symlink to it is ignored too.
 /private
 
+# Credentials and key material never belong in the repository;
+# scripts/check-secrets.sh refuses them even when force-added.
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+.credentials.json
+
 # Machine-local Claude Code settings.
 **/.claude/settings.local.json
 

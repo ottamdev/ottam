@@ -35,7 +35,8 @@ struct SidebarView: View {
     @State private var deletionTarget: ConversationSummary?
     /// The deletion target's worktree, read before its alert shows.
     @State private var deletionWorktree: WorktreeConfirmation?
-    /// The worktrees its delegated children work in and it does not.
+    /// The worktrees its delegated conversations work in alone, which
+    /// Delete All removes too.
     @State private var deletionChildWorktrees: [WorktreeConfirmation] = []
     @State private var worktreeRemovalTarget: WorktreeConfirmation?
     /// Each confirmation request's ticket; only the latest one's answer
@@ -270,32 +271,52 @@ struct SidebarView: View {
         .tag(SidebarSelection.conversation(item.id))
     }
 
-    /// The alert waits for the status of each worktree that could go, the
-    /// conversation's own and its delegated children's, so it can say what
-    /// goes.
+    /// The alert waits for the worktrees' status, so it can say what goes.
     private func requestDeletion(of conversation: ConversationSummary) {
         confirmationGeneration &+= 1
         let generation = confirmationGeneration
         let root = conversation.workingRoot
-        let children = delegatedChildren(of: conversation)
-        guard ([root] + children.map(\.workingRoot)).contains(where: chatWorkspace.hasRemovableWorktree) else {
+        let asksAboutOwn = WorktreeText.deletionRemovesWorktree(root, projectIsMember: projectIsMember(root))
+        let childRoots = childWorktreeRoots(of: conversation)
+        guard asksAboutOwn || !childRoots.isEmpty else {
             deletionWorktree = nil
             deletionChildWorktrees = []
             deletionTarget = conversation
             return
         }
         Task {
-            let worktree = chatWorkspace.hasRemovableWorktree(root)
+            let worktree = asksAboutOwn
                 ? await chatWorkspace.worktreeConfirmation(of: root, backend: backend) : nil
-            let childWorktrees = await chatWorkspace.worktreeConfirmations(
-                of: children, apartFrom: root, backend: backend
-            )
+            var childWorktrees: [WorktreeConfirmation] = []
+            for childRoot in childRoots {
+                if let confirmation = await chatWorkspace.worktreeConfirmation(of: childRoot, backend: backend) {
+                    childWorktrees.append(confirmation)
+                }
+            }
             // A later request or a dismissal outranks this answer.
             guard generation == confirmationGeneration else { return }
             deletionWorktree = worktree
             deletionChildWorktrees = childWorktrees
             deletionTarget = conversation
         }
+    }
+
+    /// The worktrees a parent's delegated conversations work in apart from
+    /// it, one per worktree.
+    private func childWorktreeRoots(of conversation: ConversationSummary) -> [WorkingRootSummary] {
+        var seen: Set<ProjectSourceID> = []
+        return delegatedChildren(of: conversation).compactMap { child in
+            let root = child.workingRoot
+            guard WorktreeText.deletionRemovesWorktree(root, projectIsMember: projectIsMember(root)),
+                  let sourceID = root.sourceID, sourceID != conversation.workingRoot.sourceID,
+                  seen.insert(sourceID).inserted
+            else { return nil }
+            return root
+        }
+    }
+
+    private func projectIsMember(_ root: WorkingRootSummary) -> Bool {
+        chatWorkspace.projects.contains { $0.project.projectID == root.projectID }
     }
 
     private func requestWorktreeRemoval(of root: WorkingRootSummary) {
@@ -472,18 +493,29 @@ struct SidebarView: View {
         chatWorkspace.conversations.filter { $0.parentConversationID == conversation.conversationID }
     }
 
+    /// The alert's text. A parent's names what it delegated to, and what
+    /// keeping them does.
     private func deleteMessage(for conversation: ConversationSummary) -> String {
-        let removes = "This removes the conversation and its history, including the agent’s own copy where supported."
+        let removes = "This removes the conversation and its local history. "
+            + "Associated harness sessions will also be removed where supported."
         let children = delegatedChildren(of: conversation)
-        let delegated = children.isEmpty
-            ? nil : WorktreeText.delegatedDeletion(children, worktrees: deletionChildWorktrees)
         let worktree = deletionWorktree.map { worktree in
             WorktreeText.conversationDeletion(
                 worktree,
                 deletedChildren: children.filter { $0.workingRoot.sourceID == worktree.projectSourceID }.count
             )
         }
-        return [removes, delegated, worktree].compactMap { $0 }.joined(separator: "\n\n")
+        guard !children.isEmpty else {
+            return [removes, worktree].compactMap { $0 }.joined(separator: "\n\n")
+        }
+        let names = children.map { $0.delegatedAgentName ?? $0.taskTitle }
+        let delegated = children.count == 1
+            ? "It delegated a task to \(names[0]). Delete that conversation too, or keep it: "
+                + "a kept conversation stops working and stands on its own in the sidebar."
+            : "It delegated \(children.count) tasks, to \(ListFormatter.localizedString(byJoining: Array(Set(names)).sorted())). "
+                + "Delete those conversations too, or keep them: kept conversations stop working and stand on their own in the sidebar."
+        let childWorktrees = WorktreeText.childWorktreesDeletion(deletionChildWorktrees)
+        return [removes, delegated, worktree, childWorktrees].compactMap { $0 }.joined(separator: "\n\n")
     }
 
     private var deleteConfirmationPresented: Binding<Bool> {

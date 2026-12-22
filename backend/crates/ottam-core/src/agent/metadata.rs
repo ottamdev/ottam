@@ -34,7 +34,7 @@ pub(crate) fn has_unknown_extensions(value: &Value) -> bool {
             }
             // `session_signal` reads the first three and plan usage reads
             // `unifiedWindows` (`agent/plan_usage.rs`); the overage fields
-            // are unused.
+            // and the per-scope `usageScopes` (0.118+) are unused.
             "_claude/rateLimit" => &[
                 "status",
                 "rateLimitType",
@@ -44,11 +44,16 @@ pub(crate) fn has_unknown_extensions(value: &Value) -> bool {
                 "overageDisabledReason",
                 "isUsingOverage",
                 "unifiedWindows",
+                "usageScopes",
             ],
             "_claude/origin" => &["kind"],
             // A model id string on each `usage_update`; unused until per-model
             // usage lands.
             "_claude/model" => &[],
+            // agy's (1.6+) token counts so far in the turn on each
+            // `usage_update`; unused, since turn usage comes from the prompt
+            // response.
+            "antigravity" => &["turnUsage"],
             // Claude's next-prompt suggestions on `session_info_update`;
             // unused until prompt suggestions land.
             "promptSuggestions" => &["suggestions"],
@@ -274,11 +279,11 @@ mod tests {
     #[test]
     fn pinned_fixture_updates_have_no_unknown_extensions() {
         let fixtures = [
-            include_str!("fixtures/claude-agent-acp-0.117.1.json"),
-            include_str!("fixtures/codex-acp-2.14.0.json"),
-            include_str!("fixtures/omp-19.5.1.json"),
-            include_str!("fixtures/opencode-2.5.1.json"),
-            include_str!("fixtures/agy-acp-1.5.29.json"),
+            include_str!("fixtures/claude-agent-acp-0.118.1.json"),
+            include_str!("fixtures/codex-acp-2.16.1.json"),
+            include_str!("fixtures/omp-19.8.4.json"),
+            include_str!("fixtures/opencode-2.6.4.json"),
+            include_str!("fixtures/agy-acp-1.6.1.json"),
         ];
         let mut checked = 0;
         for fixture in fixtures {
