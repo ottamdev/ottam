@@ -199,6 +199,42 @@ Other harnesses:
   `scripts/performance/measure-switch-memory.sh <cache-capacity> <output-dir>`
   reads the app's footprint after `chat.measure-switch-cache-memory`. Compare
   capacities on the same build.
+- **Rust builds.** Focused test compilation, executable builds, and target
+  size respond differently to crate boundaries, so each is its own metric.
+  `scripts/performance/measure-rust-build.py --run-prefix <name> --baseline
+  <rev> [--feature <rev>] [--mixed]` checks each revision out into a
+  disposable worktree with its own target, then runs the fixed step sequence
+  in `scripts/performance/rust_build_support.py` with `cargo --timings`:
+  fresh and no-op executable builds, first and no-op focused test
+  compilation, the focused test run, and builds and test compilation after
+  controlled edits to Git code and, separately, to transport code. Each
+  measured compilation after an edit sees only that edit. `--mixed` adds the
+  test fixtures and workspace unit tests to the same target. With
+  `--feature`, baseline and feature trials alternate as matched pairs.
+  Results default to the main checkout's `.build/performance/rust-builds`, so
+  they outlive the measured worktree. A trial removes only the run, scratch,
+  and worktree it created, and leaves a worktree Git refuses to remove. Each
+  target is deleted once its disk usage, counting hard-linked files once, is
+  recorded. Timings cover only `cargo` and the processes it waits for.
+  A trial is invalid when a command fails, another tree runs `cargo` or
+  `rustc`, a compiler wrapper is set in the environment or Cargo config (or
+  config `include`s files the scan does not read), power or thermal state is
+  unknown, on battery, or throttled at the start or after any step, the
+  source is dirty, or the focused run fails, runs no tests, or its passed and
+  ignored counts differ from the listing. Power is sampled between steps, so
+  a brief event inside one step is not detected.
+  `scripts/performance/summarize-rust-builds.py` counts each trial once and
+  aggregates only valid trials. It compares two groups only when every valid
+  trial shares the method version, toolchain, machine, profile, build
+  settings from outside the checkout, and normalized test and ignored-test
+  names. A feature comparison uses only matched pairs from one invocation
+  with both sides valid, at least three of them. Repeated baselines come from
+  separate invocations, so they are compared with `--unpaired`, which needs
+  three valid trials in each series. A change is material when the medians differ by at least 10% and the trial
+  ranges do not overlap; a spread above 20% of the median is reported as
+  noisy. Near the threshold, rerun with `--trials 5` rather than changing
+  the rule. A change that moves the focused tests or an edited file into
+  another crate updates the selection and edit candidates in the same change.
 
 ## 8. Evidence contract
 
