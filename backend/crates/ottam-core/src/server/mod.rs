@@ -175,6 +175,11 @@ pub struct AgentServer {
     deferred: Option<DeferredResponses>,
     /// Worktree checkouts and removals, apart from `deferred`.
     worktree_lane: Option<DeferredResponses>,
+    /// Hands the dispatcher back its own worktree work once Git is done.
+    worktree_commands: Option<tokio::sync::mpsc::UnboundedSender<worktrees::WorktreeCommand>>,
+    /// Worktrees a parent is removing. Until Git is done, no run starts in
+    /// one, and no new conversation or other removal takes it.
+    removing_sources: HashSet<ProjectSourceID>,
     attachment_sweeps: AttachmentSweeps,
     mcp_servers: crate::mcp::McpServers,
     /// Servers, upstream connections, and proxy paths; set once `serve` has
@@ -254,6 +259,8 @@ impl AgentServer {
             agent_bridge: None,
             deferred: None,
             worktree_lane: None,
+            worktree_commands: None,
+            removing_sources: HashSet::new(),
             attachment_sweeps: AttachmentSweeps::default(),
             computer_use: computer_use::ComputerUse::default(),
         }
@@ -295,6 +302,7 @@ impl AgentServer {
         ));
         let (worktree_commands, mut worktree_command_rx) =
             tokio::sync::mpsc::unbounded_channel::<worktrees::WorktreeCommand>();
+        self.worktree_commands = Some(worktree_commands.clone());
         self.agent_bridge = Some(AgentRuntimeBridge::new(
             outbound.clone(),
             self.client_link

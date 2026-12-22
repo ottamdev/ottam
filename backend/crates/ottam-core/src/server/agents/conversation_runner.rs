@@ -3059,6 +3059,13 @@ impl ConversationRunCoordinator {
     /// in whichever workspace they run, then the background tasks that
     /// outlive a run. A subagent that outlives its run has no stop request in
     /// ACP and keeps going.
+    pub(in crate::server) async fn has_active_run(&self, conversation: &ConversationID) -> bool {
+        self.active_runs()
+            .await
+            .values()
+            .any(|run| run.context.conversation_id == *conversation)
+    }
+
     pub(super) async fn cancel_conversations_runs(&self, conversations: &[ConversationID]) {
         let runs = {
             let active = self.active_runs().await;

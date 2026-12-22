@@ -710,7 +710,8 @@ pub struct ConversationDeleteResult {
     pub harness_session_cleanup: Vec<HarnessSessionCleanup>,
     /// Every worktree removed with the last conversation working in it:
     /// the conversation's own, and with its children deleted, theirs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Always sent, empty included: the app requires it.
+    #[serde(default)]
     pub worktrees: Vec<crate::WorktreeRemoval>,
 }
 

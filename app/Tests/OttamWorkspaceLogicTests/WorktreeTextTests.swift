@@ -133,6 +133,18 @@ struct WorktreeTextTests {
         )
     }
 
+    @Test("deleting asks about a worktree that goes: available, or detached only because its project left")
+    func deletionRemovesWorktree() {
+        let alpha = Fixture.project("alpha")
+        var root = Fixture.worktreeConversation("fix", in: alpha).workingRoot
+        #expect(WorktreeText.deletionRemovesWorktree(root, projectIsMember: true))
+        root.availability = .detached
+        #expect(WorktreeText.deletionRemovesWorktree(root, projectIsMember: false))
+        #expect(!WorktreeText.deletionRemovesWorktree(root, projectIsMember: true))
+        let plain = Fixture.conversation("plain", in: alpha).workingRoot
+        #expect(!WorktreeText.deletionRemovesWorktree(plain, projectIsMember: true))
+    }
+
     @Test("when Core cannot count, both alerts still say the folder and its changes go")
     func uncountedFallback() {
         let unknown = "This removes its folder and any uncommitted changes in it; Ottam could not count them. "

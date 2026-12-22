@@ -609,6 +609,11 @@ impl AgentServer {
                 .recoverable(true),
             ));
         }
+        if let WorkingRootSelection::Project { source_id, .. } = &params.working_root {
+            if let Err(error) = self.refuse_removing_source(Some(source_id)) {
+                return Some(core_error_response(request.id, -32000, error));
+            }
+        }
         let chat = self.chat_service(&params.workspace_id);
         Some(
             match chat
@@ -1032,6 +1037,9 @@ impl AgentServer {
             }
             Err(error) => return core_error_response(request.id, -32000, error),
         };
+        if let Err(error) = self.refuse_removing_source(working_root.source_id.as_ref()) {
+            return core_error_response(request.id, -32000, error);
+        }
         let root_path = std::path::PathBuf::from(&working_root.canonical_path);
         let project_id = working_root.project_id.clone();
         match bridge
@@ -1093,6 +1101,9 @@ impl AgentServer {
             }
             Err(error) => return core_error_response(request.id, -32000, error),
         };
+        if let Err(error) = self.refuse_removing_source(working_root.source_id.as_ref()) {
+            return core_error_response(request.id, -32000, error);
+        }
         let root_path = std::path::PathBuf::from(&working_root.canonical_path);
         let project_id = working_root.project_id.clone();
         match bridge

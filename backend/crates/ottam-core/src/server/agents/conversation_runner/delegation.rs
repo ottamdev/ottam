@@ -347,15 +347,39 @@ fn count(n: u32, noun: &str) -> String {
     }
 }
 
+/// Why a child's own worktree is unavailable, after "its": removed, or
+/// detached only because its project left the workspace, folder intact.
+/// The flag says it was removed.
+async fn unavailable_worktree(
+    chat: &ChatService,
+    root: &WorkingRootSummary,
+    branch: &str,
+) -> (bool, String) {
+    let removed = match &root.source_id {
+        Some(source_id) => chat.worktree_removed(source_id).await,
+        None => true,
+    };
+    let why = if removed {
+        format!("worktree on branch {branch} was removed")
+    } else {
+        format!(
+            "worktree on branch {branch} is unavailable because its project is no longer in \
+             this workspace"
+        )
+    };
+    (removed, why)
+}
+
 /// Where a child with its own worktree left its work, as its reports and
 /// `list_children` say it: the branch and folder to merge from, and what
 /// merging the branch would leave out. Read with `worktree.status`'s code.
-async fn worktree_report(root: &WorkingRootSummary) -> String {
+async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> String {
     let Some(worktree) = root.worktree.clone() else {
         return String::new();
     };
     if root.availability != WorkingRootAvailability::Available {
-        return format!("Its worktree on branch {} was removed.", worktree.branch);
+        let (_, unavailable) = unavailable_worktree(chat, root, &worktree.branch).await;
+        return format!("Its {unavailable}.");
     }
     let location = format!(
         "Its work is on branch {} in its own worktree at {}.",
@@ -1197,7 +1221,7 @@ impl ConversationRunCoordinator {
             if let Some(root) =
                 Self::own_worktree(&chat, &caller.conversation_id, &child.conversation_id).await
             {
-                line.push_str(&format!(". {}", worktree_report(&root).await));
+                line.push_str(&format!(". {}", worktree_report(&chat, &root).await));
             }
             if let Some(run) = latest {
                 let report = chat
@@ -1387,10 +1411,13 @@ impl ConversationRunCoordinator {
             return Err(format!("Ottam could not tell which worktree {name} works in."));
         };
         if root.availability != WorkingRootAvailability::Available {
-            return Err(format!(
-                "{name}'s worktree on branch {} was removed already.",
-                worktree.branch
-            ));
+            let (removed, unavailable) =
+                unavailable_worktree(&chat, &root, &worktree.branch).await;
+            return Err(if removed {
+                format!("{name}'s {unavailable} already.")
+            } else {
+                format!("{name}'s {unavailable}, so nothing was removed.")
+            });
         }
         if self.is_working(&child.conversation_id).await {
             return Err(format!(
@@ -1459,11 +1486,17 @@ impl ConversationRunCoordinator {
                 "worktreeShared" => format!(
                     "Another conversation also works in {name}'s worktree, so it was kept."
                 ),
+                "conversationWorking" => format!(
+                    "{name} is still working, so its worktree was kept. Wait for its report \
+                     before removing it."
+                ),
                 _ => format!("{name}'s worktree was kept: {}", error.message),
             })?;
+        // Git checked the folder again as it removed it; nothing was
+        // detached when it refused.
         if !removal.removed {
             return Err(format!(
-                "{name} is detached from its worktree, but its folder at {} is still there: {}",
+                "{name}'s worktree at {} was kept: {}",
                 removal.path,
                 removal.message.as_deref().unwrap_or("Ottam could not remove it.")
             ));
@@ -1566,23 +1599,33 @@ impl ConversationRunCoordinator {
             .ok_or("Ottam cannot send messages right now")?;
         let parent = caller.conversation_id.clone();
         let child = Self::resolve_child(&chat, &parent, &child).await?;
+        // Waking an idle child counts against the cap as delegating does.
+        // Held before the worktree is read, so a removal in progress
+        // finishes first and this refuses instead of storing the message.
+        let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
         if let Some(root) = Self::own_worktree(&chat, &parent, &child.conversation_id).await {
             if root.availability != WorkingRootAvailability::Available {
-                return Err(format!(
-                    "{} ({}) cannot work again: its worktree{} was removed. Its \
-                     conversation stays readable with get_session_messages; to continue \
-                     its work, delegate a new task.",
-                    child.name,
-                    child.conversation_id.0,
-                    root.worktree
-                        .as_ref()
-                        .map(|worktree| format!(" on branch {}", worktree.branch))
-                        .unwrap_or_default()
-                ));
+                let branch = root
+                    .worktree
+                    .as_ref()
+                    .map(|worktree| worktree.branch.clone())
+                    .unwrap_or_default();
+                let (removed, unavailable) = unavailable_worktree(&chat, &root, &branch).await;
+                let name = format!("{} ({})", child.name, child.conversation_id.0);
+                return Err(if removed {
+                    format!(
+                        "{name} cannot work again: its {unavailable}. Its conversation \
+                         stays readable with get_session_messages; to continue its work, \
+                         delegate a new task."
+                    )
+                } else {
+                    format!(
+                        "{name} cannot work now: its {unavailable}. The user can add the \
+                         project back to this workspace."
+                    )
+                });
             }
         }
-        // Waking an idle child counts against the cap as delegating does.
-        let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
         if !self.is_working(&child.conversation_id).await {
             let working = self.working_children(&chat, &parent).await?;
             if working.len() >= MAX_WORKING_CHILDREN {
@@ -2144,9 +2187,9 @@ impl ConversationRunCoordinator {
             // First, so cutting a long report never cuts where the work is.
             let body = match Self::own_worktree(chat, &parent, &conversation).await {
                 Some(root) if body.trim().is_empty() => {
-                    format!("{}\n\n(no final message)", worktree_report(&root).await)
+                    format!("{}\n\n(no final message)", worktree_report(chat, &root).await)
                 }
-                Some(root) => format!("{}\n\n{body}", worktree_report(&root).await),
+                Some(root) => format!("{}\n\n{body}", worktree_report(chat, &root).await),
                 None => body,
             };
             let posted = chat.post_note(&parent, &note, body, record_only).await;

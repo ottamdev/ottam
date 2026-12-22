@@ -271,16 +271,12 @@ struct SidebarView: View {
         .tag(SidebarSelection.conversation(item.id))
     }
 
-    /// The alert waits for the worktree's status, so it can say what goes.
-    /// A worktree detached only by its project leaving still goes with its
-    /// last conversation, so it is asked about too; one Core reported gone
-    /// (detached while its project is a member) has nothing left to say.
+    /// The alert waits for the worktrees' status, so it can say what goes.
     private func requestDeletion(of conversation: ConversationSummary) {
         confirmationGeneration &+= 1
         let generation = confirmationGeneration
         let root = conversation.workingRoot
-        let projectIsMember = chatWorkspace.projects.contains { $0.project.projectID == root.projectID }
-        let asksAboutOwn = root.worktree != nil && (root.availability == .available || !projectIsMember)
+        let asksAboutOwn = WorktreeText.deletionRemovesWorktree(root, projectIsMember: projectIsMember(root))
         let childRoots = childWorktreeRoots(of: conversation)
         guard asksAboutOwn || !childRoots.isEmpty else {
             deletionWorktree = nil
@@ -311,12 +307,16 @@ struct SidebarView: View {
         var seen: Set<ProjectSourceID> = []
         return delegatedChildren(of: conversation).compactMap { child in
             let root = child.workingRoot
-            guard root.worktree != nil, root.availability == .available,
+            guard WorktreeText.deletionRemovesWorktree(root, projectIsMember: projectIsMember(root)),
                   let sourceID = root.sourceID, sourceID != conversation.workingRoot.sourceID,
                   seen.insert(sourceID).inserted
             else { return nil }
             return root
         }
+    }
+
+    private func projectIsMember(_ root: WorkingRootSummary) -> Bool {
+        chatWorkspace.projects.contains { $0.project.projectID == root.projectID }
     }
 
     private func requestWorktreeRemoval(of root: WorkingRootSummary) {

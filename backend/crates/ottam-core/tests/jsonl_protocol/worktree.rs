@@ -232,7 +232,7 @@ fn a_worktree_conversation_and_its_child_work_in_their_own_checkout() {
 
     // Deleting the parent alone keeps the worktree for the child.
     let deleted = delete_conversation(&mut core, &workspace_id, &conversation_id, "keep");
-    assert!(deleted.get("worktrees").is_none(), "{deleted}");
+    assert_eq!(deleted["worktrees"], serde_json::json!([]), "{deleted}");
     assert!(path.exists());
     let child_id = child["conversationID"].as_str().unwrap().to_string();
     // The last conversation takes it, and its commitless branch, along.
@@ -419,7 +419,7 @@ fn removing_a_worktree_detaches_its_conversation() {
 
     // Its transcript stays, and deleting it later owes nothing more.
     let deleted = delete_conversation(&mut core, &workspace_id, &conversation_id, "keep");
-    assert!(deleted.get("worktrees").is_none(), "{deleted}");
+    assert_eq!(deleted["worktrees"], serde_json::json!([]), "{deleted}");
     core.shutdown();
 }
 

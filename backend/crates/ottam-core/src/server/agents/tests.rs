@@ -10258,6 +10258,15 @@ enum ParentAt {
     Detached,
 }
 
+/// What happens between delegation's checks and the server's removal.
+enum Meanwhile {
+    Nothing,
+    /// An editor saves this file.
+    Write(PathBuf),
+    /// The user starts the child working.
+    UserRun,
+}
+
 /// A parent on a git project that may delegate into worktrees, with a
 /// server that answers the worktree commands delegation sends it.
 struct WorktreeDelegation {
@@ -10323,8 +10332,11 @@ async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
         .expect("reads the primary checkout");
     let (commands_tx, commands) = tokio::sync::mpsc::unbounded_channel();
     let lane = crate::server::deferred::DeferredLane::new(crate::server::worktrees::WORKTREE_SLOTS);
-    let worktrees =
-        crate::server::worktrees::WorktreeHost::new(lane.clone(), env.database.clone(), commands_tx);
+    let worktrees = crate::server::worktrees::WorktreeHost::new(
+        lane.clone(),
+        env.database.clone(),
+        commands_tx.clone(),
+    );
     let parent_worktree = if parent_at == ParentAt::Primary {
         None
     } else {
@@ -10397,6 +10409,7 @@ async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
     harness.run_to_terminal("codex").await;
     let mut server = crate::server::AgentServer::new(harness.env.database.clone(), Vec::new());
     server.agent_bridge = Some(Arc::clone(&harness.bridge));
+    server.worktree_commands = Some(commands_tx);
     server.worktree_lane = Some(crate::server::deferred::DeferredResponses::on_lane(
         outbound_tx,
         lane,
@@ -10435,13 +10448,44 @@ impl WorktreeDelegation {
 
     /// `remove_child_worktree`, with the server answering what it asks.
     async fn remove(&mut self, child: &ConversationID) -> Result<String, String> {
+        self.remove_after(child, Meanwhile::Nothing).await
+    }
+
+    /// `remove`, with `meanwhile` done after delegation checked the worktree
+    /// and before the server takes its request.
+    async fn remove_after(
+        &mut self,
+        child: &ConversationID,
+        meanwhile: Meanwhile,
+    ) -> Result<String, String> {
         let tools = self.harness.bridge.ottam_tools();
         let call = tools.remove_child_worktree(self.harness.caller(), child.0.clone());
         tokio::pin!(call);
+        let mut meanwhile = Some(meanwhile);
         loop {
             tokio::select! {
                 result = &mut call => return result,
                 Some(command) = self.commands.recv() => {
+                    match meanwhile.take() {
+                        Some(Meanwhile::Write(path)) => {
+                            std::fs::write(path, "saved late").expect("writes");
+                        }
+                        Some(Meanwhile::UserRun) => {
+                            let input = self.harness.env.post_message(child, "hold").await;
+                            let root = PathBuf::from(self.root(child).await.canonical_path);
+                            self.harness
+                                .bridge
+                                .start_conversation_run(
+                                    self.harness.env.start_params(child, "codex", None, &input),
+                                    self.harness.env.chat.clone(),
+                                    root,
+                                    None,
+                                )
+                                .await
+                                .expect("the user's run starts");
+                        }
+                        Some(Meanwhile::Nothing) | None => {}
+                    }
                     self.server.handle_worktree_command(command).await;
                 }
             }
@@ -10739,6 +10783,107 @@ async fn a_parent_removes_its_childs_merged_worktree() {
         error.contains(&format!("its worktree on branch {branch} was removed")),
         "{error}"
     );
+    fixture.harness.bridge.shutdown().await;
+}
+
+/// A finished child's clean worktree, ready for its parent to remove.
+async fn removable_child(fixture: &WorktreeDelegation) -> (ConversationID, PathBuf) {
+    fixture.delegate("Write notes", true).await.expect("delegates");
+    let child = fixture.harness.child_ids().await.remove(0);
+    fixture
+        .harness
+        .wait_for_ended_runs(&fixture.harness.conversation_id, 2)
+        .await;
+    let checkout = PathBuf::from(fixture.root(&child).await.canonical_path);
+    (child, checkout)
+}
+
+/// What changes after delegation's checks still counts: Git refuses a file
+/// saved late, and a run the user starts late keeps the worktree. Neither
+/// refusal detaches the child, and the worktree is then removable.
+#[tokio::test]
+async fn a_late_change_keeps_the_childs_worktree() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, checkout) = removable_child(&fixture).await;
+    let branches = fixture.worktree_branches();
+
+    let late = checkout.join("late.md");
+    let error = fixture
+        .remove_after(&child, Meanwhile::Write(late.clone()))
+        .await
+        .expect_err("git refuses");
+    assert!(error.contains("was kept: It has uncommitted or untracked files."), "{error}");
+    assert_eq!(std::fs::read_to_string(&late).expect("kept"), "saved late");
+    assert_eq!(fixture.root(&child).await.availability, WorkingRootAvailability::Available);
+    assert_eq!(fixture.worktree_branches(), branches);
+    std::fs::remove_file(&late).expect("removes");
+
+    let error = fixture
+        .remove_after(&child, Meanwhile::UserRun)
+        .await
+        .expect_err("the child works");
+    assert!(error.contains("is still working, so its worktree was kept"), "{error}");
+    assert!(checkout.exists());
+    assert_eq!(fixture.root(&child).await.availability, WorkingRootAvailability::Available);
+    fixture
+        .harness
+        .bridge
+        .cancel_conversations_runs(std::slice::from_ref(&child))
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.harness.bridge.is_conversation_working(&child).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the user's run ends");
+
+    fixture.remove(&child).await.expect("removes once nothing changed");
+    assert!(!checkout.exists());
+    fixture.harness.bridge.shutdown().await;
+}
+
+/// A child whose project left the workspace still has its worktree on
+/// disk: the parent hears that, not that it was removed, and nothing goes.
+#[tokio::test]
+async fn a_worktree_whose_project_left_is_not_called_removed() {
+    use crate::storage::models::{ProjectId, WorkspaceId};
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, checkout) = removable_child(&fixture).await;
+    let project = fixture.root(&child).await.project_id.expect("a project");
+    let workspace = fixture.harness.env.workspace_id.clone();
+    fixture
+        .harness
+        .env
+        .database
+        .run("test.removeProject", move |connection| {
+            WorkspaceRepository::remove_project(
+                connection,
+                &WorkspaceId::try_from(workspace.0.as_str()).expect("workspace id"),
+                &ProjectId::try_from(project.0.as_str()).expect("project id"),
+                chrono::Utc::now(),
+            )
+        })
+        .await
+        .expect("removes the project");
+    let unavailable = "is unavailable because its project is no longer in this workspace";
+
+    let error = fixture.remove(&child).await.expect_err("nothing to remove");
+    assert!(error.contains(unavailable) && error.contains("nothing was removed"), "{error}");
+    assert!(checkout.exists());
+    let error = fixture
+        .message_child(&child, "Anything else?")
+        .await
+        .expect_err("cannot run");
+    assert!(error.contains("cannot work now") && error.contains(unavailable), "{error}");
+    let listed = fixture
+        .harness
+        .bridge
+        .ottam_tools()
+        .list_children(fixture.harness.caller())
+        .await
+        .expect("lists children");
+    assert!(listed.contains(unavailable) && !listed.contains("was removed"), "{listed}");
     fixture.harness.bridge.shutdown().await;
 }
 

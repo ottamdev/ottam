@@ -663,6 +663,27 @@ pub fn worktree_remove(primary_path: &str, worktree_path: &Path) -> Result<(), C
     .map(|_| ())
 }
 
+/// Remove a worktree only if Git finds it clean: it refuses modified or
+/// untracked files (ignored files go with the folder), a lock, and
+/// submodules. Untracked files are listed whatever the user's config, so a
+/// `status.showUntrackedFiles=no` cannot hide them from the check.
+pub fn worktree_remove_clean(primary_path: &str, worktree_path: &Path) -> Result<(), CoreError> {
+    let worktree_path = worktree_path.to_string_lossy();
+    run_git_with_timeout(
+        primary_path,
+        &[
+            "-c",
+            "status.showUntrackedFiles=all",
+            "worktree",
+            "remove",
+            &worktree_path,
+        ],
+        &[0],
+        WORKTREE_TIMEOUT,
+    )
+    .map(|_| ())
+}
+
 /// Forget worktrees whose directories are gone.
 pub fn worktree_prune(primary_path: &str) -> Result<(), CoreError> {
     run_git(primary_path, ["worktree", "prune"]).map(|_| ())

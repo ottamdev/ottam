@@ -288,6 +288,20 @@ tasks share (2026-12-13).
   HEAD contains the branch tip and the worktree's HEAD. Anything else is the
   user's to delete (2026-12-13). The child stays, detached, and
   `message_child` to it says why it cannot run.
+- Unlike a user's confirmed removal, a parent's never forces (2026-12-21): the
+  agent's check is the only safeguard, and a file can be saved after it.
+  The dispatcher checks the child is idle (user runs start there too) and
+  reserves the worktree against runs, new conversations and other removals.
+  Plain `git worktree remove` then checks the folder again as it removes it,
+  with untracked files shown whatever the user's config, and nothing falls
+  back to deleting the folder. The source is archived only after Git
+  succeeds, so a refusal changes nothing and leaves no forced removal owed.
+- Known limits: Git deletes ignored files with the folder, and a write racing
+  Git's own check can still be lost. A crash between Git's removal and the
+  archive leaves the child on a missing folder until restart reconciliation
+  covers it. Reports and refusals say "removed" only for an archived source;
+  a worktree detached because its project left the workspace is unavailable,
+  not removed.
 - Deleting with children releases each worktree with its last conversation,
   once; `ConversationDeleteResult.worktrees` lists every removal.
 

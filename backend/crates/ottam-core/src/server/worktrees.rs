@@ -231,11 +231,27 @@ pub(super) fn discard_checkout(created: &CreatedCheckout) {
     }
 }
 
-/// Remove an archived worktree's directory, then its branch when it has no
-/// commits of its own. Never touches a path outside `$OTTAM_HOME/worktrees`.
+/// What a removal may do to what is in the folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RemovalMode {
+    /// The user confirmed after seeing the folder's status, or the source is
+    /// archived and owes it: remove the folder whatever it holds.
+    Confirmed,
+    /// A parent agent's removal, before anything is archived: Git checks the
+    /// folder as it removes it and refuses anything uncommitted, and nothing
+    /// falls back to deleting the folder.
+    Checked,
+}
+
+/// Remove a worktree's directory, then its branch when it has no commits
+/// of its own. Never touches a path outside `$OTTAM_HOME/worktrees`.
 /// The flag says the removal is settled: its folder went and its branch was
 /// decided, so no later launch owes it anything.
-pub(super) fn remove_checkout(home: &Path, released: &ReleasedWorktree) -> (WorktreeRemoval, bool) {
+pub(super) fn remove_checkout(
+    home: &Path,
+    released: &ReleasedWorktree,
+    mode: RemovalMode,
+) -> (WorktreeRemoval, bool) {
     let path = PathBuf::from(&released.source.canonical_path);
     let primary = released
         .primary_path
@@ -265,6 +281,14 @@ pub(super) fn remove_checkout(home: &Path, released: &ReleasedWorktree) -> (Work
             removal.message = Some("Ottam removes only worktrees it made in its own folder.".into());
             return (removal, false);
         }
+        if mode == RemovalMode::Checked && primary.is_none() {
+            removal.message = Some(
+                "The project's checkout is gone, so Git cannot check the worktree before \
+                 removing it."
+                    .into(),
+            );
+            return (removal, false);
+        }
         // Right before the folder goes, so a commit made after the user
         // confirmed is kept too; the HEAD lock, held until this block ends,
         // fails any commit a straggler (a subagent outliving its run) tries
@@ -290,7 +314,14 @@ pub(super) fn remove_checkout(home: &Path, released: &ReleasedWorktree) -> (Work
         } else {
             None
         };
-        let removed_by_git = primary.is_some_and(|primary| {
+        if let (RemovalMode::Checked, Some(primary)) = (mode, primary) {
+            if let Err(error) = git::worktree_remove_clean(primary, &path) {
+                tracing::info!(kind = error.kind, "git kept a worktree a parent asked to remove");
+                removal.message = Some(checked_refusal(&error.message));
+                return (removal, false);
+            }
+        }
+        let removed_by_git = mode == RemovalMode::Checked || primary.is_some_and(|primary| {
             git::worktree_remove(primary, &path)
                 .inspect_err(|error| {
                     tracing::warn!(kind = error.kind, "git worktree remove failed; deleting the folder")
@@ -344,6 +375,19 @@ pub(super) fn remove_checkout(home: &Path, released: &ReleasedWorktree) -> (Work
         removal.message = Some(format!("Commits no branch held are kept under {reference}."));
     }
     (removal, true)
+}
+
+/// Why Git kept a worktree in a checked removal, for the parent to read.
+fn checked_refusal(git_message: &str) -> String {
+    if git_message.contains("modified or untracked") {
+        "It has uncommitted or untracked files.".into()
+    } else if git_message.contains("locked") {
+        "It is locked.".into()
+    } else if git_message.contains("submodules") {
+        "It contains submodules.".into()
+    } else {
+        format!("Git did not remove it: {git_message}")
+    }
 }
 
 /// Whether `path` resolves to a folder inside `$OTTAM_HOME/worktrees`.
@@ -400,7 +444,7 @@ pub(super) async fn retry_owed_removals(database: Database) {
         }
         let home = home.clone();
         let removal = git::run_blocking("worktreeRemove", move || {
-            Ok(remove_checkout(&home, &released))
+            Ok(remove_checkout(&home, &released, RemovalMode::Confirmed))
         })
         .await;
         match removal {
@@ -445,7 +489,7 @@ async fn remove_released(
     let removals = git::run_blocking("worktreeRemove", move || {
         Ok(released
             .iter()
-            .map(|released| remove_checkout(&home, released))
+            .map(|released| remove_checkout(&home, released, RemovalMode::Confirmed))
             .collect::<Vec<_>>())
     })
     .await;
@@ -502,6 +546,10 @@ pub(super) async fn checkout_inputs(
         .map_err(CoreError::from)
 }
 
+fn worktree_removing() -> CoreError {
+    CoreError::new("worktreeRemoving", "this worktree is being removed").recoverable(true)
+}
+
 fn worktree_busy() -> CoreError {
     CoreError::new(
         "worktreeBusy",
@@ -513,11 +561,22 @@ fn worktree_busy() -> CoreError {
 /// Worktree work the dispatcher does for others, since it owns what a
 /// removal must also close: terminals and cached roots.
 pub(in crate::server) enum WorktreeCommand {
-    /// `worktree.remove` of a worktree only `conversation` works in.
+    /// A parent removes a worktree only `conversation` works in, which must
+    /// not be working. Git removes the folder first, refusing anything
+    /// uncommitted; the source is archived only after that succeeds, so a
+    /// refusal leaves everything as it was.
     RemoveSole {
         workspace_id: WorkspaceID,
         source_id: ProjectSourceId,
         conversation: ConversationId,
+        reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
+    },
+    /// Git's part of a [`Self::RemoveSole`] finished.
+    FinishSole {
+        workspace_id: WorkspaceID,
+        released: Box<ReleasedWorktree>,
+        removal: WorktreeRemoval,
+        settled: bool,
         reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
     },
 }
@@ -809,13 +868,11 @@ impl AgentServer {
     }
 
     /// Archive a worktree's source so every conversation on it reads as
-    /// detached, then stop their runs. With `sole`, only that conversation
-    /// may be working in it; anything else refuses and changes nothing.
+    /// detached, then stop their runs.
     async fn archive_worktree(
         &mut self,
         workspace_id: &WorkspaceID,
         source_id: ProjectSourceId,
-        sole: Option<ConversationId>,
     ) -> Result<ReleasedWorktree, CoreError> {
         let (released, archived, conversations) = self
             .database
@@ -823,15 +880,6 @@ impl AgentServer {
                 recorded_transaction(connection, "worktree.remove", |connection| {
                     let conversations =
                         ProjectRepository::conversations_on_source(connection, &source_id)?;
-                    if let Some(sole) = &sole {
-                        if conversations.iter().any(|conversation| conversation != sole) {
-                            return Err(StorageError::new(
-                                "worktreeShared",
-                                "another conversation works in this worktree",
-                            )
-                            .recoverable(true));
-                        }
-                    }
                     let (released, archived) = ProjectRepository::archive_worktree_source_in_transaction(
                         connection,
                         &source_id,
@@ -882,34 +930,151 @@ impl AgentServer {
                 conversation,
                 reply,
             } => {
-                // A slot first, so a busy lane refuses before anything is
-                // archived.
-                let Some(Ok(permit)) = self.worktree_lane.as_ref().map(|lane| lane.try_admit()) else {
-                    let _ = reply.send(Err(worktree_busy()));
-                    return;
-                };
-                let released = match self
-                    .archive_worktree(&workspace_id, source_id, Some(conversation))
+                if let Err(error) = self
+                    .begin_sole_removal(workspace_id, source_id, conversation, reply)
                     .await
                 {
-                    Ok(released) => released,
-                    Err(error) => {
-                        let _ = reply.send(Err(error));
-                        return;
-                    }
-                };
-                self.forget_released(std::slice::from_ref(&released));
-                let (home, database) = (self.database.home().to_path_buf(), self.database.clone());
-                let Some(lane) = self.worktree_lane.as_mut() else { return };
-                lane.spawn_admitted_quiet(permit, async move {
-                    let removal = remove_released(home, database, vec![released])
-                        .await
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| CoreError::new("worktreeRemoveFailed", "the worktree was not released"));
-                    let _ = reply.send(removal);
-                });
+                    let (error, reply) = *error;
+                    let _ = reply.send(Err(error));
+                }
             }
+            WorktreeCommand::FinishSole {
+                workspace_id,
+                released,
+                removal,
+                settled,
+                reply,
+            } => {
+                let result = self
+                    .finish_sole_removal(&workspace_id, *released, removal, settled)
+                    .await;
+                let _ = reply.send(result);
+            }
+        }
+    }
+
+    /// Checks a parent's removal on the dispatcher, where user runs start
+    /// too, reserves the worktree, and hands Git the folder. A refusal comes
+    /// back with the reply it is owed.
+    async fn begin_sole_removal(
+        &mut self,
+        workspace_id: WorkspaceID,
+        source_id: ProjectSourceId,
+        conversation: ConversationId,
+        reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
+    ) -> Result<(), Box<(CoreError, oneshot::Sender<Result<WorktreeRemoval, CoreError>>)>> {
+        let refuse = |error: CoreError, reply| Err(Box::new((error, reply)));
+        // A slot first, so a busy lane refuses before anything is checked.
+        let Some(Ok(permit)) = self.worktree_lane.as_ref().map(|lane| lane.try_admit()) else {
+            return refuse(worktree_busy(), reply);
+        };
+        let Some(commands) = self.worktree_commands.clone() else {
+            return refuse(worktree_busy(), reply);
+        };
+        let reserved = ProjectSourceID(source_id.to_string());
+        if self.removing_sources.contains(&reserved) {
+            return refuse(worktree_removing(), reply);
+        }
+        let working = ConversationID(conversation.to_string());
+        if let Some(bridge) = self.agent_bridge.as_ref() {
+            if bridge.is_conversation_working(&working).await {
+                let error = CoreError::new("conversationWorking", "the conversation is working")
+                    .recoverable(true);
+                return refuse(error, reply);
+            }
+        }
+        let released = self
+            .database
+            .run("worktree.removeSole", move |connection| {
+                let conversations = ProjectRepository::conversations_on_source(connection, &source_id)?;
+                if conversations.iter().any(|other| *other != conversation) {
+                    return Err(StorageError::new(
+                        "worktreeShared",
+                        "another conversation works in this worktree",
+                    )
+                    .recoverable(true));
+                }
+                ProjectRepository::managed_worktree(connection, &source_id)
+            })
+            .await;
+        let released = match released {
+            Ok(released) if released.source.archived_at.is_none() => released,
+            Ok(_) => {
+                let error = CoreError::new("worktreeUnavailable", "the worktree has been removed")
+                    .recoverable(true);
+                return refuse(error, reply);
+            }
+            Err(error) => return refuse(error.into(), reply),
+        };
+        let Some(lane) = self.worktree_lane.as_mut() else {
+            return refuse(worktree_busy(), reply);
+        };
+        self.removing_sources.insert(reserved);
+        let home = self.database.home().to_path_buf();
+        lane.spawn_admitted_quiet(permit, async move {
+            let checking = released.clone();
+            let (removal, settled) = git::run_blocking("worktreeRemove", move || {
+                Ok(remove_checkout(&home, &checking, RemovalMode::Checked))
+            })
+            .await
+            .unwrap_or_else(|error| (owed_removal(&released, &error.message), false));
+            // A dispatcher gone drops the reply; the parent hears Ottam is
+            // shutting down.
+            let _ = commands.send(WorktreeCommand::FinishSole {
+                workspace_id,
+                released: Box::new(released),
+                removal,
+                settled,
+                reply,
+            });
+        });
+        Ok(())
+    }
+
+    /// Settles a parent's removal once Git is done: a folder Git kept leaves
+    /// everything as it was; a removed one is archived, its terminals and
+    /// cached root go, and its branch's fate is recorded.
+    async fn finish_sole_removal(
+        &mut self,
+        workspace_id: &WorkspaceID,
+        released: ReleasedWorktree,
+        removal: WorktreeRemoval,
+        settled: bool,
+    ) -> Result<WorktreeRemoval, CoreError> {
+        self.removing_sources
+            .remove(&ProjectSourceID(released.source.id.to_string()));
+        if !removal.removed {
+            return Ok(removal);
+        }
+        // The folder is gone, so whoever is on the source now is detached.
+        // A crash before this leaves the source pointing at a missing folder
+        // (architecture: MCP › Worktrees).
+        match self
+            .archive_worktree(workspace_id, released.source.id)
+            .await
+        {
+            // Archived meanwhile by a user's removal, which owns the rest.
+            Err(error) if error.kind == "worktreeUnavailable" => return Ok(removal),
+            Err(error) => {
+                tracing::warn!(kind = error.kind, "a removed worktree was not archived");
+                return Err(error);
+            }
+            Ok(_) => {}
+        }
+        self.forget_released(std::slice::from_ref(&released));
+        record_settled(&self.database, &removal, settled).await;
+        Ok(removal)
+    }
+
+    /// Refuses work that would start in, attach to, or remove a worktree a
+    /// parent is removing.
+    pub(super) fn refuse_removing_source(
+        &self,
+        source_id: Option<&ProjectSourceID>,
+    ) -> Result<(), CoreError> {
+        match source_id {
+            Some(source_id) if self.removing_sources.contains(source_id) => Err(worktree_removing()),
+            _ => Ok(()),
         }
     }
 
@@ -1002,7 +1167,10 @@ impl AgentServer {
         let Ok(source_id) = ProjectSourceId::try_from(params.project_source_id.0.as_str()) else {
             return Some(core_error_response(request.id, -32000, invalid_id("invalidID")));
         };
-        let released = match self.archive_worktree(&params.workspace_id, source_id, None).await {
+        if let Err(error) = self.refuse_removing_source(Some(&params.project_source_id)) {
+            return Some(core_error_response(request.id, -32000, error));
+        }
+        let released = match self.archive_worktree(&params.workspace_id, source_id).await {
             Ok(released) => released,
             Err(error) => return Some(core_error_response(request.id, -32000, error)),
         };

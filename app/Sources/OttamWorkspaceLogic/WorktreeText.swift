@@ -71,6 +71,15 @@ public enum WorktreeText {
             + " Keeping them keeps the worktree."
     }
 
+    /// Whether deleting the last conversation on `root` removes a worktree the
+    /// alert must name: an available one, or one detached only because its
+    /// project left the workspace, which still goes with its last
+    /// conversation. One Core reported gone (detached while its project is a
+    /// member) has nothing left to say.
+    public static func deletionRemovesWorktree(_ root: WorkingRootSummary, projectIsMember: Bool) -> Bool {
+        root.worktree != nil && (root.availability == .available || !projectIsMember)
+    }
+
     /// The paragraph Delete Conversation… adds for a parent whose delegated
     /// conversations work in worktrees of their own: what Delete All does to
     /// each. Nil when none does.
