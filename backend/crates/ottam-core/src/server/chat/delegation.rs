@@ -53,6 +53,20 @@ pub(in crate::server) struct NewChild {
     pub(in crate::server) task: DelegationTask,
 }
 
+/// How notes a run was to carry wait again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::server) enum PutBack {
+    /// The run never started: they wait as before.
+    AsBefore,
+    /// Its prompt was never taken: they wait for the user. A deferred report
+    /// stays deferred, waking no one, so its child still offers Send to
+    /// Parent and that sends it.
+    Held,
+    /// Its prompt may have been taken: every note waits for the user,
+    /// deferred reports too, so no wake carries one again on its own.
+    AllHeld,
+}
+
 /// A note no prompt has carried yet.
 #[derive(Debug, Clone)]
 pub(in crate::server) struct WaitingNote {
@@ -362,17 +376,20 @@ impl ChatService {
         .await
     }
 
-    /// Notes a run was to carry, waiting again because it never sent its
-    /// prompt; with `held`, they wait for the user. A deferred report stays
-    /// as it was, waking no one, so its child still offers Send to Parent
-    /// and that sends it.
+    /// Notes a run was to carry, waiting again: as they were, held for the
+    /// user, or all held, by [`PutBack`].
     pub(in crate::server) async fn return_notes(
         &self,
         notes: &[WaitingNote],
-        held: bool,
+        put_back: PutBack,
     ) -> Result<(), CoreError> {
         let updates = Self::rewritten(notes, |note| DelegationNote {
-            waits_for_user: note.waits_for_user || (held && !note.deferred),
+            waits_for_user: note.waits_for_user
+                || match put_back {
+                    PutBack::AsBefore => false,
+                    PutBack::Held => !note.deferred,
+                    PutBack::AllHeld => true,
+                },
             ..note
         })?;
         self.database

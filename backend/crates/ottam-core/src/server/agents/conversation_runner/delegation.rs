@@ -24,8 +24,8 @@ use crate::orchestration::{
 };
 use crate::server::attention::{Ended, Settle};
 use crate::server::chat::{
-    ChatService, ChildLink, DelegatedChild, NewChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
-    HISTORY_MAX_ENTRIES,
+    ChatService, ChildLink, DelegatedChild, NewChild, PutBack, WaitingNote,
+    HISTORY_DEFAULT_ENTRIES, HISTORY_MAX_ENTRIES,
 };
 use crate::server::chat::NewWorktreeSource;
 use crate::server::text::excerpt;
@@ -3016,20 +3016,20 @@ impl ConversationRunCoordinator {
     async fn uncarry_notes(&self, chat: &ChatService, input: &ConversationRunInputID) {
         let carried = self.delegation.carried().remove(input);
         if let Some(carried) = carried {
-            if let Err(error) = chat.return_notes(&carried, false).await {
+            if let Err(error) = chat.return_notes(&carried, PutBack::AsBefore).await {
                 tracing::warn!(kind = error.kind, "unstarted notes not put back");
             }
         }
     }
 
-    /// Called as a run ends: the notes its input carried stay delivered if
-    /// it sent its prompt, and otherwise wait for the user again, so a
-    /// follow-up stopped or failed before the agent read them loses none.
+    /// Called as a run ends: the notes its input carried stay delivered
+    /// when `put_back` is `None`, and otherwise wait for the user again, so
+    /// a follow-up stopped or failed before the agent read them loses none.
     /// Held, not retried, so a start that keeps failing does not loop.
     pub(super) async fn settle_carried_notes(
         &self,
         context: &ConversationRunContext,
-        unsent: bool,
+        put_back: Option<PutBack>,
     ) {
         let Some(input) = context.run_input_id.as_ref() else {
             return;
@@ -3037,10 +3037,10 @@ impl ConversationRunCoordinator {
         let Some(carried) = self.delegation.carried().remove(input) else {
             return;
         };
-        if !unsent {
+        let Some(put_back) = put_back else {
             return;
-        }
-        match context.chat.return_notes(&carried, true).await {
+        };
+        match context.chat.return_notes(&carried, put_back).await {
             // The Continue card counts them again.
             Ok(()) => self.notify_list_changed(&context.workspace_id),
             Err(error) => tracing::warn!(kind = error.kind, "unsent notes not put back"),

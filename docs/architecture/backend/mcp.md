@@ -373,9 +373,9 @@ user's message, and is stopped or fails before its prompt reaches the agent
 puts them back to wait for the user; a deferred report stays deferred, so Send
 to Parent still sends it. Whether the prompt reached the agent is the
 harness's delivery outcome: `Refused` or `Unsupported` puts the notes back,
-`Delivered` or `Detached` keeps them delivered, and `Uncertain` puts them back
-held, never redelivered automatically, so the user may see one twice rather
-than lose it (decided 2026-12-22). After relaunch,
+`Delivered` or `Detached` keeps them delivered, and `Uncertain` puts them all
+back held, a deferred report too, so no wake carries one again on its own;
+the user may see one twice rather than lose it (decided 2026-12-22). After relaunch,
 waiting notes wait for Continue or the user. A reply that is only
 `::ottam-ack{}`
 (`DELEGATION_ACK_DIRECTIVE`) shows nothing and the history tools omit it.

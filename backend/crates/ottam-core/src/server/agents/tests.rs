@@ -9907,6 +9907,35 @@ async fn notes_wait_for_the_user_after_an_uncertain_send_only() {
     harness.bridge.shutdown().await;
 }
 
+/// A deferred report a prompt may have carried (`Uncertain`) waits for the
+/// user like any other note, so no later wake carries it again on its own.
+#[tokio::test]
+async fn an_uncertain_send_holds_a_deferred_report_too() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    harness.user_run(&child, "A side question").await;
+    assert!(harness.wait_for_notes(2).await[1].deferred);
+
+    harness
+        .adapter()
+        .vanish_after_send
+        .store(true, Ordering::Relaxed);
+    harness.user_run(&parent, "Lost on the way").await;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+    assert!(waiting[0].note.deferred, "{waiting:#?}");
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+}
+
 /// A repeat start of a running input carries nothing: a report that
 /// arrived during the first run still reaches a prompt, even when the first
 /// run ends while the repeat is starting.
