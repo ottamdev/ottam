@@ -1505,11 +1505,11 @@ private struct ChatSessionSelector: View {
             // the engine name goes first, then all text. The popover and the
             // accessibility label keep the full wording.
             ViewThatFits(in: .horizontal) {
-                ChatLandingPill(systemImage: "gearshape", text: pillText)
-                if let detailText {
-                    ChatLandingPill(systemImage: "gearshape", text: detailText)
+                chip(text: chipText)
+                if let detailText, detailText != chipText {
+                    chip(text: detailText)
                 }
-                ChatLandingPill(systemImage: "gearshape", text: nil)
+                chip(text: nil)
             }
         }
         .buttonStyle(.plain)
@@ -1538,6 +1538,31 @@ private struct ChatSessionSelector: View {
     private var detailText: String? {
         let details = pillParts.dropFirst()
         return details.isEmpty ? nil : details.joined(separator: " · ")
+    }
+
+    /// The agent whose icon leads the chip; nil for the removed and custom
+    /// states, which keep the gear and their wording.
+    private var chipAgent: EngineSummary? {
+        guard !model.selectedAgentRemoved, !model.selectedProfileRemoved else { return nil }
+        return model.selectedEngine
+    }
+
+    /// What the chip reads at full width. The icon stands for the agent's
+    /// name, which stays only when another configured agent shares the icon;
+    /// the tooltip and accessibility label always name it.
+    private var chipText: String? {
+        guard chipAgent != nil, !model.chipNamesAgent else { return pillText }
+        return detailText
+    }
+
+    @ViewBuilder private func chip(text: String?) -> some View {
+        if let agent = chipAgent {
+            ChatLandingPill(text: text) {
+                AgentIconView(brand: agent.brand, name: agent.displayName, size: 16)
+            }
+        } else {
+            ChatLandingPill(systemImage: "gearshape", text: text)
+        }
     }
 
     private var pillParts: [String] {
@@ -2277,14 +2302,19 @@ private struct ChatQueuedMessagesButton: View {
     }
 }
 
-private struct ChatLandingPill: View {
-    let systemImage: String
-    /// Nil draws the glyph and chevron alone.
+private struct ChatLandingPill<Icon: View>: View {
+    /// Nil draws the icon and chevron alone.
     let text: String?
+    let icon: Icon
+
+    init(text: String?, @ViewBuilder icon: () -> Icon) {
+        self.text = text
+        self.icon = icon()
+    }
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: systemImage)
+            icon
                 .font(.system(size: 12))
             if let text {
                 Text(text)
@@ -2299,6 +2329,12 @@ private struct ChatLandingPill: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .contentShape(Rectangle())
+    }
+}
+
+extension ChatLandingPill where Icon == Image {
+    init(systemImage: String, text: String?) {
+        self.init(text: text) { Image(systemName: systemImage) }
     }
 }
 

@@ -121,6 +121,10 @@ there is no separate clear verb.
   model's recommendation, else Medium, the engine-wide level, or the middle
   of the list (uncaptioned and sent, even over the agent's own
   configuration).
+- The composer chip leads with the agent's icon in place of its name, then
+  the model and effort that run. The name stays on the chip only when
+  another configured agent draws the same icon, and always in its tooltip
+  and accessibility label (`ChatWorkspaceModel.chipNamesAgent`).
 - An unusable new-chat engine moves to a ready one on load, or on a refresh
   only if it was already unusable (setup made another agent ready). A
   sign-in verdict that just arrived shows on the engine instead of moving

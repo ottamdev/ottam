@@ -135,6 +135,30 @@ struct ChatSelectorWorkspaceTests {
         #expect(model.effectiveThoughtLevelID == nil)
     }
 
+    @Test("The chip names the agent only when another configured agent shares its icon")
+    func chipNamesAgentOnSharedIcon() {
+        var claude = claude()
+        claude.brand = "anthropic"
+        var codex = codex()
+        codex.brand = "openai"
+        let model = makeModel(claude)
+        model.applyListedEngines([claude, codex], onLoad: false) { _ in }
+        #expect(!model.chipNamesAgent)
+
+        var work = claude
+        work.engineID = EngineID("claude-work")
+        work.displayName = "Claude Code — Work"
+        model.applyListedEngines([claude, codex, work], onLoad: false) { _ in }
+        #expect(model.chipNamesAgent, "two Claude agents draw the same tile")
+
+        var unbranded = TranscriptFixture.engine()
+        unbranded.engineID = EngineID("custom")
+        unbranded.displayName = "Custom agent"
+        unbranded.brand = nil
+        model.applyListedEngines([claude, unbranded], onLoad: false) { _ in }
+        #expect(!model.chipNamesAgent, "a monogram is not the Claude tile")
+    }
+
     @Test("An agent with no recommendation falls back to Medium, sent")
     func noRecommendation() {
         var engine = codex()

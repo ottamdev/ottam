@@ -1484,6 +1484,17 @@ final class ChatWorkspaceModel {
         selectedEngine?.models ?? []
     }
 
+    /// Whether the composer chip names the selected agent beside its icon:
+    /// another configured agent draws the same one, so the icon alone would
+    /// not say which agent runs.
+    var chipNamesAgent: Bool {
+        guard let engine = selectedEngine else { return true }
+        let icon = AgentIconView.identity(brand: engine.brand, name: engine.displayName)
+        return engines.contains {
+            $0.engineID != engine.engineID && AgentIconView.identity(brand: $0.brand, name: $0.displayName) == icon
+        }
+    }
+
     /// The Model page: the agent's models with aliases hidden, the pick or
     /// else the agent's default checked, the default captioned.
     var modelPage: ChatSelectorDefaultRow.Page {

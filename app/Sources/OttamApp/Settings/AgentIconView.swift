@@ -55,6 +55,15 @@ struct AgentIconView: View {
     }
 }
 
+extension AgentIconView {
+    /// What tells two agents' icons apart: the vendor's tile for a brand the
+    /// catalog draws, else the name's monogram.
+    static func identity(brand: String?, name: String) -> String {
+        if let brand, AgentBrand.catalog[brand] != nil { return "brand:\(brand)" }
+        return "monogram:\(name.prefix(1).uppercased())"
+    }
+}
+
 private struct AgentBrand {
     let resource: String
     let background: Color
