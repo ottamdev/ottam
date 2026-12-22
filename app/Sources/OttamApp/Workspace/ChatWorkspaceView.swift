@@ -1817,11 +1817,9 @@ private struct ChatSessionSelector: View {
 
     // MARK: Option pages
 
-    /// A leading row for "run whatever this agent defaults to", then the
-    /// agent's own options.
-    ///
-    /// That row is dropped only when it would read exactly like the option row
-    /// for the same id; `ChatSelectorDefaultRow` owns that rule.
+    /// The agent's own options, the one it runs by default badged as such.
+    /// A default the page cannot point at gets a leading row of its own;
+    /// `ChatSelectorDefaultRow` owns that rule.
     private func optionPage(
         title: String,
         refreshesModels: Bool = false,
@@ -1831,9 +1829,8 @@ private struct ChatSessionSelector: View {
         selectedID: String?,
         select: @escaping (String?) -> Void
     ) -> some View {
-        let advertisedDefault = ChatSelectorDefaultRow.absorbingOption(
+        let advertisedDefault = ChatSelectorDefaultRow.defaultOption(
             defaultID: defaultID,
-            defaultName: defaultName,
             options: options.map { (id: $0.0, label: $0.1) }
         )
         let searchable = ChatSelectorOptionSearch.isSearchable(optionCount: options.count)
@@ -1900,8 +1897,8 @@ private struct ChatSessionSelector: View {
                     .frame(height: 320)
                     .onAppear {
                         // Open on the current choice, not the top of the list.
-                        if let selectedID {
-                            proxy.scrollTo(RowID.option(selectedID), anchor: .center)
+                        if let current = selectedID ?? advertisedDefault {
+                            proxy.scrollTo(RowID.option(current), anchor: .center)
                         }
                     }
                 }
@@ -1922,11 +1919,11 @@ private struct ChatSessionSelector: View {
                 optionRow(
                     label,
                     id: .option(id),
-                    // The collapsed-into row stands in for the one that was
-                    // dropped: it reads as selected while nothing is pinned, and
-                    // choosing it clears the pin rather than freezing today's
-                    // default id. Rows that did not absorb a default row keep
-                    // ordinary pin semantics.
+                    badgesDefault: id == advertisedDefault && ChatSelectorDefaultRow.badges(label: label),
+                    // The default's row stands for following the agent: it
+                    // reads as selected while nothing is pinned, and choosing
+                    // it clears the pin rather than freezing today's default
+                    // id. Every other row keeps ordinary pin semantics.
                     isSelected: id == advertisedDefault
                         ? selectedID == nil || selectedID == id
                         : selectedID == id
@@ -1959,6 +1956,7 @@ private struct ChatSessionSelector: View {
     private func optionRow(
         _ label: String,
         id: RowID,
+        badgesDefault: Bool = false,
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
@@ -1973,6 +1971,15 @@ private struct ChatSessionSelector: View {
                     .frame(width: 13)
                 Text(label)
                     .lineLimit(1)
+                if badgesDefault {
+                    Text("Default")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.quaternary, in: .capsule)
+                        .fixedSize()
+                }
                 Spacer(minLength: 0)
             }
             .rowHover(id, in: $hoveredRow)

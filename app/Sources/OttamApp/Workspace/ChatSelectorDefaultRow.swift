@@ -1,41 +1,41 @@
 import Foundation
 
-/// Whether a Model/Effort/Mode page in the composer's session selector shows
-/// its own "agent default" row, or lets one advertised option stand in for it.
+/// How a Model/Effort/Mode page in the composer's session selector offers
+/// "run whatever this agent defaults to".
 ///
-/// Split out of the view because the rule is not obvious and the view has no
-/// seam: deciding it here lets the collapse be tested without a rendered
-/// popover.
+/// The advertised option the agent runs by default stands for it, marked with
+/// a badge: it reads as selected while nothing is pinned, and choosing it
+/// clears the pin rather than freezing today's default id. Pinning today's
+/// default ahead of a change is therefore not offered; once the agent's
+/// default moves, the old option is an ordinary row and pins like one.
+/// Only a default the page cannot point at keeps a row of its own.
+///
+/// Split out of the view because the view has no seam: deciding it here lets
+/// the rule be tested without a rendered popover.
 enum ChatSelectorDefaultRow {
-    /// "Default" resolved to the value the engine actually runs, when known.
-    ///
-    /// A name that already says "default" is used as-is. That is what makes the
-    /// collapse necessary at all: Claude advertises a model literally named
-    /// "Default (recommended)", so the synthesized row and the option row for
-    /// it render the same string.
+    /// The label of the page's own default row, shown only when no advertised
+    /// option stands for the default: resolved to the value the engine runs
+    /// when known. A name that already says "default" is used as-is.
     static func label(_ name: String?) -> String {
         guard let name else { return "Default" }
         return name.localizedCaseInsensitiveContains("default") ? name : "Default — \(name)"
     }
 
-    /// The id of the option that reads exactly like the synthesized default row
-    /// and therefore replaces it, or `nil` when the page shows its own row.
-    ///
-    /// Matching on the id alone would collapse nearly every agent, since a
-    /// default is normally one of the advertised options — and that costs a
-    /// state the user can otherwise express, because pinning today's default so
-    /// it stays put is not the same as following whatever the agent switches
-    /// to. Only an identical label is a genuine duplicate: Codex's
-    /// "Default — GPT-5" above a "GPT-5" row reads as two distinct choices.
-    static func absorbingOption(
+    /// The id of the advertised option that stands for the agent's default, or
+    /// `nil` when the default is unknown or not advertised and the page shows
+    /// its own row instead.
+    static func defaultOption(
         defaultID: String?,
-        defaultName: String?,
         options: [(id: String, label: String)]
     ) -> String? {
-        guard let defaultID else { return nil }
-        let synthesized = label(defaultName)
-        return options.contains { $0.id == defaultID && $0.label == synthesized }
-            ? defaultID
-            : nil
+        guard let defaultID, options.contains(where: { $0.id == defaultID }) else { return nil }
+        return defaultID
+    }
+
+    /// Whether the default option's row carries a "Default" badge. Not when its
+    /// own name already says so: Claude advertises a model literally named
+    /// "Default (recommended)".
+    static func badges(label: String) -> Bool {
+        !label.localizedCaseInsensitiveContains("default")
     }
 }

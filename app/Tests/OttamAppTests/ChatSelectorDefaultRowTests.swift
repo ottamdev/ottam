@@ -15,66 +15,58 @@ struct ChatSelectorDefaultRowTests {
         #expect(ChatSelectorDefaultRow.label(nil) == "Default")
     }
 
-    /// Claude's shape: a literal `default` model whose display name already
-    /// reads "Default (recommended)". The synthesized row and the option row
-    /// render the same string, so the page must show one of them.
-    @Test("An option that reads identically absorbs the synthesized row")
-    func identicalLabelCollapses() {
-        let absorbed = ChatSelectorDefaultRow.absorbingOption(
-            defaultID: "default",
-            defaultName: "Default (recommended)",
-            options: [
-                (id: "default", label: "Default (recommended)"),
-                (id: "opus", label: "Opus (1M context)")
-            ]
-        )
-        #expect(absorbed == "default")
-    }
-
-    /// Codex's shape, and the reason the rule is not "is the default
-    /// advertised". "Default — GPT-5" above a "GPT-5" row are two distinct
-    /// choices: following the agent, or pinning the model it happens to run
-    /// today. Collapsing here would delete the second one.
-    @Test("An option carrying the default id but a different label keeps both rows")
-    func differingLabelKeepsBothRows() {
-        let absorbed = ChatSelectorDefaultRow.absorbingOption(
+    /// Codex's shape: the default is one of the advertised models, so its row
+    /// stands for the default instead of a separate row above the list.
+    @Test("An advertised default is its own option's row")
+    func advertisedDefaultIsItsOption() {
+        let option = ChatSelectorDefaultRow.defaultOption(
             defaultID: "gpt-5",
-            defaultName: "GPT-5",
             options: [
                 (id: "gpt-5", label: "GPT-5"),
                 (id: "gpt-5-codex", label: "GPT-5 Codex")
             ]
         )
-        #expect(absorbed == nil)
+        #expect(option == "gpt-5")
+        #expect(ChatSelectorDefaultRow.badges(label: "GPT-5"))
     }
 
-    @Test("A default the agent does not advertise keeps the synthesized row")
-    func unadvertisedDefaultKeepsSynthesizedRow() {
-        let absorbed = ChatSelectorDefaultRow.absorbingOption(
-            defaultID: "retired-model",
-            defaultName: "Default (recommended)",
-            options: [(id: "opus", label: "Default (recommended)")]
+    /// Claude's shape: a literal `default` model whose display name already
+    /// reads "Default (recommended)". It stands for the default, but a badge
+    /// would only repeat its name.
+    @Test("An option whose name says default stands for it without a badge")
+    func selfDescribingOptionIsUnbadged() {
+        let option = ChatSelectorDefaultRow.defaultOption(
+            defaultID: "default",
+            options: [
+                (id: "default", label: "Default (recommended)"),
+                (id: "opus", label: "Opus (1M context)")
+            ]
         )
-        #expect(absorbed == nil)
+        #expect(option == "default")
+        #expect(!ChatSelectorDefaultRow.badges(label: "Default (recommended)"))
     }
 
-    @Test("An agent that reports no default keeps the synthesized row")
-    func noDefaultKeepsSynthesizedRow() {
-        let absorbed = ChatSelectorDefaultRow.absorbingOption(
+    @Test("A default the agent does not advertise keeps a row of its own")
+    func unadvertisedDefaultKeepsOwnRow() {
+        let option = ChatSelectorDefaultRow.defaultOption(
+            defaultID: "retired-model",
+            options: [(id: "opus", label: "Opus")]
+        )
+        #expect(option == nil)
+    }
+
+    @Test("An agent that reports no default keeps a row of its own")
+    func noDefaultKeepsOwnRow() {
+        let option = ChatSelectorDefaultRow.defaultOption(
             defaultID: nil,
-            defaultName: nil,
             options: [(id: "default", label: "Default")]
         )
-        #expect(absorbed == nil)
+        #expect(option == nil)
     }
 
-    @Test("An agent with no options at all keeps the synthesized row")
-    func emptyOptionsKeepSynthesizedRow() {
-        let absorbed = ChatSelectorDefaultRow.absorbingOption(
-            defaultID: "default",
-            defaultName: "Default (recommended)",
-            options: []
-        )
-        #expect(absorbed == nil)
+    @Test("An agent with no options at all keeps a row of its own")
+    func emptyOptionsKeepOwnRow() {
+        let option = ChatSelectorDefaultRow.defaultOption(defaultID: "default", options: [])
+        #expect(option == nil)
     }
 }
