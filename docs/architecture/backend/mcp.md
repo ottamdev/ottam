@@ -276,8 +276,10 @@ lists none, the name is passed as given and a refusal fails the child instead.
 A `delegate` or `message_child` made in a turn core tracks is decided at one
 commit point, its last check before it writes anything: it is refused if that
 turn has stopped or ended by then, and goes through otherwise, even if the turn
-ends normally while it writes. Stop's cascade waits for one in flight, so no
-child starts after Stop; a normal turn end does not wait (decided 2026-12-20:
+ends normally while it writes. A call past that point when the user presses
+Stop can still start a child; Stop's cascade waits for the call and cancels
+that child's run, so no child keeps running after Stop. A normal turn end does
+not wait (decided 2026-12-20:
 turn end stays off the delegation lock). A call from work no run tracks, such
 as a background task or a continuation whose follow-up run has not opened, is
 not refused for that, because tool calls reach core apart from the ACP updates
