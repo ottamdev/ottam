@@ -4719,17 +4719,30 @@ public struct ConversationDeleteParams: Codable, Equatable, Sendable {
 public struct ConversationDeleteResult: Codable, Equatable, Sendable {
     public var conversationID: ConversationID
     public var harnessSessionCleanup: [HarnessSessionCleanup]
-    /// The worktree removed with the last conversation working in it.
-    public var worktree: WorktreeRemoval?
+    /// Every worktree removed with the last conversation working in it: the conversation's own, and with its children deleted, theirs. Always sent, empty included: the app requires it.
+    public var worktrees: [WorktreeRemoval]
 
     public init(
         conversationID: ConversationID,
         harnessSessionCleanup: [HarnessSessionCleanup],
-        worktree: WorktreeRemoval? = nil
+        worktrees: [WorktreeRemoval]
     ) {
         self.conversationID = conversationID
         self.harnessSessionCleanup = harnessSessionCleanup
-        self.worktree = worktree
+        self.worktrees = worktrees
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case conversationID
+        case harnessSessionCleanup
+        case worktrees
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        conversationID = try container.decode(ConversationID.self, forKey: .conversationID)
+        harnessSessionCleanup = try container.decode([HarnessSessionCleanup].self, forKey: .harnessSessionCleanup)
+        worktrees = try container.decodeIfPresent([WorktreeRemoval].self, forKey: .worktrees) ?? []
     }
 }
 

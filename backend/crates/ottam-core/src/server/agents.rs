@@ -534,6 +534,11 @@ impl AgentRuntimeBridge {
         self.conversation.cancel_conversations_runs(conversations).await;
     }
 
+    /// Whether a run of the conversation is under way.
+    pub(super) async fn is_conversation_working(&self, conversation: &ConversationID) -> bool {
+        self.conversation.has_active_run(conversation).await
+    }
+
     #[cfg(test)]
     async fn reserve_followup_launch(
         &self,
