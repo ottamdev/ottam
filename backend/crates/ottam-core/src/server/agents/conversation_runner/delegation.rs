@@ -2770,8 +2770,10 @@ impl ConversationRunCoordinator {
         automatic: bool,
     ) -> Result<ConversationRunSummary, CoreError> {
         let (root, project_id) = Self::run_root(chat, parent).await?;
-        // Early, so a refused delivery posts nothing; the start checks again.
-        drop(StartingRun::begin(&self.delegation, &root)?);
+        // Held from before the delivery is posted until its run is
+        // registered, so a removal cannot mark the folder in between: a
+        // refused delivery posts nothing.
+        let _starting = StartingRun::begin(&self.delegation, &root)?;
         let detail = chat.conversation_detail(parent).await?;
         let latest = detail
             .latest_run_page
@@ -2823,6 +2825,24 @@ impl ConversationRunCoordinator {
             Err(error) => {
                 if carried {
                     self.uncarry_notes(chat, &input.run_input_id).await;
+                }
+                // The notes wait again, so their unstarted delivery must
+                // not stay startable by its id, nor hold up later sends.
+                let pending = chat
+                    .run_input(parent, &input.run_input_id)
+                    .await
+                    .is_ok_and(|input| input.status == ottam_protocol::RunInputStatus::Pending);
+                if pending {
+                    if let Err(failure) = chat
+                        .mark_input_failed(
+                            parent,
+                            &input.run_input_id,
+                            format!("the delivery did not start: {}", error.message),
+                        )
+                        .await
+                    {
+                        tracing::warn!(kind = failure.kind, "unstarted delivery left pending");
+                    }
                 }
                 return Err(error);
             }

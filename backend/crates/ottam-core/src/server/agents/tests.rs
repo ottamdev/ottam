@@ -9936,6 +9936,69 @@ async fn an_uncertain_send_holds_a_deferred_report_too() {
     assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
 }
 
+/// A delivery whose run is refused at its start leaves no input to start
+/// by its id: the notes wait again, and its input has failed.
+#[tokio::test]
+async fn a_refused_delivery_leaves_no_pending_input() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    assert!(harness.wait_for_notes(1).await[0].waits_for_user);
+    // An uncertain send blocks new runs until the user resolves it.
+    harness
+        .adapter()
+        .vanish_after_send
+        .store(true, Ordering::Relaxed);
+    harness.user_run(&parent, "Lost on the way").await;
+
+    let continued = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match harness
+                .bridge
+                .continue_delegation(&harness.env.chat, &parent)
+                .await
+            {
+                Err(error) if error.kind == "conversationBusy" => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                other => break other,
+            }
+        }
+    })
+    .await
+    .expect("the parent goes idle");
+    let inputs = harness
+        .env
+        .chat
+        .list_run_inputs(&parent, Some(100), None)
+        .await
+        .expect("reads inputs")
+        .run_inputs;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert_eq!(
+        continued.map(|_| ()).map_err(|error| error.kind),
+        Err("deliveryUnresolved")
+    );
+    assert!(
+        inputs
+            .iter()
+            .all(|input| input.status != RunInputStatus::Pending),
+        "{inputs:#?}"
+    );
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+}
+
 /// A retry of a refused delivery sends its text again, so it writes no
 /// second copy of the notes that text already holds.
 #[tokio::test]
