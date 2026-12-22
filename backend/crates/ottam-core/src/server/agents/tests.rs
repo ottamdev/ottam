@@ -354,6 +354,7 @@ impl ChatEnv {
                     attachment_ids: Vec::new(),
                 }),
                 None,
+                None,
             )
             .await
             .expect("creates conversation");
@@ -10369,6 +10370,7 @@ async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
                 attachment_ids: Vec::new(),
             }),
             parent_worktree,
+            None,
         )
         .await
         .expect("creates the parent");
@@ -10643,6 +10645,45 @@ async fn a_worktree_delegation_needs_a_git_project() {
         .expect_err("refused");
     assert!(error.contains("does not work in a git project"), "{error}");
     assert!(harness.child_ids().await.is_empty());
+    harness.bridge.shutdown().await;
+}
+
+/// A child that cannot be linked to its parent is not created either: no
+/// top-level conversation is left holding its worktree.
+#[tokio::test]
+async fn a_child_that_cannot_be_linked_leaves_nothing_behind() {
+    use crate::storage::schema::conversations;
+    use diesel::connection::SimpleConnection;
+    use diesel::prelude::*;
+
+    let fixture = worktree_delegation(ParentAt::Primary).await;
+    let harness = &fixture.harness;
+    harness
+        .env
+        .database
+        .run("test.refuseLinks", |connection| {
+            connection.batch_execute(
+                "CREATE TRIGGER refuse_links BEFORE UPDATE OF parent_conversation_id \
+                 ON conversations BEGIN SELECT RAISE(ABORT, 'no links'); END;",
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("adds the trigger");
+    fixture
+        .delegate("Fix the README", true)
+        .await
+        .expect_err("the link is refused");
+    let recorded: i64 = harness
+        .env
+        .database
+        .run("test.countConversations", |connection| {
+            Ok(conversations::table.count().get_result(connection)?)
+        })
+        .await
+        .expect("counts conversations");
+    assert_eq!(recorded, 1, "only the parent");
+    assert_eq!(fixture.worktree_branches(), Vec::<String>::new());
     harness.bridge.shutdown().await;
 }
 

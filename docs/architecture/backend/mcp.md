@@ -280,6 +280,9 @@ tasks share (2026-12-13).
   (`WorktreeHost`), and a full lane refuses rather than queues. A removal goes
   through the dispatcher (`WorktreeCommand`), which owns the terminals and
   cached roots `worktree.remove` closes.
+- A child is linked to its parent in the transaction that creates it. If that
+  fails, or the parent's turn stops during the checkout, no child starts and
+  the checkout is discarded.
 - A child's report and `list_children` name its branch, folder, commits since
   the cut and uncommitted files, or say the state is unknown, so the parent
   can merge without guessing (2026-12-13).

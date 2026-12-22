@@ -1003,3 +1003,73 @@ fn worktree_review_targets_follow_its_recorded_base() {
     assert!(primary["detachedHead"].is_string(), "{primary}");
     core.shutdown();
 }
+
+/// Stopping the parent while git checks a delegated worktree out starts no
+/// child and takes the checkout down.
+#[cfg(unix)]
+#[test]
+fn stopping_a_turn_mid_checkout_discards_the_delegated_worktree() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = GitRepoFixture::init();
+    repo.commit_empty("initial");
+    let signals = TempDir::new().expect("signals");
+    let started = signals.path().join("started");
+    let release = signals.path().join("release");
+    let hook = repo.path().join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+            started.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = TempDir::new().expect("OTTAM_HOME");
+    let runtime = FakeAcpRuntime::new();
+    let mut core = CoreProcess::new_in_home_with_env(home.path(), runtime.environment());
+    core.initialize();
+    let opened = core.open_path(repo.path());
+    let project_id = opened["project"]["projectID"].as_str().unwrap().to_string();
+    let workspace_id = core.workspace_id(&project_id);
+    let parent = core.create_conversation(&project_id, Some("Parent"), Some("Delegate it"));
+    let input_id = first_input_id(&parent);
+    let parent = parent["conversation"]["conversationID"].as_str().unwrap().to_string();
+    runtime.set_next_mcp_call(
+        "ottam",
+        "delegate",
+        json!({"title": "Slow", "prompt": "Slow", "worktree": true}),
+    );
+    let run = core.start_conversation_run(&project_id, &parent, "codex", &input_id);
+    let run_id = run["run"]["runID"].as_str().unwrap().to_string();
+    let wait_until = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_until("the checkout never started", &|| started.exists());
+    let (stopped, _) = core.send_for_id(
+        json!({
+            "id": 113,
+            "method": "conversation.cancelRun",
+            "params": {"workspaceID": workspace_id, "conversationID": parent, "runID": run_id}
+        }),
+        json!(113),
+    );
+    assert_success_response(&stopped, &json!(113));
+    core.wait_for_run_status(&workspace_id, &parent, &run_id, &["canceled"]);
+    std::fs::write(&release, "").unwrap();
+
+    wait_until("the checkout was not discarded", &|| {
+        repo.git(["branch", "--list", "ottam/*"]).trim().is_empty()
+    });
+    assert_eq!(repo.git(["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
+    let conversations = core.list_conversations(&project_id);
+    assert_eq!(conversations.as_array().unwrap().len(), 1, "only the parent: {conversations}");
+    core.shutdown();
+}

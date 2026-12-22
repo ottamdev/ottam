@@ -164,6 +164,29 @@ struct ConversationSwitchCacheTests {
         #expect(model.transcriptCache.session(for: first)?.needsResync == true, "leaving early does not lose it")
     }
 
+    /// Core's list can arrive without the open conversation before the delete
+    /// that removed it returns.
+    @Test("a list without the open conversation lands on an empty New Chat")
+    func openConversationLeavesTheList() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let data = try Data(contentsOf: root.appendingPathComponent("backend/crates/ottam-protocol/fixtures/conversation-get-response.json"))
+        let detail = try JSONDecoder().decode(ProtocolResponse<ConversationGetResult>.self, from: data).result!.conversation
+        let backend = DiffReviewModel(client: OttamCoreProcessClient(executableURL: URL(fileURLWithPath: "/nonexistent/ottam-core")))
+        let model = ChatWorkspaceModel(transcriptCache: ConversationTranscriptCache(policy: .init()))
+        model.select(detail.conversation.conversationID, backend: backend)
+        model.applyLoadedDetail(detail, transcript: .success(page([TranscriptFixture.item("one")])))
+
+        model.apply(conversations: [detail.summary])
+        #expect(model.selectedDetail == detail, "a listed conversation stays open")
+
+        model.apply(conversations: [])
+        #expect(model.selectedConversationID == nil)
+        #expect(model.selectedDetail == nil)
+        #expect(model.transcriptStore.conversationID == nil)
+        #expect(!model.isLoadingDetail)
+    }
+
     // MARK: Renderer
 
     private let longSource = (0..<80).map {

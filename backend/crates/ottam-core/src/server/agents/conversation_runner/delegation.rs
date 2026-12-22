@@ -20,7 +20,7 @@ use crate::core_error::CoreError;
 use crate::mcp::{OttamTools, DelegateRequest, DelegationTargets, McpCaller};
 use crate::server::attention::{Ended, Settle};
 use crate::server::chat::{
-    ChatService, ChildLink, DelegatedChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
+    ChatService, ChildLink, DelegatedChild, NewChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
     HISTORY_MAX_ENTRIES,
 };
 use crate::server::chat::NewWorktreeSource;
@@ -68,6 +68,9 @@ const CHOICES_WAIT: Duration = Duration::from_secs(20);
 const LISTED_MODELS: usize = 60;
 /// How long shutdown waits for stopped children's notes.
 const RUN_END_GRACE: Duration = Duration::from_secs(2);
+/// What a `delegate` call hears when its turn stopped before the child began.
+const TURN_ENDED: &str =
+    "Your turn ended before the delegated agent started, so nothing was started.";
 /// The longest task title kept.
 const TITLE_CHARS: usize = 60;
 /// How much of a child's latest report `list_children` quotes.
@@ -955,14 +958,13 @@ impl ConversationRunCoordinator {
         // Outside the lock: reading an agent's choices may wait on a probe.
         let target = self.delegation_target(&chat, &caller, &request).await?;
         let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
-        // A turn stopped while a probe ran has no one to start a child for,
-        // and `stop_children` could not see this one.
-        if target.probed && calling_run.is_some() && self.callers_run(&caller).await != calling_run
-        {
-            return Err(
-                "Your turn ended before the delegated agent started, so nothing was started."
-                    .to_owned(),
-            );
+        // A turn stopped while a probe or a checkout ran has no one to start
+        // a child for, and `stop_children` could not see this one.
+        let turn_ended = || async {
+            calling_run.is_some() && self.callers_run(&caller).await != calling_run
+        };
+        if target.probed && turn_ended().await {
+            return Err(TURN_ENDED.to_owned());
         }
         let DelegateRequest {
             title,
@@ -1032,7 +1034,12 @@ impl ConversationRunCoordinator {
         // Last before the child is recorded, so a refusal above leaves no
         // checkout to undo.
         let checkout = if isolated {
-            Some(self.child_checkout(&caller, &root, &task_name).await?)
+            let (host, held) = self.child_checkout(&caller, &root, &task_name).await?;
+            if turn_ended().await {
+                host.discard(held).await;
+                return Err(TURN_ENDED.to_owned());
+            }
+            Some((host, held))
         } else {
             None
         };
@@ -1047,13 +1054,30 @@ impl ConversationRunCoordinator {
             instructions: target.instructions.clone(),
             started_by_engine_id: Some(EngineID(caller.agent_id.0.clone())),
         };
+        let title = format!("{}: {}", target.name, task.title);
+        let child = NewChild {
+            link: ChildLink {
+                parent: parent.clone(),
+                agent_name: target.name.clone(),
+                task_title: task.title.clone(),
+                delegation_key: delegation_key(&prompt),
+                always_allow_tool_actions: approves,
+                avatar_seed: target.avatar_seed,
+                named_agent_id: target.named_agent_id.clone(),
+                // The turn that called `delegate`, so clients can show the
+                // child there even when the agent's transcript does not name
+                // the call.
+                from_run: self.active_run_id(&parent).await,
+            },
+            task,
+        };
         // Without `worktree` the child works where its parent does, a
         // worktree included; with it, in a new worktree of its own.
         let created = chat
             .create_conversation(
                 selection,
                 Vec::new(),
-                Some(format!("{}: {}", target.name, task.title)),
+                Some(title),
                 Some(ConversationInitialMessage {
                     body,
                     idempotency_key: uuid::Uuid::now_v7().to_string(),
@@ -1063,6 +1087,7 @@ impl ConversationRunCoordinator {
                     canonical_path: held.created.canonical_path.clone(),
                     worktree: held.created.worktree.clone(),
                 }),
+                Some(child),
             )
             .await;
         let created = match (created, checkout) {
@@ -1078,25 +1103,6 @@ impl ConversationRunCoordinator {
         let input = created
             .initial_input
             .ok_or("the delegated conversation has no first message")?;
-        // The turn that called `delegate`, so clients can show the child
-        // there even when the agent's transcript does not name the call.
-        let from_run = self.active_run_id(&parent).await;
-        chat.mark_delegated(
-            &child,
-            ChildLink {
-                parent: parent.clone(),
-                agent_name: target.name.clone(),
-                task_title: task.title.clone(),
-                delegation_key: delegation_key(&prompt),
-                always_allow_tool_actions: approves,
-                avatar_seed: target.avatar_seed,
-                named_agent_id: target.named_agent_id.clone(),
-                from_run,
-            },
-            Some((input.message_id.clone(), task)),
-        )
-        .await
-        .map_err(|error| error.message)?;
         self.notify_list_changed(&caller.workspace_id);
         let started = match Self::run_root(&chat, &child).await {
             Ok((root, project_id)) => {

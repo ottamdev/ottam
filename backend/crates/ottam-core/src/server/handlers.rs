@@ -623,6 +623,7 @@ impl AgentServer {
                     params.title,
                     params.message,
                     None,
+                    None,
                 )
                 .await
             {

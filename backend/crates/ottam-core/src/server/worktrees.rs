@@ -787,6 +787,7 @@ impl AgentServer {
                         canonical_path: created.canonical_path.clone(),
                         worktree: created.worktree.clone(),
                     }),
+                    None,
                 )
                 .await;
             match recorded {
