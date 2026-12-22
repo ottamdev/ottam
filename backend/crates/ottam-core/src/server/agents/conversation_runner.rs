@@ -2640,11 +2640,7 @@ impl ConversationRunCoordinator {
         completion: ConversationRunCompletion,
         finished: &CancellationToken,
     ) {
-        let unsent = !matches!(
-            completion,
-            ConversationRunCompletion::PromptFinished { reached: true, .. }
-        );
-        self.settle_carried_notes(context, unsent).await;
+        self.settle_carried_notes(context, notes_unread(&completion)).await;
         match completion {
             ConversationRunCompletion::CancelledBeforeBinding => {
                 self.mark_context_input_failed(context, "runCanceled").await;
@@ -3889,6 +3885,23 @@ fn prompt_reached_agent(result: &Result<HarnessStopReason, HarnessError>, sent: 
         Ok(HarnessStopReason::Cancelled) => sent,
         Ok(_) => true,
         Err(error) => error.delivery.may_have_reached(),
+    }
+}
+
+/// Whether the notes a run carried should wait for the user again, by what
+/// the harness said of its prompt. Not taken (`Refused`, `Unsupported`, or a
+/// stop before sending): put back. Taken (`Delivered`, `Detached`, or a turn
+/// that ran): delivered. `Uncertain`: put back too, held, since losing a
+/// note is worse than the user seeing it twice; never redelivered
+/// automatically.
+fn notes_unread(completion: &ConversationRunCompletion) -> bool {
+    match completion {
+        ConversationRunCompletion::PromptFinished { reached: false, .. } => true,
+        ConversationRunCompletion::PromptFinished {
+            result: Err(error), ..
+        } => error.delivery == Delivery::Uncertain,
+        ConversationRunCompletion::PromptFinished { .. } => false,
+        _ => true,
     }
 }
 

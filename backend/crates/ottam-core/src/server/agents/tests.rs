@@ -9849,6 +9849,59 @@ async fn notes_a_stopped_user_message_carried_reach_the_next_one() {
     harness.bridge.shutdown().await;
 }
 
+/// A prompt the harness may have taken (`Uncertain`) leaves the notes it
+/// carried held for the user; one it says it took (`Delivered`) keeps them
+/// delivered.
+#[tokio::test]
+async fn notes_wait_for_the_user_after_an_uncertain_send_only() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    assert!(harness.wait_for_notes(1).await[0].waits_for_user);
+
+    harness
+        .adapter()
+        .vanish_after_send
+        .store(true, Ordering::Relaxed);
+    harness.user_run(&parent, "Lost on the way").await;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+    harness.bridge.shutdown().await;
+
+    // A send left uncertain blocks new work until the user resolves it, so
+    // the delivered case starts over.
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    assert!(harness.wait_for_notes(1).await[0].waits_for_user);
+    // A turn report proves the agent took it.
+    harness.user_run(&parent, "typed-terminal").await;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    assert!(waiting.is_empty(), "{waiting:#?}");
+    harness.bridge.shutdown().await;
+}
+
 /// A repeated start of a user's message that fails leaves the notes the
 /// first start carries with it: they come back only when that run stops.
 #[tokio::test]
