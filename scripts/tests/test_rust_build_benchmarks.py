@@ -358,7 +358,8 @@ class SummarizerTests(unittest.TestCase):
 class DriverTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary.name)
+        # Resolved, because git reports the canonical path (/var -> /private/var on macOS).
+        self.root = Path(self.temporary.name).resolve()
         self.repo = self.root / "repo"
         scripts = self.repo / "scripts/performance"
         scripts.mkdir(parents=True)
