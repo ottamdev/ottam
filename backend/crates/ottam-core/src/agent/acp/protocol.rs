@@ -1,9 +1,9 @@
-use super::super::types::{
-    AgentDefinition, AsyncTaskUpdate, HarnessAuthMethod, HarnessAuthMethodKind,
+use super::features::{air_capabilities, client_supports, AcpFeature};
+use crate::agent::{
+    AgentDefinition, AsyncTaskUpdate, Delivery, HarnessAuthMethod, HarnessAuthMethodKind,
     HarnessAuthTerminalCommand, HarnessError, HarnessErrorKind, HarnessPermissionOutcome,
     HarnessPrompt, HarnessSessionId, HarnessStopReason, HarnessUpdateKind,
 };
-use super::features::{air_capabilities, client_supports, AcpFeature};
 use crate::diagnostics::{dropped_paths, record_unhandled, shape};
 use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthMethodTerminal, ClientCapabilities, ContentBlock,
@@ -625,14 +625,23 @@ fn is_refresh_lock_contention(error: &agent_client_protocol::Error) -> bool {
     tagged || error.message.contains(REFRESH_LOCK_PHRASE)
 }
 
+/// Set on a blocked refresh rebuilt from a turn's report when the turn's
+/// usage shows the model never ran, so nothing the prompt asked for did.
+const BEFORE_WORK: &str = "ottamBeforeWork";
+
 /// A turn that ended in a blocked refresh, as the tagged error the adapter
 /// sends when AIR failures aren't negotiated. With them, claude-agent-acp
 /// ends the turn `end_turn` with a `provider_error` failure titled with the
 /// CLI's text, which would otherwise reach the user verbatim, both as the
 /// run's error and as the session's last report.
+///
+/// The report comes after the agent took the prompt, and a refresh can block
+/// any model request of the turn, after tools ran. `model_ran` is false only
+/// when the turn reported zero tokens: then the prompt may be sent again.
 pub(super) fn refresh_lock_turn(
     reason: StopReason,
     signal: Option<&ottam_protocol::ConversationSessionSignal>,
+    model_ran: bool,
 ) -> Option<agent_client_protocol::Error> {
     let blocked = reason != StopReason::Cancelled
         && signal
@@ -642,9 +651,30 @@ pub(super) fn refresh_lock_turn(
             });
     blocked.then(|| {
         let mut error = agent_client_protocol::Error::from(ErrorCode::INTERNAL_ERROR);
-        error.data = Some(serde_json::json!({ "errorKind": REFRESH_LOCK_ERROR_KIND }));
+        error.data = Some(serde_json::json!({
+            "errorKind": REFRESH_LOCK_ERROR_KIND,
+            BEFORE_WORK: !model_ran,
+        }));
         error
     })
+}
+
+/// claude-agent-acp's answer to a prompt for a session whose query already
+/// ended, given before the prompt is queued, or to a queued prompt that never
+/// started (`v1/acp-agent.js` `SESSION_ENDED_MESSAGE` in 0.118.1).
+const CLAUDE_SESSION_ENDED: &str = "The Claude Agent session has ended.";
+
+/// Answers that prove the agent never took the prompt, whatever its kind.
+fn refused_before_queueing(error: &agent_client_protocol::Error) -> bool {
+    // ACP's session-not-found shape: `-32002` with `data.sessionId`.
+    let session_not_found = error.code == ErrorCode::RESOURCE_NOT_FOUND
+        && error
+            .data
+            .as_ref()
+            .is_some_and(|data| data.get("sessionId").is_some());
+    let session_ended =
+        error.code == ErrorCode::INTERNAL_ERROR && error.message.contains(CLAUDE_SESSION_ENDED);
+    session_not_found || session_ended
 }
 
 /// Ottam's message on a blocked-refresh failure the adapter publishes
@@ -738,10 +768,51 @@ pub(super) async fn prompt_content_blocks(
 
 pub(super) fn map_prompt_execution_error(error: &agent_client_protocol::Error) -> HarnessError {
     let mapped = map_acp_error(error);
-    if mapped.kind == HarnessErrorKind::Protocol {
+    let mapped = if mapped.kind == HarnessErrorKind::Protocol {
         HarnessError::new(HarnessErrorKind::PromptExecution, mapped.message)
     } else {
         mapped
+    };
+    let delivery = input_error_delivery(error, &mapped);
+    mapped.with_delivery(delivery)
+}
+
+/// Whether an error answering a request that carried the user's input (a
+/// prompt or a steer) proves the agent never took it. Only answers that come
+/// before any work do: a request the protocol layer rejected, a session the
+/// agent does not hold, a busy session, a sign-in the agent asks for first,
+/// or a blocked refresh in a turn whose model never ran. Anything else,
+/// including a reply Core could not decode, can follow tool actions, so it is
+/// uncertain: resending could run the same instruction twice.
+pub(super) fn input_error_delivery(
+    error: &agent_client_protocol::Error,
+    mapped: &HarnessError,
+) -> Delivery {
+    if matches!(
+        mapped.kind,
+        HarnessErrorKind::SteeringUnsupported | HarnessErrorKind::Unsupported
+    ) {
+        return Delivery::Unsupported;
+    }
+    let refresh_before_work = mapped.kind == HarnessErrorKind::AuthRefreshBusy
+        && error
+            .data
+            .as_ref()
+            .and_then(|data| data.get(BEFORE_WORK))
+            .and_then(Value::as_bool)
+            == Some(true);
+    let refused_before_work = matches!(
+        error.code,
+        ErrorCode::METHOD_NOT_FOUND | ErrorCode::INVALID_PARAMS | ErrorCode::INVALID_REQUEST
+    ) || matches!(
+        mapped.kind,
+        HarnessErrorKind::AuthRequired | HarnessErrorKind::RemoteSessionBusy
+    ) || refresh_before_work
+        || refused_before_queueing(error);
+    if refused_before_work {
+        Delivery::Refused
+    } else {
+        Delivery::Uncertain
     }
 }
 
@@ -758,17 +829,16 @@ pub(super) fn map_observed_prompt(
                 .as_ref()
                 .is_some_and(|failure| failure.revision.is_some() && failure.severity == "error")
         }) {
-            let mut error = HarnessError::new(
-                HarnessErrorKind::PromptExecution,
-                signal
-                    .failure
-                    .as_ref()
-                    .expect("terminal failure")
-                    .message
-                    .clone(),
+            let message = signal
+                .failure
+                .as_ref()
+                .expect("terminal failure")
+                .message
+                .clone();
+            return Err(
+                HarnessError::new(HarnessErrorKind::PromptExecution, message)
+                    .with_terminal_signal(signal),
             );
-            error.terminal_signal = Some(Box::new(signal));
-            return Err(error);
         }
     }
     Ok(map_stop_reason(reason))
@@ -1044,6 +1114,95 @@ mod tests {
         );
     }
 
+    /// An error answering a prompt or steer refuses the input only when it
+    /// comes before any work. Anything else, a reply Core could not decode
+    /// included, may follow tool actions.
+    #[test]
+    fn only_errors_before_any_work_refuse_the_input() {
+        use crate::agent::Delivery;
+        let delivery = |error: agent_client_protocol::Error| {
+            (
+                map_prompt_execution_error(&error).delivery,
+                super::super::steering::map_steer_error(&error).delivery,
+            )
+        };
+        for code in [
+            ErrorCode::INTERNAL_ERROR,
+            ErrorCode::PARSE_ERROR,
+            ErrorCode::REQUEST_CANCELLED,
+        ] {
+            assert_eq!(
+                delivery(agent_client_protocol::Error::from(code)),
+                (Delivery::Uncertain, Delivery::Uncertain),
+                "{code:?}"
+            );
+        }
+        assert_eq!(
+            delivery(agent_client_protocol::Error::from(
+                ErrorCode::INVALID_PARAMS
+            )),
+            (Delivery::Refused, Delivery::Refused)
+        );
+        assert_eq!(
+            delivery(agent_client_protocol::Error::from(
+                ErrorCode::METHOD_NOT_FOUND
+            )),
+            (Delivery::Refused, Delivery::Unsupported)
+        );
+        assert_eq!(
+            delivery(agent_client_protocol::Error::from(ErrorCode::AUTH_REQUIRED)),
+            (Delivery::Refused, Delivery::Refused)
+        );
+        let mut busy = agent_client_protocol::Error::from(ErrorCode::from(SESSION_BUSY_ERROR_CODE));
+        busy.data = Some(serde_json::json!({"reason": "session_busy"}));
+        assert_eq!(delivery(busy).0, Delivery::Refused);
+        // A tagged blocked refresh says nothing about when in the turn it hit.
+        let mut lock = internal_error_with_kind("oauth_refresh_lock_timeout");
+        lock.message = "Failed to refresh OAuth token".to_string();
+        assert_eq!(delivery(lock).0, Delivery::Uncertain);
+    }
+
+    /// What claude-agent-acp 0.118.1 answers before it queues a prompt
+    /// (`startTurn` in `v1/acp-agent.js`), in the SDK's shapes: an unknown
+    /// session (`RequestError.sessionNotFound`) and one whose query ended
+    /// (`RequestError.internalError(undefined, SESSION_ENDED_MESSAGE)`).
+    #[test]
+    fn claude_refusals_before_queueing_are_refused() {
+        use crate::agent::Delivery;
+        let not_found: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32002,
+            "message": "Resource not found",
+            "data": {"sessionId": "0b7f1c52-session"},
+        }))
+        .unwrap();
+        let ended: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error: The Claude Agent session has ended. \
+                        Please start a new session.",
+        }))
+        .unwrap();
+        for error in [not_found, ended] {
+            assert_eq!(
+                map_prompt_execution_error(&error).delivery,
+                Delivery::Refused,
+                "{error:?}"
+            );
+            assert_eq!(
+                super::super::steering::map_steer_error(&error).delivery,
+                Delivery::Refused
+            );
+        }
+        // Another resource, or another internal error, stays uncertain.
+        let other: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32002, "message": "Resource not found: file:///x", "data": {"uri": "file:///x"},
+        }))
+        .unwrap();
+        assert_eq!(
+            map_prompt_execution_error(&other).delivery,
+            Delivery::Uncertain
+        );
+    }
+
     /// The kind has to survive the prompt path: a refresh can be triggered by
     /// a turn as easily as by `session/new`, and `PromptExecution` would put
     /// the failure back in the agent's mouth.
@@ -1073,16 +1232,24 @@ mod tests {
             },
         }}}});
         let signal = crate::agent::metadata::session_signal(&response);
-        let error = refresh_lock_turn(StopReason::EndTurn, signal.as_ref()).unwrap();
+        let error = refresh_lock_turn(StopReason::EndTurn, signal.as_ref(), true).unwrap();
         let mapped = map_prompt_execution_error(&error);
         assert_eq!(mapped.kind, HarnessErrorKind::AuthRefreshBusy);
         assert_eq!(mapped.message, REFRESH_LOCK_MESSAGE);
         assert!(mapped.terminal_signal.is_none(), "the CLI's text is not the last report");
-        assert!(refresh_lock_turn(StopReason::Cancelled, signal.as_ref()).is_none());
+        // The report came after the agent took the prompt: once the model has
+        // run, tools may have too, so the prompt must not go out again.
+        assert_eq!(mapped.delivery, crate::agent::Delivery::Uncertain);
+        let before_work = refresh_lock_turn(StopReason::EndTurn, signal.as_ref(), false).unwrap();
+        assert_eq!(
+            map_prompt_execution_error(&before_work).delivery,
+            crate::agent::Delivery::Refused
+        );
+        assert!(refresh_lock_turn(StopReason::Cancelled, signal.as_ref(), true).is_none());
         let fixtures: Vec<Value> =
             serde_json::from_str(include_str!("../fixtures/session-signals.json")).unwrap();
         let other = crate::agent::metadata::session_signal(&fixtures[5]);
-        assert!(refresh_lock_turn(StopReason::EndTurn, other.as_ref()).is_none());
+        assert!(refresh_lock_turn(StopReason::EndTurn, other.as_ref(), true).is_none());
         // Published outside a turn, it is reworded rather than dropped.
         let mut published = signal.unwrap();
         reword_refresh_lock_failure(&mut published);

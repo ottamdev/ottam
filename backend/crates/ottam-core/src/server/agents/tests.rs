@@ -176,7 +176,7 @@ fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
         }),
         ..AgentDefinition::for_test("claude")
     };
-    let cached: std::collections::BTreeMap<AcpFeature, bool> =
+    let cached: crate::agent::ProviderFeatures =
         [(AcpFeature::LoadSession, true)].into_iter().collect();
     let row = |summary: &ottam_protocol::AgentSummary, feature: &str| {
         summary
@@ -536,7 +536,12 @@ impl FakeFactory {
 }
 
 impl AdapterFactory for FakeFactory {
-    fn create(&self, definition: AgentDefinition, generation: u64) -> Arc<dyn HarnessAdapter> {
+    fn create(
+        &self,
+        definition: AgentDefinition,
+        generation: u64,
+        _services: crate::agent::AdapterServices,
+    ) -> Arc<dyn HarnessAdapter> {
         let adapter = Arc::new(FakeConversationAdapter {
             pause_release: Arc::clone(&self.pause_release),
             ..FakeConversationAdapter::new(
@@ -581,6 +586,8 @@ struct FakeConversationAdapter {
     new_session_cwds: StdMutex<Vec<PathBuf>>,
     fail_loads: AtomicBool,
     vanish_next_prompt: AtomicBool,
+    /// Lose the session after sending the next prompt, unsure it was taken.
+    vanish_after_send: AtomicBool,
     /// Prompts to reject as busy before taking one, as oh-my-pi does.
     busy_prompts: AtomicU64,
     /// Prompts to fail as a refresh blocked by a lock, abandoned in this home
@@ -648,6 +655,7 @@ impl FakeConversationAdapter {
             new_session_cwds: StdMutex::new(Vec::new()),
             fail_loads: AtomicBool::new(false),
             vanish_next_prompt: AtomicBool::new(false),
+            vanish_after_send: AtomicBool::new(false),
             busy_prompts: AtomicU64::new(0),
             refresh_busy_prompts: AtomicU64::new(0),
             abandon_refresh_in: StdMutex::new(None),
@@ -1063,6 +1071,14 @@ impl HarnessAdapter for FakeConversationAdapter {
                     "simulated adapter restart race",
                 ));
             }
+            if self.vanish_after_send.swap(false, Ordering::Relaxed) {
+                self.forget_sessions();
+                return Err(HarnessError::new(
+                    HarnessErrorKind::SessionNotFound,
+                    "simulated session loss after send",
+                )
+                .with_delivery(crate::agent::Delivery::Uncertain));
+            }
             if prompt.contains("panic") {
                 panic!("simulated Chat adapter panic");
             }
@@ -1096,12 +1112,11 @@ impl HarnessAdapter for FakeConversationAdapter {
                         .unwrap();
                 let mut signal = crate::agent::metadata::session_signal(&fixtures[5]).unwrap();
                 signal.session_id = session_id.0;
-                let mut error = HarnessError::new(
+                return Err(HarnessError::new(
                     HarnessErrorKind::PromptExecution,
                     "Provider temporarily unavailable",
-                );
-                error.terminal_signal = Some(Box::new(signal));
-                return Err(error);
+                )
+                .with_terminal_signal(signal));
             }
             if prompt.contains("shutdown-partial") {
                 let _ = self.updates_tx.send(HarnessUpdate {
@@ -1267,19 +1282,24 @@ impl HarnessAdapter for FakeConversationAdapter {
                         update,
                     });
                 }
-                return Err(HarnessError {
-                    detached_turn: true,
-                    ..HarnessError::new(
-                        HarnessErrorKind::PromptExecution,
-                        "simulated detached steer turn",
-                    )
-                });
+                return Err(HarnessError::new(
+                    HarnessErrorKind::PromptExecution,
+                    "simulated detached steer turn",
+                )
+                .with_delivery(crate::agent::Delivery::Detached));
             }
             if prompt.contains("transport-error") {
                 return Err(HarnessError::new(
                     HarnessErrorKind::AdapterExited,
                     "simulated transport failure after send",
                 ));
+            }
+            if prompt.contains("delivered-steer-failure") {
+                return Err(HarnessError::new(
+                    HarnessErrorKind::PromptExecution,
+                    "simulated turn failure after the steer was taken",
+                )
+                .with_delivery(crate::agent::Delivery::Delivered));
             }
             if prompt.contains("reject-steer") {
                 return Err(HarnessError::new(
@@ -4349,6 +4369,22 @@ async fn continued_prompt_recovers_when_the_session_vanished_in_flight() {
     harness.bridge.shutdown().await;
 }
 
+/// A session lost after the prompt went out may hold it, so the run fails
+/// instead of sending the prompt again on another session.
+#[tokio::test]
+async fn a_session_lost_after_an_uncertain_send_is_not_prompted_again() {
+    let harness = continuity_harness("conversation_vanish_uncertain", FakeFactory::new(true)).await;
+    harness.run_to_terminal("codex").await;
+    let adapter = harness.adapter();
+    adapter.vanish_after_send.store(true, Ordering::Relaxed);
+    let second = harness.run_to_terminal("codex").await;
+
+    assert_eq!(second.status, ConversationRunStatus::Failed);
+    assert!(adapter.recorded_load_calls().is_empty());
+    assert_eq!(adapter.recorded_prompts().len(), 2);
+    harness.bridge.shutdown().await;
+}
+
 /// When the vanished session cannot be restored either, the retry lands on
 /// a fresh session, which is sent the earlier turns.
 #[tokio::test]
@@ -5281,6 +5317,30 @@ async fn native_steer_rejection_transport_ambiguity_and_resolution_are_typed() {
         .run_inputs
         .iter()
         .any(|input| input.status == RunInputStatus::Failed));
+
+    // Taken, then the turn failed: delivered, so nothing waits on the user.
+    bridge
+        .steer_conversation_run(
+            steer("delivered-steer-failure", "delivered-key"),
+            env.chat.clone(),
+            conversation.root.clone(),
+            None,
+        )
+        .await
+        .expect_err("the turn failure is returned");
+    let page = env
+        .chat
+        .list_run_inputs(&conversation.conversation_id, Some(100), None)
+        .await
+        .expect("inputs after a delivered failure");
+    assert_eq!(
+        page.run_inputs
+            .iter()
+            .find(|input| input.idempotency_key == "delivered-key")
+            .expect("delivered steer input")
+            .status,
+        RunInputStatus::Delivered
+    );
 
     let transport = bridge
         .steer_conversation_run(

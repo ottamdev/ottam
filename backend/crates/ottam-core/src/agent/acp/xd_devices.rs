@@ -7,7 +7,7 @@
 //! change. This rewrites them as what they are; the caption omp wrote for
 //! the call stays its title. Only Oh-My-Pi's updates and permission requests
 //! pass through it.
-use super::super::types::HarnessUpdateKind;
+use crate::agent::HarnessUpdateKind;
 use serde_json::Value;
 
 const SCHEME: &str = "xd://";

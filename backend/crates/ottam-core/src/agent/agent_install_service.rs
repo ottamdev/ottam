@@ -27,7 +27,7 @@ use super::adapter_install::{
 use super::model_catalog::ModelCatalogService;
 use super::node_resolver::ResolvedNodeRuntime;
 use super::registry::AgentRegistry;
-use super::types::{
+use crate::agent::{
     AdapterPackage, AgentId, BinaryAdapter, HarnessError, HarnessErrorKind, RuntimeAvailability,
 };
 use crate::net::HttpClient;
