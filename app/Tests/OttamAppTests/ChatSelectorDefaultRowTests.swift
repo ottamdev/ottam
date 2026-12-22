@@ -3,70 +3,122 @@ import Testing
 
 @Suite("Chat selector default row")
 struct ChatSelectorDefaultRowTests {
-    @Test("A name that already says default is used as-is")
-    func labelKeepsSelfDescribingName() {
-        #expect(ChatSelectorDefaultRow.label("Default (recommended)") == "Default (recommended)")
-        #expect(ChatSelectorDefaultRow.label("default") == "default")
+    private typealias Option = ChatSelectorDefaultRow.Option
+
+    /// Claude's model select, as recorded: an alias named as the default and
+    /// described by the model it runs, beside that model's own option.
+    private let claudeModels = [
+        Option(id: "default", label: "Default (recommended)", description: "Opus 5.5"),
+        Option(id: "opus", label: "Opus 5.5", description: "For complex work and everyday tasks"),
+        Option(id: "fable", label: "Fable 5.2", description: "For your toughest challenges")
+    ]
+
+    private let claudeLevels = [
+        Option(id: "default", label: "Default"),
+        Option(id: "low", label: "Low"),
+        Option(id: "medium", label: "Medium"),
+        Option(id: "high", label: "High")
+    ]
+
+    @Test("An alias is hidden and its model checked and captioned in its place")
+    func aliasResolvesToItsModel() {
+        #expect(ChatSelectorDefaultRow.aliases(claudeModels) == ["default": "opus"])
+        let page = ChatSelectorDefaultRow.page(options: claudeModels, defaultID: "default", selectedID: nil)
+        #expect(page.options.map(\.id) == ["opus", "fable"])
+        #expect(page.checkedID == "opus")
+        #expect(page.defaultID == "opus")
     }
 
-    @Test("Any other name is qualified, and an unknown one falls back")
-    func labelQualifiesOtherNames() {
-        #expect(ChatSelectorDefaultRow.label("GPT-5") == "Default — GPT-5")
-        #expect(ChatSelectorDefaultRow.label(nil) == "Default")
+    @Test("A pick of the alias reads as its model; another pick moves the check, not the caption")
+    func picksAgainstAnAlias() {
+        let alias = ChatSelectorDefaultRow.page(options: claudeModels, defaultID: "default", selectedID: "default")
+        #expect(alias.checkedID == "opus")
+        let fable = ChatSelectorDefaultRow.page(options: claudeModels, defaultID: "default", selectedID: "fable")
+        #expect(fable.checkedID == "fable")
+        #expect(fable.defaultID == "opus")
     }
 
-    /// Codex's shape: the default is one of the advertised models, so its row
-    /// stands for the default instead of a separate row above the list.
-    @Test("An advertised default is its own option's row")
-    func advertisedDefaultIsItsOption() {
-        let option = ChatSelectorDefaultRow.defaultOption(
-            defaultID: "gpt-5",
-            options: [
-                (id: "gpt-5", label: "GPT-5"),
-                (id: "gpt-5-codex", label: "GPT-5 Codex")
-            ]
+    /// Antigravity and Oh-My-Pi name a real mode "Default": no other option
+    /// carries its description, so it is the mode itself, not an alias.
+    @Test("An option named Default without a matching description stays, uncaptioned")
+    func realDefaultNamedOptionStays() {
+        let modes = [
+            Option(id: "default", label: "Default", description: "Ask before edits and commands"),
+            Option(id: "plan", label: "Plan")
+        ]
+        let page = ChatSelectorDefaultRow.page(options: modes, defaultID: "default", selectedID: nil)
+        #expect(page.options.map(\.id) == ["default", "plan"])
+        #expect(page.checkedID == "default")
+        #expect(!ChatSelectorDefaultRow.badges(label: "Default"))
+        #expect(ChatSelectorDefaultRow.badges(label: "Opus 5.5"))
+    }
+
+    @Test("A default the agent does not list is neither checked nor captioned")
+    func unlistedDefault() {
+        let page = ChatSelectorDefaultRow.page(
+            options: [Option(id: "opus", label: "Opus")], defaultID: "retired", selectedID: nil
         )
-        #expect(option == "gpt-5")
-        #expect(ChatSelectorDefaultRow.badges(label: "GPT-5"))
+        #expect(page.checkedID == nil)
+        #expect(page.defaultID == nil)
     }
 
-    /// Claude's shape: a literal `default` model whose display name already
-    /// reads "Default (recommended)". It stands for the default, but a badge
-    /// would only repeat its name.
-    @Test("An option whose name says default stands for it without a badge")
-    func selfDescribingOptionIsUnbadged() {
-        let option = ChatSelectorDefaultRow.defaultOption(
-            defaultID: "default",
-            options: [
-                (id: "default", label: "Default (recommended)"),
-                (id: "opus", label: "Opus (1M context)")
-            ]
+    @Test("Rule 1: a concrete level the agent reported is captioned, and nothing is sent")
+    func reportedLevelIsTheAgentsDefault() {
+        let effort = ChatSelectorDefaultRow.effort(
+            levels: claudeLevels.dropFirst().map { $0 }, reported: "high", recommended: "medium", engineDefault: nil
         )
-        #expect(option == "default")
-        #expect(!ChatSelectorDefaultRow.badges(label: "Default (recommended)"))
+        #expect(effort.unpickedID == "high")
+        #expect(effort.isAgentDefault)
+        #expect(effort.sentWithoutPick == nil)
     }
 
-    @Test("A default the agent does not advertise keeps a row of its own")
-    func unadvertisedDefaultKeepsOwnRow() {
-        let option = ChatSelectorDefaultRow.defaultOption(
-            defaultID: "retired-model",
-            options: [(id: "opus", label: "Opus")]
+    @Test("Rule 2: the agent's own default level is hidden; the recommendation stands for it")
+    func agentDefaultLevelResolvesToRecommendation() {
+        let effort = ChatSelectorDefaultRow.effort(
+            levels: claudeLevels, reported: "default", recommended: "medium", engineDefault: "default"
         )
-        #expect(option == nil)
+        #expect(effort.levels.map(\.id) == ["low", "medium", "high"])
+        #expect(effort.unpickedID == "medium")
+        #expect(effort.isAgentDefault)
+        #expect(effort.sentWithoutPick == nil)
     }
 
-    @Test("An agent that reports no default keeps a row of its own")
-    func noDefaultKeepsOwnRow() {
-        let option = ChatSelectorDefaultRow.defaultOption(
-            defaultID: nil,
-            options: [(id: "default", label: "Default")]
+    @Test("Rule 3: an unobserved model's recommendation is checked without a caption, and sent")
+    func unobservedModelSendsRecommendation() {
+        let effort = ChatSelectorDefaultRow.effort(
+            levels: claudeLevels, reported: nil, recommended: "low", engineDefault: "default"
         )
-        #expect(option == nil)
+        #expect(effort.unpickedID == "low")
+        #expect(!effort.isAgentDefault)
+        #expect(effort.sentWithoutPick == "low")
     }
 
-    @Test("An agent with no options at all keeps a row of its own")
-    func emptyOptionsKeepOwnRow() {
-        let option = ChatSelectorDefaultRow.defaultOption(defaultID: "default", options: [])
-        #expect(option == nil)
+    @Test("Rule 4: Medium, else the engine-wide level, else the middle, sent")
+    func fallbackLevels() {
+        let withMedium = ChatSelectorDefaultRow.effort(
+            levels: claudeLevels, reported: nil, recommended: nil, engineDefault: "high"
+        )
+        #expect(withMedium.sentWithoutPick == "medium")
+
+        let noMedium = [Option(id: "low", label: "Low"), Option(id: "high", label: "High"),
+                        Option(id: "max", label: "Max")]
+        let engineWide = ChatSelectorDefaultRow.effort(
+            levels: noMedium, reported: nil, recommended: nil, engineDefault: "max"
+        )
+        #expect(engineWide.sentWithoutPick == "max")
+        let middle = ChatSelectorDefaultRow.effort(
+            levels: noMedium, reported: "default", recommended: "medium", engineDefault: nil
+        )
+        #expect(middle.sentWithoutPick == "high", "an agent default without a usable recommendation")
+        #expect(!middle.isAgentDefault)
+    }
+
+    @Test("A model without levels has no effort")
+    func noLevels() {
+        let effort = ChatSelectorDefaultRow.effort(
+            levels: [Option(id: "default", label: "Default")], reported: "default", recommended: nil, engineDefault: nil
+        )
+        #expect(effort.levels.isEmpty)
+        #expect(effort.unpickedID == nil)
     }
 }

@@ -816,17 +816,26 @@ final class ChatWorkspaceModel {
     /// model honors. Effort levels belong to the model, so a pick it lacks is
     /// kept for the models that offer it rather than sent or erased.
     func thoughtLevelID(for conversationID: ConversationID?) -> String? {
-        Self.offeredLevel(
+        Self.sentLevel(
             thoughtLevelPick(for: conversationID),
             engine: engine(for: conversationID), modelID: modelID(for: conversationID)
         )
     }
 
-    /// `pick` where `modelID` on `engine` offers it, else nil; an unlisted
-    /// engine cannot prove it unoffered.
-    private static func offeredLevel(_ pick: String?, engine: EngineSummary?, modelID: String?) -> String? {
-        guard let pick, let engine else { return pick }
-        return engine.thoughtLevelSelect(forModel: modelID).levels.contains { $0.id == pick } ? pick : nil
+    /// `pick` where `modelID` on `engine` offers it. Otherwise the level the
+    /// selector checks without a pick, when Ottam rather than the agent
+    /// decides it: the checked level must be the one that runs. Nil leaves the
+    /// level to the agent. An unlisted engine cannot prove a pick unoffered.
+    ///
+    /// The agent's own "default" level is sent as picked: in an existing chat
+    /// nil keeps what the session confirmed, so going back to the agent's
+    /// default has to name it.
+    private static func sentLevel(_ pick: String?, engine: EngineSummary?, modelID: String?) -> String? {
+        guard let engine else { return pick }
+        if let pick, engine.thoughtLevelSelect(forModel: modelID).levels.contains(where: { $0.id == pick }) {
+            return pick
+        }
+        return engine.effort(forModel: modelID).sentWithoutPick
     }
 
     /// The new-chat defaults saved for `engineID`. The draft engine's are
@@ -848,8 +857,9 @@ final class ChatWorkspaceModel {
     }
 
     /// A model pick. A new chat's changes the per-engine default; an existing
-    /// chat's is pending until the agent confirms it, and its "Default" row
-    /// names the engine's default model, since the session may have left it.
+    /// chat's is pending until the agent confirms it. Nil, the option
+    /// captioned "Default", names the engine's default model in an existing
+    /// chat, since the session may have left it.
     func selectModel(_ modelID: String?) {
         guard let conversationID = selectedConversationID else {
             draftModelID = modelID
@@ -1474,17 +1484,22 @@ final class ChatWorkspaceModel {
         selectedEngine?.models ?? []
     }
 
-    var selectedModelLabel: String {
-        guard let selectedModelID else { return defaultModelDisplayName ?? "Default" }
-        return availableModels.first { $0.modelID == selectedModelID }?.displayName ?? selectedModelID
+    /// The Model page: the agent's models with aliases hidden, the pick or
+    /// else the agent's default checked, the default captioned.
+    var modelPage: ChatSelectorDefaultRow.Page {
+        selectedEngine?.modelPage(selectedID: selectedModelID)
+            ?? .init(options: [], checkedID: nil, defaultID: nil)
     }
 
-    /// Display name of the model the engine actually runs when no explicit
-    /// choice is made, resolved from the probed default; nil when unknown.
-    var defaultModelDisplayName: String? {
-        guard let engine = selectedEngine, let defaultID = engine.defaultModelID else { return nil }
-        return engine.models.first { $0.modelID == defaultID }?.displayName ?? defaultID
+    /// The model that runs, by name; nil when neither a pick nor the agent's
+    /// default names one.
+    var selectedModelName: String? {
+        let page = modelPage
+        guard let checked = page.checkedID else { return selectedModelID }
+        return page.options.first { $0.id == checked }?.label ?? checked
     }
+
+    var selectedModelLabel: String { selectedModelName ?? "Default" }
 
     /// Engines whose Model page refresh is running. Held here, not by the
     /// popover, so closing and reopening it mid-refresh still shows the
@@ -1643,37 +1658,51 @@ final class ChatWorkspaceModel {
         selectedEngine?.modes ?? []
     }
 
+    /// The Mode page, on the same terms as `modelPage`.
+    var modePage: ChatSelectorDefaultRow.Page {
+        ChatSelectorDefaultRow.page(
+            options: availableModes.map { .init(id: $0.id, label: $0.displayName) },
+            defaultID: selectedEngine?.defaultModeID,
+            selectedID: effectiveModeID
+        )
+    }
+
     var selectedModeLabel: String {
-        guard let modeID = effectiveModeID else { return defaultModeDisplayName ?? "Default" }
-        return availableModes.first { $0.id == modeID }?.displayName ?? modeID
+        let page = modePage
+        guard let checked = page.checkedID else { return effectiveModeID ?? "Default" }
+        return page.options.first { $0.id == checked }?.label ?? checked
     }
 
-    var defaultModeDisplayName: String? {
-        guard let engine = selectedEngine, let defaultID = engine.defaultModeID else { return nil }
-        return engine.modes.first { $0.id == defaultID }?.displayName ?? defaultID
-    }
-
+    /// The selected model's levels as the Effort page offers them: without
+    /// the agent's own "default" level, which names none.
     var availableThoughtLevels: [EngineSelectOption] {
-        selectedEngine?.thoughtLevelSelect(forModel: selectedModelID).levels ?? []
+        (selectedEngine?.effort(forModel: selectedModelID).levels ?? [])
+            .map { EngineSelectOption(id: $0.id, displayName: $0.label) }
     }
 
-    /// The pick the selected model honors, which is what runs send and the
-    /// picker shows (`thoughtLevelID(for:)`).
+    /// The level the next message sends (`thoughtLevelID(for:)`); nil leaves
+    /// it to the agent.
     var effectiveThoughtLevelID: String? { thoughtLevelID(for: selectedConversationID) }
 
-    /// The level the selected model runs at without a pick; nil when unknown.
-    var defaultThoughtLevelID: String? {
-        selectedEngine?.thoughtLevelSelect(forModel: selectedModelID).defaultID
+    /// The Effort page: the pick where the model offers it, else the level
+    /// that runs without one, captioned "Default" only when the agent decides
+    /// it (`ChatSelectorDefaultRow.effort`).
+    var effortPage: ChatSelectorDefaultRow.Page {
+        guard let effort = selectedEngine?.effort(forModel: selectedModelID) else {
+            return .init(options: [], checkedID: nil, defaultID: nil)
+        }
+        let pick = selectedThoughtLevelID.flatMap { pick in effort.levels.contains { $0.id == pick } ? pick : nil }
+        return .init(
+            options: effort.levels,
+            checkedID: pick ?? effort.unpickedID,
+            defaultID: effort.isAgentDefault ? effort.unpickedID : nil
+        )
     }
 
     var selectedThoughtLevelLabel: String {
-        guard let pick = effectiveThoughtLevelID else { return defaultThoughtLevelDisplayName ?? "Default" }
-        return availableThoughtLevels.first { $0.id == pick }?.displayName ?? pick
-    }
-
-    var defaultThoughtLevelDisplayName: String? {
-        guard let defaultID = defaultThoughtLevelID else { return nil }
-        return availableThoughtLevels.first { $0.id == defaultID }?.displayName ?? defaultID
+        let page = effortPage
+        guard let checked = page.checkedID else { return "Default" }
+        return page.options.first { $0.id == checked }?.label ?? checked
     }
 
     /// Restores the saved new-chat model/mode/thought-level choices for the
@@ -1820,7 +1849,7 @@ final class ChatWorkspaceModel {
         guard let routed = conversationModel(run.conversationID, engineID: run.engineID) else {
             return (run.modelID, run.thoughtLevelID)
         }
-        return (routed.modelID, Self.offeredLevel(routed.thoughtLevelID, engine: engine, modelID: routed.modelID))
+        return (routed.modelID, Self.sentLevel(routed.thoughtLevelID, engine: engine, modelID: routed.modelID))
     }
 
     /// The Engine that will actually receive the next Message.

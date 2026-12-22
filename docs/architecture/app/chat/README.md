@@ -106,9 +106,21 @@ there is no separate clear verb.
   what its session on that engine confirmed (a pre-migration session falls
   back to its latest run's request, never one Core refused), else over that
   engine's new-chat default. Model and level are one pair: a model pick
-  keeps no level from the old model. An existing chat's "Default" row sends
-  the engine's default id, since nil means "keep what the session
-  confirmed" to Core.
+  keeps no level from the old model.
+- The Model, Effort and Mode pages list only the agent's real options, with
+  exactly one checked, and the checked one is what runs; there is no
+  "Default" row (`ChatSelectorDefaultRow`). The option the agent runs on its
+  own is captioned "Default", and choosing it clears the pick so a later
+  change to the agent's default is followed; in an existing chat it sends
+  the agent's own default id, since nil means "keep what the session
+  confirmed" to Core. An option whose name says "default" and whose
+  description is another option's name is an alias for that one and is
+  hidden. Effort resolves the same way for every agent: a concrete level the
+  agent reported for the model, else the recommendation standing in for the
+  agent's own `default` level (both captioned, nothing sent), else the
+  model's recommendation, else Medium, the engine-wide level, or the middle
+  of the list (uncaptioned and sent, even over the agent's own
+  configuration).
 - An unusable new-chat engine moves to a ready one on load, or on a refresh
   only if it was already unusable (setup made another agent ready). A
   sign-in verdict that just arrived shows on the engine instead of moving
