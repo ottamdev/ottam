@@ -36,12 +36,20 @@ jobs:
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
         run: |
           if [[ -n "$PR_BASE" ]]; then
             git diff --check "$PR_BASE...$PR_HEAD"
             ./scripts/check-migrations.sh "$PR_BASE" "$PR_HEAD"
+            ./scripts/check-secrets.sh "$PR_BASE" "$PR_HEAD"
             python3 scripts/ci/changes.py --base "$PR_BASE" --head "$PR_HEAD" >> "$GITHUB_OUTPUT"
           else
+            # A push to main is scanned too, in case it skipped a pull request.
+            # A dispatch, or a push with no previous commit, has no range.
+            if [[ -n "$PUSH_BEFORE" && "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]]; then
+              ./scripts/check-secrets.sh "$PUSH_BEFORE" "$PUSH_AFTER"
+            fi
             python3 scripts/ci/changes.py >> "$GITHUB_OUTPUT"
           fi
 

@@ -15,7 +15,7 @@ Scan uncommitted changes, group them by unit of work, commit, and push the curre
    - `git branch --show-current`
    - `git diff --stat`
 
-2. Safety-check file names before staging. Flag suspicious names such as `.env*`, `*key*`, `*secret*`, `*credential*`, or `*.pem`; inspect contents only when the name is ambiguous.
+2. Safety-check file names before staging. Flag suspicious names such as `.env*`, `*key*`, `*secret*`, `*credential*`, or `*.pem`; inspect contents only when the name is ambiguous. After staging, `./scripts/check-secrets.sh --staged` scans the added lines; the pre-commit hook runs it too.
 
 3. Test the affected behavior before committing/pushing. Inspect the branch diff
    against its base as well as uncommitted changes so earlier commits are covered.
