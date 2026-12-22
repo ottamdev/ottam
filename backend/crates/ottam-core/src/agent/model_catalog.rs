@@ -1469,6 +1469,7 @@ mod tests {
         AgentModelOption {
             model_id: id.to_string(),
             display_name: id.to_uppercase(),
+            ..AgentModelOption::default()
         }
     }
 
@@ -1693,6 +1694,7 @@ mod tests {
             thought_levels: vec![crate::agent::AgentSelectOption {
                 id: id.into(),
                 display_name: id.into(),
+                ..Default::default()
             }],
             default_thought_level_id: Some(id.into()),
         };
@@ -2085,11 +2087,13 @@ mod tests {
             modes: vec![crate::agent::AgentSelectOption {
                 id: "plan".to_string(),
                 display_name: "Plan".to_string(),
+                ..Default::default()
             }],
             default_mode_id: Some("plan".to_string()),
             thought_levels: vec![crate::agent::AgentSelectOption {
                 id: "high".to_string(),
                 display_name: "High".to_string(),
+                ..Default::default()
             }],
             default_thought_level_id: Some("high".to_string()),
         };

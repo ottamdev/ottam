@@ -16,6 +16,8 @@
           {
             "modelID": "gpt-5",
             "displayName": "GPT-5",
+            "description": "Frontier model",
+            "recommendedThoughtLevelID": "medium",
             "thoughtLevels": [
               {
                 "id": "high",

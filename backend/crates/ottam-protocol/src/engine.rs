@@ -64,6 +64,19 @@ pub struct EngineModelOption {
     #[serde(rename = "modelID")]
     pub model_id: String,
     pub display_name: String,
+    /// The agent's description of the model. An option named as the default
+    /// whose description is another option's name is an alias for that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The level the agent recommends for this model, advertised with the
+    /// model list, so it is known before any session has run on the model.
+    /// Absent when the agent advertises none.
+    #[serde(
+        rename = "recommendedThoughtLevelID",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recommended_thought_level_id: Option<String>,
     /// This model's own thought levels, once a session has run on it. Agents
     /// change the levels (and drop them) per model. Absent means not observed
     /// yet: fall back to the engine-wide `thoughtLevels`. Empty means this

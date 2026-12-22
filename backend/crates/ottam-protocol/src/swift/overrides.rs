@@ -203,6 +203,7 @@ pub const PLAIN_STRING_ID_FIELDS: &[&str] = &[
     "currentThoughtLevelID",
     "thoughtLevelID",
     "defaultThoughtLevelID",
+    "recommendedThoughtLevelID",
 ];
 
 /// Same ruling, scoped to one owning type — for field names too generic to

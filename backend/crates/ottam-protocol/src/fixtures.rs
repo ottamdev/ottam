@@ -460,6 +460,8 @@ pub fn engine_summary_fixture() -> EngineSummary {
         models: vec![EngineModelOption {
             model_id: "gpt-5".to_string(),
             display_name: "GPT-5".to_string(),
+            description: Some("Frontier model".to_string()),
+            recommended_thought_level_id: Some("medium".to_string()),
             thought_levels: Some(vec![EngineSelectOption {
                 id: "high".to_string(),
                 display_name: "High".to_string(),

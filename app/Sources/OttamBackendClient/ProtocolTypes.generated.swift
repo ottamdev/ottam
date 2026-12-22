@@ -2673,6 +2673,10 @@ public struct EngineSummary: Codable, Equatable, Sendable {
 public struct EngineModelOption: Codable, Equatable, Sendable, Hashable {
     public var modelID: String
     public var displayName: String
+    /// The agent's description of the model. An option named as the default whose description is another option's name is an alias for that one.
+    public var description: String?
+    /// The level the agent recommends for this model, advertised with the model list, so it is known before any session has run on the model. Absent when the agent advertises none.
+    public var recommendedThoughtLevelID: String?
     /// This model's own thought levels, once a session has run on it. Agents change the levels (and drop them) per model. Absent means not observed yet: fall back to the engine-wide `thoughtLevels`. Empty means this model has no effort setting.
     public var thoughtLevels: [EngineSelectOption]?
     /// The level the agent runs this model at when no level is requested, observed right after switching to it. Meaningful only alongside `thoughtLevels`.
@@ -2681,11 +2685,15 @@ public struct EngineModelOption: Codable, Equatable, Sendable, Hashable {
     public init(
         modelID: String,
         displayName: String,
+        description: String? = nil,
+        recommendedThoughtLevelID: String? = nil,
         thoughtLevels: [EngineSelectOption]? = nil,
         defaultThoughtLevelID: String? = nil
     ) {
         self.modelID = modelID
         self.displayName = displayName
+        self.description = description
+        self.recommendedThoughtLevelID = recommendedThoughtLevelID
         self.thoughtLevels = thoughtLevels
         self.defaultThoughtLevelID = defaultThoughtLevelID
     }

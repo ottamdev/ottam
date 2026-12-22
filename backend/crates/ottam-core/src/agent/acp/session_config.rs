@@ -4,7 +4,7 @@ use crate::agent::{
 };
 use agent_client_protocol::v1::schema::{
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOptions, SetSessionConfigOptionRequest,
+    SessionConfigSelectOption, SessionConfigSelectOptions, SetSessionConfigOptionRequest,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -133,7 +133,32 @@ pub(super) fn model_option(option: &AgentSelectOption) -> AgentModelOption {
     AgentModelOption {
         model_id: option.id.clone(),
         display_name: option.display_name.clone(),
+        description: option.description.clone(),
+        recommended_thought_level_id: option.recommended_thought_level_id.clone(),
     }
+}
+
+/// One advertised select value, with its description and, on a model
+/// option, the effort level the agent recommends for that model.
+fn advertised_option(value: &SessionConfigSelectOption) -> AgentSelectOption {
+    AgentSelectOption {
+        id: value.value.0.to_string(),
+        display_name: value.name.clone(),
+        description: value.description.clone(),
+        recommended_thought_level_id: recommended_thought_level(value.meta.as_ref()),
+    }
+}
+
+/// `_meta.jetbrains.air.reasoningEfforts.recommended`: the per-model effort
+/// recommendation that Claude and Codex attach to each model option.
+fn recommended_thought_level(meta: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<String> {
+    meta?
+        .get("jetbrains")?
+        .get("air")?
+        .get("reasoningEfforts")?
+        .get("recommended")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// Find the select for one category among the config options advertised by
@@ -157,20 +182,11 @@ fn extract_select(
         return None;
     };
     let values = match &select.options {
-        SessionConfigSelectOptions::Ungrouped(values) => values
-            .iter()
-            .map(|value| AgentSelectOption {
-                id: value.value.0.to_string(),
-                display_name: value.name.clone(),
-            })
-            .collect(),
+        SessionConfigSelectOptions::Ungrouped(values) => values.iter().map(advertised_option).collect(),
         SessionConfigSelectOptions::Grouped(groups) => groups
             .iter()
             .flat_map(|group| &group.options)
-            .map(|value| AgentSelectOption {
-                id: value.value.0.to_string(),
-                display_name: value.name.clone(),
-            })
+            .map(advertised_option)
             .collect(),
         _ => Vec::new(),
     };
@@ -728,6 +744,7 @@ mod tests {
                 .map(|value| AgentSelectOption {
                     id: (*value).to_string(),
                     display_name: (*value).to_string(),
+                    ..AgentSelectOption::default()
                 })
                 .collect(),
         }
@@ -985,6 +1002,56 @@ mod tests {
         assert_eq!(
             extract_select(&[], SessionConfigOptionCategory::Model, "model"),
             None
+        );
+    }
+
+    /// The recorded `session/new` answer's model select, as core reads it.
+    fn recorded_models(recording: &str) -> Vec<AgentModelOption> {
+        let frames = serde_json::from_str::<Vec<Value>>(recording).expect("recording parses");
+        let session = frames
+            .iter()
+            .find(|frame| frame["result"]["configOptions"].is_array())
+            .expect("a session/new answer");
+        let session = serde_json::from_value::<
+            agent_client_protocol::v1::schema::NewSessionResponse,
+        >(session["result"].clone())
+        .expect("session/new decodes");
+        extract_session_selects(session.config_options.as_deref())
+            .model
+            .expect("a model select")
+            .options
+            .iter()
+            .map(model_option)
+            .collect()
+    }
+
+    /// Claude and Codex name each model's recommended effort in the option's
+    /// `_meta`; an agent that names none leaves it unset rather than guessed.
+    #[test]
+    fn model_options_carry_the_recommended_effort_and_description() {
+        let claude = recorded_models(include_str!("../fixtures/claude-agent-acp-0.118.1.json"));
+        let alias = claude.iter().find(|model| model.model_id == "default").unwrap();
+        assert_eq!(alias.display_name, "Default (recommended)");
+        assert_eq!(alias.description.as_deref(), Some("Opus 5.5"));
+        assert_eq!(alias.recommended_thought_level_id.as_deref(), Some("medium"));
+        let opus = claude.iter().find(|model| model.model_id == "opus").unwrap();
+        assert_eq!(opus.recommended_thought_level_id.as_deref(), Some("medium"));
+        let haiku_45 = claude
+            .iter()
+            .find(|model| model.model_id == "claude-haiku-4-5-20251001")
+            .unwrap();
+        assert_eq!(haiku_45.recommended_thought_level_id, None, "no _meta, no recommendation");
+
+        let codex = recorded_models(include_str!("../fixtures/codex-acp-2.16.1.json"));
+        assert!(
+            codex.iter().all(|model| model.recommended_thought_level_id.is_some()),
+            "{codex:?}"
+        );
+
+        let opencode = recorded_models(include_str!("../fixtures/opencode-2.6.4.json"));
+        assert!(
+            opencode.iter().all(|model| model.recommended_thought_level_id.is_none()),
+            "{opencode:?}"
         );
     }
 

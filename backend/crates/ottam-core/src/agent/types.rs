@@ -431,23 +431,61 @@ impl AgentDefinition {
 }
 
 #[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, PartialOrd, Ord, Hash,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    PartialOrd,
+    Ord,
+    Hash,
 )]
 #[serde(rename_all = "camelCase")]
 pub struct AgentModelOption {
     #[serde(rename = "modelID")]
     pub model_id: String,
     pub display_name: String,
+    /// The agent's description of the model, as advertised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The effort level the agent recommends for this model, read from the
+    /// option's `_meta` before any session has run on it.
+    #[serde(
+        rename = "recommendedThoughtLevelID",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recommended_thought_level_id: Option<String>,
 }
 
 /// One choice in an agent-advertised session select (mode, thought level).
 #[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, PartialOrd, Ord, Hash,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    PartialOrd,
+    Ord,
+    Hash,
 )]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSelectOption {
     pub id: String,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// For a model option: the effort level the agent recommends for it.
+    #[serde(
+        rename = "recommendedThoughtLevelID",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recommended_thought_level_id: Option<String>,
 }
 
 /// The mode and thought-level selectors an agent advertised on `session/new`,
