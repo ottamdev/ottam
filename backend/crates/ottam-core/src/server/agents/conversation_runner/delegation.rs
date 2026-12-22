@@ -2926,6 +2926,10 @@ impl ConversationRunCoordinator {
         }
         self.notify_list_changed(workspace_id);
         let notes = Self::wake_notes(chat, &parent).await?;
+        // Never a follow-up with nothing in it.
+        if notes.is_empty() {
+            return Ok(NotesDelivered { run: None });
+        }
         let run = self.deliver(chat, &parent, notes, false).await?;
         Ok(NotesDelivered { run: Some(run) })
     }

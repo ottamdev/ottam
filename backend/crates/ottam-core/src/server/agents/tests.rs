@@ -9936,6 +9936,80 @@ async fn an_uncertain_send_holds_a_deferred_report_too() {
     assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
 }
 
+/// Send to Parent is the user's own ask, so it sends a deferred report an
+/// uncertain send left held.
+#[tokio::test]
+async fn send_to_parent_sends_a_held_deferred_report() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    harness.user_run(&child, "A side question").await;
+    assert!(harness.wait_for_notes(2).await[1].deferred);
+    harness
+        .adapter()
+        .vanish_after_send
+        .store(true, Ordering::Relaxed);
+    harness.user_run(&parent, "Lost on the way").await;
+    let unknown = harness
+        .env
+        .chat
+        .list_run_inputs(&parent, Some(100), None)
+        .await
+        .expect("reads inputs")
+        .run_inputs
+        .into_iter()
+        .find(|input| input.status == RunInputStatus::DeliveryUnknown)
+        .expect("the uncertain input")
+        .run_input_id;
+    harness
+        .env
+        .chat
+        .resolve_run_input_delivery(
+            &parent,
+            &unknown,
+            ottam_protocol::RunInputDeliveryResolution::MarkDelivered,
+        )
+        .await
+        .expect("resolves");
+
+    let sent = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match harness
+                .bridge
+                .send_to_parent(&harness.env.chat, &harness.env.workspace_id, &child)
+                .await
+            {
+                Err(error) if error.kind == "conversationBusy" => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                other => break other,
+            }
+        }
+    })
+    .await
+    .expect("the parent goes idle")
+    .expect("sends");
+    let run = sent.run.expect("starts a run");
+    harness.env.wait_for_terminal(&parent, &run.run_id).await;
+    let prompt = harness
+        .adapter()
+        .recorded_prompts()
+        .last()
+        .cloned()
+        .expect("the delivery's prompt");
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert!(prompt.contains(&format!("(conversation {})", child.0)), "{prompt}");
+    assert!(waiting.is_empty(), "{waiting:#?}");
+}
+
 /// A delivery whose run is refused at its start leaves no input to start
 /// by its id: the notes wait again, and its input has failed.
 #[tokio::test]

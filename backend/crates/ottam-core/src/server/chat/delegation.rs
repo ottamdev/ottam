@@ -396,13 +396,15 @@ impl ChatService {
     }
 
     /// Send to Parent: these deferred notes wake their parent like any
-    /// other report.
+    /// other report. The user asked, so a hold an uncertain send left on
+    /// one goes too.
     pub(in crate::server) async fn undefer_notes(
         &self,
         notes: &[WaitingNote],
     ) -> Result<(), CoreError> {
         self.rewrite_notes(notes, "conversation.undeferNotes", |note| DelegationNote {
             deferred: false,
+            waits_for_user: false,
             ..note
         })
         .await

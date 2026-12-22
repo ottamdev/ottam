@@ -377,7 +377,8 @@ puts them back to wait for the user; a deferred report stays deferred, so Send
 to Parent still sends it. Whether the prompt reached the agent is the
 harness's delivery outcome: `Refused` or `Unsupported` puts the notes back,
 `Delivered` or `Detached` keeps them delivered, and `Uncertain` puts them all
-back held, a deferred report too, so no wake carries one again on its own;
+back held, a deferred report too, so no wake carries one again on its own
+(Send to Parent, the user's own ask, lifts that hold on the reports it sends);
 the user may see one twice rather than lose it (decided 2026-12-22). A
 delivery whose run does not start fails its input, so nothing can start it
 later by id once its notes wait again. A retry
