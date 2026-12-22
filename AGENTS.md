@@ -198,6 +198,11 @@ edit the generated Xcode project. Mechanics live in `ui-testing/README.md` and
 the `ottam-ui-screenshots` skill. Native UI rules (Settings as a separate
 window, semantic content surfaces) live in `docs/architecture/app/macos-ui.md`.
 
+A pull request that changes what the user sees carries inspected
+full-resolution screenshots under Visual proof; add them to issues where they
+help. Upload them with `gh`'s `--attach` flag; the `ottam-ui-screenshots`
+skill covers capture, privacy, and placement.
+
 ## Runtime Logs
 
 Swift logs use the bundle id as subsystem (`dev.ottam.Ottam`, or
