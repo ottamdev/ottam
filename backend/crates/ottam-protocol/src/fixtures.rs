@@ -1515,6 +1515,9 @@ pub fn conversation_delete_request_fixture() -> ConversationDeleteRequest {
             workspace_id: WorkspaceID("019b0000-0000-7000-8000-000000000003".to_string()),
             conversation_id: ConversationID("conversation_fixture".to_string()),
             children: ConversationDeleteChildren::Delete,
+            confirmed_worktree_source_ids: Some(vec![ProjectSourceID(
+                "019b0000-0000-7000-8000-000000000009".to_string(),
+            )]),
         },
     )
 }

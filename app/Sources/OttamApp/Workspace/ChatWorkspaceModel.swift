@@ -2953,9 +2953,12 @@ final class ChatWorkspaceModel {
 
     /// Deletes a conversation. A parent's delegated children go with it
     /// (`.delete`) or stop and stay as top-level conversations (`.keep`).
+    /// `confirmedWorktrees` are the worktrees the alert named; Core refuses a
+    /// delete that would remove any other.
     func delete(
         _ conversation: ConversationSummary,
         children: ConversationDeleteChildren = .keep,
+        confirmedWorktrees: [ProjectSourceID]? = nil,
         backend: DiffReviewModel
     ) async -> Bool {
         guard let workspaceID else {
@@ -2972,7 +2975,8 @@ final class ChatWorkspaceModel {
             let result = try await backend.deleteConversation(
                 workspaceID: workspaceID,
                 conversationID: conversation.conversationID,
-                children: children
+                children: children,
+                confirmedWorktrees: confirmedWorktrees
             )
             for conversationID in deleted {
                 await forgetDeleted(conversationID, backend: backend)

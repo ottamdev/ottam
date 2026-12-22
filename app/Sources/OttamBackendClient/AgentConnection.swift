@@ -470,12 +470,14 @@ public final class OttamCoreProcessClient: @unchecked Sendable {
     public func deleteConversation(
         workspaceID: WorkspaceID,
         conversationID: ConversationID,
-        children: ConversationDeleteChildren = .keep
+        children: ConversationDeleteChildren = .keep,
+        confirmedWorktrees: [ProjectSourceID]? = nil
     ) async throws -> ConversationDeleteResult {
         try await connection.deleteConversation(
             workspaceID: workspaceID,
             conversationID: conversationID,
-            children: children
+            children: children,
+            confirmedWorktrees: confirmedWorktrees
         )
     }
 
@@ -1070,14 +1072,16 @@ public extension AgentConnection {
     func deleteConversation(
         workspaceID: WorkspaceID,
         conversationID: ConversationID,
-        children: ConversationDeleteChildren
+        children: ConversationDeleteChildren,
+        confirmedWorktrees: [ProjectSourceID]?
     ) async throws -> ConversationDeleteResult {
         try await request(
             method: "conversation.delete",
             params: ConversationDeleteParams(
                 workspaceID: workspaceID,
                 conversationID: conversationID,
-                children: children
+                children: children,
+                confirmedWorktreeSourceIDs: confirmedWorktrees?.map(\.rawValue)
             )
         )
     }

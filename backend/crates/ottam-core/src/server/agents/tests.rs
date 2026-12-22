@@ -2301,6 +2301,7 @@ async fn deleting_conversation_cancels_active_run_and_deletes_harness_session() 
             &harness.env.workspace_id,
             &harness.conversation_id,
             ottam_protocol::ConversationDeleteChildren::Keep,
+            None,
         )
         .await
         .expect("deletes conversation")
@@ -2348,6 +2349,7 @@ async fn deleting_conversation_reports_unsupported_harness_cleanup_but_deletes_l
             &harness.env.workspace_id,
             &harness.conversation_id,
             ottam_protocol::ConversationDeleteChildren::Keep,
+            None,
         )
         .await
         .expect("deletes local conversation")
@@ -10184,6 +10186,7 @@ async fn deleting_a_parent_deletes_or_keeps_its_children() {
                 &harness.env.workspace_id,
                 &harness.conversation_id,
                 children,
+                None,
             )
             .await
             .expect("deletes the parent");
@@ -10263,6 +10266,8 @@ enum Meanwhile {
     Nothing,
     /// An editor saves this file.
     Write(PathBuf),
+    /// Someone commits a new file in this checkout.
+    Commit(PathBuf),
     /// The user starts the child working.
     UserRun,
 }
@@ -10469,6 +10474,9 @@ impl WorktreeDelegation {
                     match meanwhile.take() {
                         Some(Meanwhile::Write(path)) => {
                             std::fs::write(path, "saved late").expect("writes");
+                        }
+                        Some(Meanwhile::Commit(checkout)) => {
+                            commit_file(&checkout, "late.md", "committed late\n");
                         }
                         Some(Meanwhile::UserRun) => {
                             let input = self.harness.env.post_message(child, "hold").await;
@@ -10838,8 +10846,45 @@ async fn a_late_change_keeps_the_childs_worktree() {
     .await
     .expect("the user's run ends");
 
-    fixture.remove(&child).await.expect("removes once nothing changed");
+    let error = fixture
+        .remove_after(&child, Meanwhile::Commit(checkout.clone()))
+        .await
+        .expect_err("an unmerged commit");
+    assert!(error.contains("has commits your checkout does not contain"), "{error}");
+    assert!(checkout.join("late.md").exists());
+    assert_eq!(fixture.root(&child).await.availability, WorkingRootAvailability::Available);
+    assert_eq!(recovery_refs(&fixture.primary), "");
+
+    let branch = fixture.root(&child).await.worktree.expect("a worktree").branch;
+    git_in(&fixture.primary, &["merge", "-q", "--ff-only", &branch]);
+    fixture.remove(&child).await.expect("removes once merged");
     assert!(!checkout.exists());
+    fixture.harness.bridge.shutdown().await;
+}
+
+fn recovery_refs(repo: &Path) -> String {
+    git_in(repo, &["for-each-ref", "--format=%(refname)", "refs/ottam/removed/"])
+}
+
+/// A refused removal writes nothing to Git, even where a user's removal
+/// would keep a recovery ref: here the child's commit is on no branch, only
+/// in its parent's detached HEAD.
+#[tokio::test]
+async fn a_refused_removal_writes_no_recovery_ref() {
+    let mut fixture = worktree_delegation(ParentAt::Detached).await;
+    let (child, checkout) = removable_child(&fixture).await;
+    git_in(&checkout, &["checkout", "-q", "--detach"]);
+    commit_file(&checkout, "notes.md", "on no branch\n");
+    let commit = git_in(&checkout, &["rev-parse", "HEAD"]);
+    git_in(&fixture.harness.root, &["checkout", "-q", "--detach", &commit]);
+
+    let error = fixture
+        .remove_after(&child, Meanwhile::Write(checkout.join("late.md")))
+        .await
+        .expect_err("git refuses");
+    assert!(error.contains("uncommitted or untracked files"), "{error}");
+    assert_eq!(recovery_refs(&fixture.primary), "");
+    assert!(checkout.exists());
     fixture.harness.bridge.shutdown().await;
 }
 
@@ -10908,6 +10953,26 @@ async fn deleting_a_parent_releases_each_worktree_once() {
     for child in &children[1..] {
         expected.push(fixture.root(child).await.source_id.expect("a worktree"));
     }
+    // An alert that opened before the last child was delegated named only
+    // the others: Core refuses, and nothing is deleted.
+    let late_child = fixture.root(&children[2]).await;
+    let error = harness
+        .bridge
+        .delete_conversation_with_children(
+            &harness.env.chat,
+            &harness.env.workspace_id,
+            &harness.conversation_id,
+            ottam_protocol::ConversationDeleteChildren::Delete,
+            Some(&expected[..expected.len() - 1]),
+        )
+        .await
+        .expect_err("an unconfirmed worktree");
+    assert_eq!(error.kind, "deletionChanged");
+    let late_branch = late_child.worktree.expect("a worktree").branch;
+    assert!(error.message.contains(&late_branch), "{}", error.message);
+    assert_eq!(harness.child_ids().await.len(), 3);
+    assert!(Path::new(&late_child.canonical_path).exists());
+
     expected.sort_by(|a, b| a.0.cmp(&b.0));
     let (_, released) = harness
         .bridge
@@ -10916,6 +10981,7 @@ async fn deleting_a_parent_releases_each_worktree_once() {
             &harness.env.workspace_id,
             &harness.conversation_id,
             ottam_protocol::ConversationDeleteChildren::Delete,
+            Some(&expected),
         )
         .await
         .expect("deletes");
