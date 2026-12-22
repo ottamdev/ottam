@@ -9907,6 +9907,72 @@ async fn notes_wait_for_the_user_after_an_uncertain_send_only() {
     harness.bridge.shutdown().await;
 }
 
+/// A repeat start of a running input carries nothing: a report that
+/// arrived during the first run still reaches a prompt, even when the first
+/// run ends while the repeat is starting.
+#[tokio::test]
+async fn a_repeat_start_marks_no_report_it_cannot_send() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    let input_id = harness.env.post_message(&parent, "pause").await;
+    let params = harness.env.start_params(&parent, "codex", None, &input_id);
+    let first = harness
+        .bridge
+        .start_conversation_run(
+            params.clone(),
+            harness.env.chat.clone(),
+            harness.root.clone(),
+            None,
+        )
+        .await
+        .expect("the first run starts");
+    harness.delegate("Review it").await.expect("delegates");
+    assert_eq!(harness.wait_for_notes(1).await.len(), 1);
+
+    let conversation = &harness.bridge.conversation;
+    let launch = conversation.lock_launch(&parent).await;
+    let repeat = harness.bridge.start_conversation_run(
+        params,
+        harness.env.chat.clone(),
+        harness.root.clone(),
+        None,
+    );
+    let first_ends = async {
+        while conversation.launch_lock_users(&parent) < 2 {
+            tokio::task::yield_now().await;
+        }
+        harness.adapter().pause_release.add_permits(1);
+        harness.env.wait_for_terminal(&parent, &first.run.run_id).await;
+        drop(launch);
+    };
+    let (repeated, ()) = tokio::join!(repeat, first_ends);
+    repeated.expect_err("the repeat is refused");
+
+    // The report is still waiting, or went out in a prompt.
+    let reached = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting = harness
+                .env
+                .chat
+                .waiting_notes(&parent)
+                .await
+                .expect("reads notes");
+            let sent = harness
+                .adapter()
+                .recorded_prompts()
+                .iter()
+                .any(|prompt| prompt.starts_with("[Ottam]"));
+            if !waiting.is_empty() || sent {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    harness.bridge.shutdown().await;
+    reached.expect("the report is neither waiting nor sent");
+}
+
 /// A repeated start of a user's message that fails leaves the notes the
 /// first start carries with it: they come back only when that run stops.
 #[tokio::test]

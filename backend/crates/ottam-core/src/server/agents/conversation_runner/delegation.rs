@@ -2265,7 +2265,18 @@ impl ConversationRunCoordinator {
         // than carrying the same notes in a run of its own.
         let _delivering =
             super::lock_conversation(&self.delegation.delivering, &conversation).await;
-        let notes = chat.waiting_notes(&conversation).await.unwrap_or_default();
+        // Only a start that can take its input carries notes: a repeat of an
+        // input already started is refused below, and must mark none of the
+        // notes it will never send. The lock keeps the input's state.
+        let pending = chat
+            .run_input(&conversation, &params.run_input_id)
+            .await
+            .is_ok_and(|input| input.status == ottam_protocol::RunInputStatus::Pending);
+        let notes = if pending {
+            chat.waiting_notes(&conversation).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let prefix = (!notes.is_empty()).then(|| {
             format!(
                 "[Ottam] {}, since your last turn:\n\n{}\n\n\
