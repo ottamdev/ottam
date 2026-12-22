@@ -455,19 +455,23 @@ async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> Strin
 }
 
 /// A child marked in [`Delegation::removing_worktrees`] until dropped, so a
-/// removal that fails or is cancelled leaves no mark.
+/// removal that fails or is cancelled leaves no mark. Only the removal that
+/// set the mark holds one, so another removal's end never clears it.
 struct RemovingWorktree<'a> {
     delegation: &'a Delegation,
     child: ConversationID,
 }
 
 impl<'a> RemovingWorktree<'a> {
-    fn mark(delegation: &'a Delegation, child: &ConversationID) -> Self {
-        delegation.removing_worktrees().insert(child.clone());
-        Self {
-            delegation,
-            child: child.clone(),
-        }
+    /// `None` when another removal of the child holds the mark.
+    fn mark(delegation: &'a Delegation, child: &ConversationID) -> Option<Self> {
+        delegation
+            .removing_worktrees()
+            .insert(child.clone())
+            .then(|| Self {
+                delegation,
+                child: child.clone(),
+            })
     }
 }
 
@@ -1670,7 +1674,12 @@ impl ConversationRunCoordinator {
         };
         // Marked before the lock goes, so `message_child` refuses this child
         // until the removal answers.
-        let _removing = RemovingWorktree::mark(&self.delegation, &child.conversation_id);
+        let Some(_removing) = RemovingWorktree::mark(&self.delegation, &child.conversation_id)
+        else {
+            return Err(kept(format!(
+                "{name}'s worktree is already being removed."
+            )));
+        };
         drop(starting);
         let removal = host
             .remove_sole(SoleRemoval {

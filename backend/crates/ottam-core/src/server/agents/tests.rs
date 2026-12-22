@@ -11326,6 +11326,9 @@ enum Meanwhile {
     /// The user deletes the parent, keeping its children, on the
     /// dispatcher the removal waits on.
     DeleteParent,
+    /// The parent's agent asks to remove the same worktree again, then
+    /// messages the child.
+    SecondRemoval,
 }
 
 /// A parent on a git project that may delegate into worktrees, with a
@@ -11576,6 +11579,29 @@ impl WorktreeDelegation {
                                 }
                                 Ok(Err(refused)) => Err(refused),
                                 Err(_) => Err("the message waited on the removal".to_owned()),
+                            });
+                        }
+                        Some(Meanwhile::SecondRemoval) => {
+                            let second = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                tools.remove_child_worktree(self.harness.caller(), child.0.clone()),
+                            )
+                            .await;
+                            let messaged = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                self.message_child(child, "One more thing"),
+                            )
+                            .await;
+                            self.meanwhile = Some(match (second, messaged) {
+                                (Ok(Err(refused)), Ok(Err(message)))
+                                    if refused.message.contains("already being removed")
+                                        && message.contains("its worktree is being removed") =>
+                                {
+                                    Ok(())
+                                }
+                                (second, messaged) => {
+                                    Err(format!("second: {second:?}; message: {messaged:?}"))
+                                }
                             });
                         }
                         Some(Meanwhile::DeleteParent) => {
@@ -11963,6 +11989,19 @@ async fn removable_child(fixture: &WorktreeDelegation) -> (ConversationID, PathB
         .await;
     let checkout = PathBuf::from(fixture.root(&child).await.canonical_path);
     (child, checkout)
+}
+
+/// A second removal of a worktree already being removed is refused, and
+/// its end leaves the first removal's mark in place.
+#[tokio::test]
+async fn a_second_removal_leaves_the_first_ones_mark() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    let removed = fixture.remove_after(&child, Meanwhile::SecondRemoval).await;
+    let meanwhile = fixture.meanwhile.take();
+    fixture.harness.bridge.shutdown().await;
+    removed.expect("the first removal removes");
+    assert_eq!(meanwhile, Some(Ok(())));
 }
 
 /// A removal waiting on the dispatcher holds no delegation lock: a delete
