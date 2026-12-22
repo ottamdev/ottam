@@ -327,11 +327,14 @@ tasks share (2026-12-13).
   takes that lock. Before it lets go it marks the worktree's folder, and
   only one removal holds that mark. The mark is the folder's, not the
   child's, since a conversation can come to share the folder after the
-  checks (a kept child delegating without `worktree`). Until the dispatcher
-  answers, every start that runs off the dispatcher (`delegate`,
-  `message_child`, deliveries, Continue, Send to Parent) is refused in a
-  marked folder, and a removal is refused while such a start is under way
-  there; the mark and the starts share one lock (`WorktreeGate`). A user's
+  checks (a kept child delegating without `worktree`). The mark goes with
+  the removal to the dispatcher (`SoleRemoval::mark`) and clears only when
+  the dispatcher refuses it, settles it after Git, or drops it unstarted,
+  never because the calling agent stopped waiting. Until then, every
+  start that runs off the dispatcher (`delegate`, `message_child`,
+  deliveries, Continue, Send to Parent) is refused in a marked folder, and a
+  removal is refused while such a start is under way there; the mark and the
+  starts share one lock (`WorktreeGate`). A user's
   own start runs on the dispatcher, which refuses the removal of a working
   child instead.
   Under the worktree's HEAD lock, held until the folder is gone, the parent's

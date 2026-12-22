@@ -12654,6 +12654,47 @@ async fn a_folder_being_removed_takes_no_new_conversation() {
     assert_eq!(delegated, Some(Ok(())));
 }
 
+/// The folder mark lasts as long as the removal's job on the dispatcher,
+/// not as long as its caller: a caller dropped once the command is queued,
+/// or while Git works, leaves the folder marked until the job is settled.
+#[tokio::test]
+async fn a_dropped_removal_caller_keeps_the_folder_marked() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    let tools = fixture.harness.bridge.ottam_tools();
+    let queued = {
+        let call = tools.remove_child_worktree(fixture.harness.caller(), child.0.clone());
+        tokio::pin!(call);
+        tokio::select! {
+            result = &mut call => panic!("the removal answered unhandled: {:?}", result.map(|_| ())),
+            Some(command) = fixture.commands.recv() => command,
+        }
+        // The caller is dropped here, with its command queued.
+    };
+    let refused = |messaged: Result<crate::orchestration::Delivery, String>| {
+        matches!(&messaged, Err(message) if message.contains("its worktree is being removed"))
+    };
+    let while_queued = fixture.message_child(&child, "Queued").await;
+
+    // The dispatcher takes it and hands Git the folder.
+    fixture.server.handle_worktree_command(queued).await;
+    let while_removing = fixture.message_child(&child, "Removing").await;
+    // None when the dispatcher refused the removal, as it does for a child
+    // a message started meanwhile.
+    let finish = tokio::time::timeout(Duration::from_secs(5), fixture.commands.recv())
+        .await
+        .ok()
+        .flatten();
+    if let Some(finish) = finish {
+        fixture.server.handle_worktree_command(finish).await;
+    }
+    let after = fixture.message_child(&child, "After").await;
+    fixture.harness.bridge.shutdown().await;
+    assert!(refused(while_queued.clone()), "{while_queued:?}");
+    assert!(refused(while_removing.clone()), "{while_removing:?}");
+    assert!(!refused(after.clone()), "{after:?}");
+}
+
 /// A removal waiting on the dispatcher holds no delegation lock: a delete
 /// on the dispatcher finishes, and `message_child` is refused rather than
 /// starting the child in a folder being removed.

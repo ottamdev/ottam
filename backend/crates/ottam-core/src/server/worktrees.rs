@@ -599,6 +599,8 @@ pub(in crate::server) enum WorktreeCommand {
         released: Box<ReleasedWorktree>,
         removal: WorktreeRemoval,
         settled: bool,
+        /// [`SoleRemoval::mark`], dropped once this is settled.
+        mark: Box<dyn Send>,
         reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
     },
 }
@@ -610,6 +612,11 @@ pub(in crate::server) struct SoleRemoval {
     pub source_id: ProjectSourceId,
     pub conversation: ConversationId,
     pub parent_path: String,
+    /// What the caller keeps in place while the removal runs, as
+    /// delegation's folder mark: dropped once the removal is settled, or
+    /// refused or abandoned before Git starts, whether or not the caller
+    /// still waits.
+    pub mark: Box<dyn Send>,
 }
 
 /// Worktrees for work that runs beside the dispatcher, as delegation does.
@@ -961,11 +968,15 @@ impl AgentServer {
                 released,
                 removal,
                 settled,
+                mark,
                 reply,
             } => {
                 let result = self
                     .finish_sole_removal(&workspace_id, *released, removal, settled)
                     .await;
+                // Settled: the folder is archived or kept. Gone before the
+                // caller hears, so its answer finds nothing marked.
+                drop(mark);
                 let _ = reply.send(result);
             }
         }
@@ -984,7 +995,9 @@ impl AgentServer {
             source_id,
             conversation,
             parent_path,
+            mark,
         } = request;
+        // A refusal below drops `mark` with this frame, before Git starts.
         let refuse = |error: CoreError, reply| Err(Box::new((error, reply)));
         // A slot first, so a busy lane refuses before anything is checked.
         let Some(Ok(permit)) = self.worktree_lane.as_ref().map(|lane| lane.try_admit()) else {
@@ -1043,13 +1056,14 @@ impl AgentServer {
             })
             .await
             .unwrap_or_else(|error| (owed_removal(&released, &error.message), false));
-            // A dispatcher gone drops the reply; the parent hears Ottam is
-            // shutting down.
+            // A dispatcher gone drops the reply, and the mark with the
+            // command; the parent hears Ottam is shutting down.
             let _ = commands.send(WorktreeCommand::FinishSole {
                 workspace_id,
                 released: Box::new(released),
                 removal,
                 settled,
+                mark,
                 reply,
             });
         });

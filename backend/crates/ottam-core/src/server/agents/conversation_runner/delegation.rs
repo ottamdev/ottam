@@ -199,7 +199,8 @@ pub(in crate::server::agents) struct Delegation {
     /// Worktree folders a parent's removal hands the dispatcher, and the
     /// folders run starts are under way in, under one lock: the removal lets go of
     /// `starting` while it waits, so starts read this instead.
-    worktree_gate: StdMutex<WorktreeGate>,
+    /// Shared, since a removal's mark goes with its job on the dispatcher.
+    worktree_gate: Arc<StdMutex<WorktreeGate>>,
     /// Children's runs their parent's agent stopped with `stop_child`: their
     /// notes are only a record, since the parent asked.
     stopped_by_parent_agent: StdMutex<HashSet<ConversationRunID>>,
@@ -483,14 +484,16 @@ enum MarkRefused {
 
 /// A folder marked in [`WorktreeGate::removing`] until dropped, so a
 /// removal that fails or is cancelled leaves no mark. Only the removal that
-/// set the mark holds one, so another removal's end never clears it.
-struct RemovingWorktree<'a> {
-    delegation: &'a Delegation,
+/// set the mark holds one, so another removal's end never clears it. Owned,
+/// so it goes with the removal to the dispatcher and lasts as long as the
+/// job there, not as long as the caller waiting on it.
+struct RemovingWorktree {
+    gate: Arc<StdMutex<WorktreeGate>>,
     folder: PathBuf,
 }
 
-impl<'a> RemovingWorktree<'a> {
-    fn mark(delegation: &'a Delegation, folder: PathBuf) -> Result<Self, MarkRefused> {
+impl RemovingWorktree {
+    fn mark(delegation: &Delegation, folder: PathBuf) -> Result<Self, MarkRefused> {
         let mut gate = delegation.worktree_gate();
         if gate.starting.contains_key(&folder) {
             return Err(MarkRefused::Starting);
@@ -498,13 +501,20 @@ impl<'a> RemovingWorktree<'a> {
         if !gate.removing.insert(folder.clone()) {
             return Err(MarkRefused::Removing);
         }
-        Ok(Self { delegation, folder })
+        Ok(Self {
+            gate: Arc::clone(&delegation.worktree_gate),
+            folder,
+        })
     }
 }
 
-impl Drop for RemovingWorktree<'_> {
+impl Drop for RemovingWorktree {
     fn drop(&mut self) {
-        self.delegation.worktree_gate().removing.remove(&self.folder);
+        self.gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .removing
+            .remove(&self.folder);
     }
 }
 
@@ -1757,7 +1767,7 @@ impl ConversationRunCoordinator {
         // Marked before the lock goes, so `message_child` refuses this child
         // until the removal answers.
         let folder = PathBuf::from(&root.canonical_path);
-        let _removing = match RemovingWorktree::mark(&self.delegation, folder) {
+        let removing = match RemovingWorktree::mark(&self.delegation, folder) {
             Ok(removing) => removing,
             Err(MarkRefused::Removing) => {
                 return Err(kept(format!(
@@ -1773,6 +1783,9 @@ impl ConversationRunCoordinator {
                 source_id,
                 conversation,
                 parent_path: parent_root.canonical_path.clone(),
+                // The mark goes with the removal: a caller dropped while Git
+                // works leaves the folder marked until the job is done.
+                mark: Box::new(removing),
             })
             .await
             .map_err(|error| match error.kind {
