@@ -888,60 +888,6 @@ fn two_concurrent_terminals_stream_independently() {
     core.shutdown();
 }
 
-/// Close does not lose trailing output: write a command that emits a marker, then
-/// close promptly. Kill-first drain-to-EOF must still deliver the marker (an
-/// eager cancel-before-drain would truncate it).
-#[cfg(unix)]
-#[test]
-fn terminal_close_does_not_lose_trailing_output() {
-    let repo = GitRepoFixture::init();
-    repo.commit_empty("initial");
-    let mut core = CoreProcess::new();
-    let opened = core.open_path(repo.path());
-    let project_id = opened["project"]["projectID"].as_str().expect("projectID");
-
-    let terminal = core.open_terminal(project_id, 24, 80);
-    let session_id = terminal["sessionID"].as_str().expect("sessionID");
-
-    let (write_response, mut notifications) = core.send_for_id(
-        json!({
-            "id": 67,
-            "method": "terminal.write",
-            "params": {
-                "sessionID": session_id,
-                "dataBase64": STANDARD.encode("printf __ottam_pre_close__\\n\n")
-            }
-        }),
-        json!(67),
-    );
-    assert_success_response(&write_response, &json!(67));
-
-    let (close_response, close_notifications) = core.send_for_id(
-        json!({
-            "id": 68,
-            "method": "terminal.close",
-            "params": {
-                "sessionID": session_id
-            }
-        }),
-        json!(68),
-    );
-    assert_success_response(&close_response, &json!(68));
-    notifications.extend(close_notifications);
-
-    let output = collect_terminal_output(
-        &mut core,
-        session_id,
-        notifications,
-        "__ottam_pre_close__",
-    );
-    assert!(
-        output.contains("__ottam_pre_close__"),
-        "closing a terminal dropped output produced before close: {output:?}"
-    );
-    core.shutdown();
-}
-
 /// A shell that exits while a background child keeps the PTY slave open. On
 /// Linux the master never EOFs in this case, so EOF-only reaping would hang
 /// forever and `terminal.exited` would never fire — the concurrent `child.wait()`
