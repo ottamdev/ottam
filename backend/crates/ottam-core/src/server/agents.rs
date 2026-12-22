@@ -285,7 +285,7 @@ impl AgentRuntimeBridge {
     }
 
     /// What the proxy's `ottam` path answers with.
-    pub(super) fn ottam_tools(&self) -> Arc<dyn crate::mcp::OttamTools> {
+    pub(super) fn ottam_tools(&self) -> Arc<dyn crate::orchestration::Orchestrator> {
         self.conversation.ottam_tools()
     }
 
@@ -295,9 +295,11 @@ impl AgentRuntimeBridge {
         chat: &ChatService,
         conversation_id: &ConversationID,
     ) -> Result<ottam_protocol::ConversationContinueDelegationResult, CoreError> {
-        self.conversation
+        let delivered = self
+            .conversation
             .continue_delegation(chat, conversation_id)
-            .await
+            .await?;
+        Ok(ottam_protocol::ConversationContinueDelegationResult { run: delivered.run })
     }
 
     /// Send to Parent in a child: its deferred reports wake its parent.
@@ -307,9 +309,11 @@ impl AgentRuntimeBridge {
         workspace_id: &ottam_protocol::WorkspaceID,
         conversation_id: &ConversationID,
     ) -> Result<ottam_protocol::ConversationSendToParentResult, CoreError> {
-        self.conversation
+        let delivered = self
+            .conversation
             .send_to_parent(chat, workspace_id, conversation_id)
-            .await
+            .await?;
+        Ok(ottam_protocol::ConversationSendToParentResult { run: delivered.run })
     }
 
     /// Where MCP servers' questions go: the same question panel as agents'.
@@ -577,6 +581,14 @@ impl AgentRuntimeBridge {
         ),
         CoreError,
     > {
+        let children = match children {
+            ottam_protocol::ConversationDeleteChildren::Keep => {
+                crate::orchestration::ChildrenOnDelete::Keep
+            }
+            ottam_protocol::ConversationDeleteChildren::Delete => {
+                crate::orchestration::ChildrenOnDelete::Delete
+            }
+        };
         self.conversation
             .delete_with_children(chat, workspace_id, conversation_id, children, confirmed)
             .await
