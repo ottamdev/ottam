@@ -708,9 +708,11 @@ pub struct ConversationDeleteResult {
     #[serde(rename = "conversationID")]
     pub conversation_id: ConversationID,
     pub harness_session_cleanup: Vec<HarnessSessionCleanup>,
-    /// The worktree removed with the last conversation working in it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<crate::WorktreeRemoval>,
+    /// Every worktree removed with the last conversation working in it:
+    /// the conversation's own, and with its children deleted, theirs.
+    /// Always sent, empty included: the app requires it.
+    #[serde(default)]
+    pub worktrees: Vec<crate::WorktreeRemoval>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

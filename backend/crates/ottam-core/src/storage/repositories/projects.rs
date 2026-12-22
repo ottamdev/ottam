@@ -160,6 +160,16 @@ impl ProjectRepository {
         Ok((Self::released(connection, source)?, archived))
     }
 
+    /// A managed worktree source, archived or not, with what removing its
+    /// directory needs.
+    pub fn managed_worktree(
+        connection: &mut SqliteConnection,
+        source_id: &ProjectSourceId,
+    ) -> Result<ReleasedWorktree, StorageError> {
+        let source = Self::get_source(connection, source_id)?;
+        Self::released(connection, source)
+    }
+
     fn released(
         connection: &mut SqliteConnection,
         source: ProjectSource,

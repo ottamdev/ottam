@@ -244,8 +244,8 @@ conversation linked to its parent.
 
 ### Tools And Roles
 
-Parent-only: `delegate`, `message_child`, `list_children`, `stop_child`
-(`PARENT_ONLY`). Children get `message_parent`. Both get the history tools and
+Parent-only: `delegate`, `message_child`, `list_children`, `stop_child`,
+`remove_child_worktree` (`PARENT_ONLY`). Children get `message_parent`. Both get the history tools and
 `get_conversation_info`. Delegation is one level deep; a call outside the
 caller's role is refused. Every tool returns at once and none waits on a
 child, so no harness MCP timeout applies. Tool text says children are
@@ -263,6 +263,47 @@ A child is started only while the turn that called `delegate` runs. A parent has
 most `MAX_WORKING_CHILDREN` working children. `message_child` runs an idle
 child at once and a working child at its turn end. `stop_child` cancels the
 child with stop cause `parentAgent` and wakes no one.
+
+### Worktrees
+
+Isolated work runs as a child conversation in a new Ottam worktree, never as a
+live session moved between folders (2026-12-06): ACP has no method that
+changes a session's folder, and reloading in a new one works cleanly on only
+one of the five adapters. `delegate`'s `worktree` flag cuts the worktree with
+the same `create_checkout` as a worktree chat, from where the parent's
+checkout stands: its branch, or its commit on a detached HEAD. Without the
+flag the child shares the parent's root, a worktree included. The flag's text
+limits it to a user's request or files other running work edits, so small
+tasks share (2026-12-13).
+
+- Checkouts count against the server's worktree lane slots
+  (`WorktreeHost`), and a full lane refuses rather than queues. A removal goes
+  through the dispatcher (`WorktreeCommand`), which owns the terminals and
+  cached roots `worktree.remove` closes.
+- A child's report and `list_children` name its branch, folder, commits since
+  the cut and uncommitted files, or say the state is unknown, so the parent
+  can merge without guessing (2026-12-13).
+- `remove_child_worktree` removes only what nothing would lose: the child is
+  idle and alone in the worktree, nothing is uncommitted, and the parent's
+  HEAD contains the branch tip and the worktree's HEAD. Anything else is the
+  user's to delete (2026-12-13). The child stays, detached, and
+  `message_child` to it says why it cannot run.
+- Unlike a user's confirmed removal, a parent's never forces (2026-12-21): the
+  agent's check is the only safeguard, and a file can be saved after it.
+  The dispatcher checks the child is idle (user runs start there too) and
+  reserves the worktree against runs, new conversations and other removals.
+  Plain `git worktree remove` then checks the folder again as it removes it,
+  with untracked files shown whatever the user's config, and nothing falls
+  back to deleting the folder. The source is archived only after Git
+  succeeds, so a refusal changes nothing and leaves no forced removal owed.
+- Known limits: Git deletes ignored files with the folder, and a write racing
+  Git's own check can still be lost. A crash between Git's removal and the
+  archive leaves the child on a missing folder until restart reconciliation
+  covers it. Reports and refusals say "removed" only for an archived source;
+  a worktree detached because its project left the workspace is unavailable,
+  not removed.
+- Deleting with children releases each worktree with its last conversation,
+  once; `ConversationDeleteResult.worktrees` lists every removal.
 
 ### Push-Back And Notes
 

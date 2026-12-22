@@ -74,6 +74,14 @@ Adapter pins live in `backend/crates/ottam-core/src/agent/registry.rs`.
 - Always commit with `git commit -s`, signing the DCO (`CONTRIBUTING.md`) in
   the git user's name, so no commit lands unsigned; submitting the work stays
   the human's certification.
+- Never put secrets or private data in anything that reaches GitHub: commits,
+  fixtures, commit messages, PRs, issues, or comments. That covers keys,
+  tokens, passwords, signing material, `.env` files, personal details, and
+  unredacted logs, transcripts, or screenshots. Use placeholders such as
+  `example.invalid`. The pre-commit hook and CI run `scripts/check-secrets.sh`
+  on added lines; never bypass it or allow-mark a real value. A secret that
+  was pushed is leaked: tell the user so they can rotate it before anyone
+  cleans history.
 - After about three failed attempts, investigate the cause and change approach.
   After a rejected tool call, explain the changed approach before retrying.
 - Support success claims with actual results. UI claims need inspected rendered
@@ -159,8 +167,9 @@ Full gates: `./scripts/test-rust-core.sh` and `./scripts/test-app.sh`. CI's
 `full-tests` runs Rust tests, protocol guards, and Clippy on Linux, and
 affected Swift checks on macOS in parallel; it runs every gate on pushes to
 `main`. Report what ran; never imply pending CI passed.
-`./scripts/install-git-hooks.sh` installs the pre-commit hook (whitespace, plus
-the docs check when Markdown changes); fix failures rather than bypassing it.
+`./scripts/install-git-hooks.sh` installs the pre-commit hook (whitespace, append-only
+migrations, secrets, plus the docs check when Markdown changes); fix failures
+rather than bypassing it.
 `scripts/prune-rust-target.sh` cleans `backend/target` past
 `OTTAM_RUST_TARGET_MAX_GB` (default 20; 0 disables), so expect an occasional
 cold build.

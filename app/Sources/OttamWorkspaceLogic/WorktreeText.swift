@@ -71,6 +71,33 @@ public enum WorktreeText {
             + " Keeping them keeps the worktree."
     }
 
+    /// Whether deleting the last conversation on `root` removes a worktree the
+    /// alert must name: an available one, or one detached only because its
+    /// project left the workspace, which still goes with its last
+    /// conversation. One Core reported gone (detached while its project is a
+    /// member) has nothing left to say.
+    public static func deletionRemovesWorktree(_ root: WorkingRootSummary, projectIsMember: Bool) -> Bool {
+        root.worktree != nil && (root.availability == .available || !projectIsMember)
+    }
+
+    /// The paragraph Delete Conversation… adds for a parent whose delegated
+    /// conversations work in worktrees of their own: what Delete All does to
+    /// each. Nil when none does.
+    public static func childWorktreesDeletion(_ worktrees: [WorktreeConfirmation]) -> String? {
+        // Core removes a worktree with the last conversation working in it.
+        let removed = worktrees.filter { $0.conversationCount <= 1 }
+        guard !removed.isEmpty else { return nil }
+        if let only = removed.first, removed.count == 1 {
+            return "Its delegated conversation works in its own worktree, \(only.branch). "
+                + "Delete All removes it too: " + lowercasedFirst(removal(only))
+                + " Keeping the conversation keeps the worktree."
+        }
+        let lines = removed.map { "\($0.branch): " + lowercasedFirst(removal($0)) }
+        return "Its delegated conversations work in \(removed.count) worktrees of their own. "
+            + "Delete All removes them too:\n" + lines.joined(separator: "\n")
+            + "\nKeeping the conversations keeps their worktrees."
+    }
+
     /// What a removal Core reported is worth telling: a folder left behind, a
     /// kept branch, or Core's word on either. Nil when it went as the alert
     /// said. Core's message says whether it tries again.

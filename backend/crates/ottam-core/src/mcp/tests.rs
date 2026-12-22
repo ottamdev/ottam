@@ -1790,8 +1790,9 @@ mod proxied {
                     .agent
                     .or(request.engine)
                     .unwrap_or_else(|| "own".to_owned());
+                let place = if request.worktree { " in a worktree" } else { "" };
                 Ok(format!(
-                    "{agent} from {}: {}",
+                    "{agent}{place} from {}: {}",
                     caller.conversation_id.0, request.prompt
                 ))
             })
@@ -1823,6 +1824,13 @@ mod proxied {
         ) -> futures::future::BoxFuture<'_, Result<String, String>> {
             Box::pin(async move { Ok(format!("stopped {child}")) })
         }
+        fn remove_child_worktree(
+            &self,
+            _caller: crate::mcp::McpCaller,
+            child: String,
+        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
+            Box::pin(async move { Ok(format!("removed {child}'s worktree")) })
+        }
         fn message_parent(
             &self,
             _caller: crate::mcp::McpCaller,
@@ -1850,11 +1858,12 @@ mod proxied {
         }
     }
 
-    const PARENT_TOOLS: [&str; 7] = [
+    const PARENT_TOOLS: [&str; 8] = [
         "delegate",
         "message_child",
         "list_children",
         "stop_child",
+        "remove_child_worktree",
         "get_conversation_info",
         "get_session_messages",
         "get_session_toolcall_output",
@@ -2473,6 +2482,12 @@ mod proxied {
                     "A delegated agent cannot delegate; report back to your parent instead"
                 );
                 assert_eq!(
+                    chat.call("remove_child_worktree", json!({"child": "review-bot"}))
+                        .await
+                        .expect("completes"),
+                    "A delegated agent cannot delegate; report back to your parent instead"
+                );
+                assert_eq!(
                     chat.call(
                         "delegate",
                         json!({"agent": "review-bot", "prompt": "Review it"})
@@ -2544,6 +2559,31 @@ mod proxied {
                         .await
                         .expect("completes"),
                     "own from conversation-session-1: Review it"
+                );
+                // `worktree` may come as a string, and is only a flag.
+                assert_eq!(
+                    chat.call("delegate", json!({"prompt": "Review it", "worktree": "true"}))
+                        .await
+                        .expect("completes"),
+                    "own in a worktree from conversation-session-1: Review it"
+                );
+                assert_eq!(
+                    chat.call("delegate", json!({"prompt": "Review it", "worktree": false}))
+                        .await
+                        .expect("completes"),
+                    "own from conversation-session-1: Review it"
+                );
+                assert_eq!(
+                    chat.call("delegate", json!({"prompt": "Review it", "worktree": "yes"}))
+                        .await
+                        .expect("completes"),
+                    "`worktree` must be true or false"
+                );
+                assert_eq!(
+                    chat.call("remove_child_worktree", json!({"child": "review-bot"}))
+                        .await
+                        .expect("completes"),
+                    "removed review-bot's worktree"
                 );
                 assert!(chat
                     .call(

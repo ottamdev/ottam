@@ -215,7 +215,9 @@ parallel one. Core cuts it on a new branch under `$OTTAM_HOME/worktrees`
 (2026-11-18), so Ottam owns its lifetime and never writes beside the user's
 checkout: omitting `worktreeBaseRef` cuts from the primary checkout's current
 HEAD, while an explicit `refs/heads/…` or `refs/remotes/…` ref is resolved
-verbatim by exact ref before recording `worktree_base_commit`. The ref the
+verbatim by exact ref before recording `worktree_base_commit`. A delegated
+child's worktree is cut from its parent's checkout instead, a worktree
+included ([MCP › Worktrees](mcp.md#worktrees)). The ref the
 commit came from, explicit or the branch the primary checkout was on, is
 recorded as `worktree_base_ref` (2026-12-01) so Review can compare against
 the base branch as it moves. It is NULL for a detached HEAD and for rows that

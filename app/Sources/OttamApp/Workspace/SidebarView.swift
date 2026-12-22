@@ -35,6 +35,9 @@ struct SidebarView: View {
     @State private var deletionTarget: ConversationSummary?
     /// The deletion target's worktree, read before its alert shows.
     @State private var deletionWorktree: WorktreeConfirmation?
+    /// The worktrees its delegated conversations work in alone, which
+    /// Delete All removes too.
+    @State private var deletionChildWorktrees: [WorktreeConfirmation] = []
     @State private var worktreeRemovalTarget: WorktreeConfirmation?
     /// Each confirmation request's ticket; only the latest one's answer
     /// opens an alert.
@@ -268,27 +271,52 @@ struct SidebarView: View {
         .tag(SidebarSelection.conversation(item.id))
     }
 
-    /// The alert waits for the worktree's status, so it can say what goes.
-    /// A worktree detached only by its project leaving still goes with its
-    /// last conversation, so it is asked about too; one Core reported gone
-    /// (detached while its project is a member) has nothing left to say.
+    /// The alert waits for the worktrees' status, so it can say what goes.
     private func requestDeletion(of conversation: ConversationSummary) {
         confirmationGeneration &+= 1
         let generation = confirmationGeneration
         let root = conversation.workingRoot
-        let projectIsMember = chatWorkspace.projects.contains { $0.project.projectID == root.projectID }
-        guard root.worktree != nil, root.availability == .available || !projectIsMember else {
+        let asksAboutOwn = WorktreeText.deletionRemovesWorktree(root, projectIsMember: projectIsMember(root))
+        let childRoots = childWorktreeRoots(of: conversation)
+        guard asksAboutOwn || !childRoots.isEmpty else {
             deletionWorktree = nil
+            deletionChildWorktrees = []
             deletionTarget = conversation
             return
         }
         Task {
-            let worktree = await chatWorkspace.worktreeConfirmation(of: root, backend: backend)
+            let worktree = asksAboutOwn
+                ? await chatWorkspace.worktreeConfirmation(of: root, backend: backend) : nil
+            var childWorktrees: [WorktreeConfirmation] = []
+            for childRoot in childRoots {
+                if let confirmation = await chatWorkspace.worktreeConfirmation(of: childRoot, backend: backend) {
+                    childWorktrees.append(confirmation)
+                }
+            }
             // A later request or a dismissal outranks this answer.
             guard generation == confirmationGeneration else { return }
             deletionWorktree = worktree
+            deletionChildWorktrees = childWorktrees
             deletionTarget = conversation
         }
+    }
+
+    /// The worktrees a parent's delegated conversations work in apart from
+    /// it, one per worktree.
+    private func childWorktreeRoots(of conversation: ConversationSummary) -> [WorkingRootSummary] {
+        var seen: Set<ProjectSourceID> = []
+        return delegatedChildren(of: conversation).compactMap { child in
+            let root = child.workingRoot
+            guard WorktreeText.deletionRemovesWorktree(root, projectIsMember: projectIsMember(root)),
+                  let sourceID = root.sourceID, sourceID != conversation.workingRoot.sourceID,
+                  seen.insert(sourceID).inserted
+            else { return nil }
+            return root
+        }
+    }
+
+    private func projectIsMember(_ root: WorkingRootSummary) -> Bool {
+        chatWorkspace.projects.contains { $0.project.projectID == root.projectID }
     }
 
     private func requestWorktreeRemoval(of root: WorkingRootSummary) {
@@ -486,7 +514,8 @@ struct SidebarView: View {
                 + "a kept conversation stops working and stands on its own in the sidebar."
             : "It delegated \(children.count) tasks, to \(ListFormatter.localizedString(byJoining: Array(Set(names)).sorted())). "
                 + "Delete those conversations too, or keep them: kept conversations stop working and stand on their own in the sidebar."
-        return [removes, delegated, worktree].compactMap { $0 }.joined(separator: "\n\n")
+        let childWorktrees = WorktreeText.childWorktreesDeletion(deletionChildWorktrees)
+        return [removes, delegated, worktree, childWorktrees].compactMap { $0 }.joined(separator: "\n\n")
     }
 
     private var deleteConfirmationPresented: Binding<Bool> {
@@ -496,6 +525,7 @@ struct SidebarView: View {
             if !presented {
                 deletionTarget = nil
                 deletionWorktree = nil
+                deletionChildWorktrees = []
                 confirmationGeneration &+= 1
             }
         }

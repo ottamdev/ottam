@@ -23,7 +23,10 @@ use crate::server::chat::{
     ChatService, ChildLink, DelegatedChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
     HISTORY_MAX_ENTRIES,
 };
+use crate::server::chat::NewWorktreeSource;
 use crate::server::text::excerpt;
+use crate::server::worktrees::{HeldCheckout, WorktreeHost};
+use crate::storage::models::{ConversationId, ProjectId, ProjectSourceId, WorkspaceId};
 use crate::storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
 use crate::storage::Database;
 use ottam_protocol::{
@@ -32,8 +35,8 @@ use ottam_protocol::{
     ConversationListChangedParams, ConversationRunID, ConversationRunStatus,
     ConversationRunSummary, ConversationSendToParentResult, ConversationStartRunParams,
     DelegationNote, DelegationNoteKind, DelegationNoteState, DelegationStopCause, DelegationTask,
-    EngineID, ProtocolNotification, RunOrigin, WorkingRootAvailability, WorkingRootSelection,
-    WorkspaceID, DELEGATION_ACK_DIRECTIVE, METHOD_CONVERSATION_LIST_CHANGED,
+    EngineID, ProtocolNotification, RunOrigin, WorkingRootAvailability, WorkingRootKind,
+    WorkingRootSelection, WorkingRootSummary, WorkspaceID, DELEGATION_ACK_DIRECTIVE, METHOD_CONVERSATION_LIST_CHANGED,
 };
 use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -160,11 +163,13 @@ fn current_mode(detail: &ConversationDetail) -> Option<(EngineID, Option<String>
     Some((run.engine_id.clone(), mode))
 }
 
-/// What delegation needs from the server: the chats of any workspace, and
-/// the database named agents are kept in.
+/// What delegation needs from the server: the chats of any workspace, the
+/// database named agents are kept in, and worktrees for isolated children.
 pub(in crate::server) struct DelegationHost {
     pub(in crate::server) chats: Arc<dyn Fn(&WorkspaceID) -> ChatService + Send + Sync>,
     pub(in crate::server) database: Database,
+    /// Without it, as in most tests, a worktree delegation is refused.
+    pub(in crate::server) worktrees: Option<WorktreeHost>,
 }
 
 #[derive(Default)]
@@ -331,6 +336,92 @@ fn usage_lines(runs: &[ConversationRunSummary], more: bool) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+/// `n` of `noun`, pluralized with an `s`.
+fn count(n: u32, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+/// Why a child's own worktree is unavailable, after "its": removed, or
+/// detached only because its project left the workspace, folder intact.
+/// The flag says it was removed.
+async fn unavailable_worktree(
+    chat: &ChatService,
+    root: &WorkingRootSummary,
+    branch: &str,
+) -> (bool, String) {
+    let removed = match &root.source_id {
+        Some(source_id) => chat.worktree_removed(source_id).await,
+        None => true,
+    };
+    let why = if removed {
+        format!("worktree on branch {branch} was removed")
+    } else {
+        format!(
+            "worktree on branch {branch} is unavailable because its project is no longer in \
+             this workspace"
+        )
+    };
+    (removed, why)
+}
+
+/// Where a child with its own worktree left its work, as its reports and
+/// `list_children` say it: the branch and folder to merge from, and what
+/// merging the branch would leave out. Read with `worktree.status`'s code.
+async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> String {
+    let Some(worktree) = root.worktree.clone() else {
+        return String::new();
+    };
+    if root.availability != WorkingRootAvailability::Available {
+        let (_, unavailable) = unavailable_worktree(chat, root, &worktree.branch).await;
+        return format!("Its {unavailable}.");
+    }
+    let location = format!(
+        "Its work is on branch {} in its own worktree at {}.",
+        worktree.branch, root.canonical_path
+    );
+    let (path, branch, base) = (
+        root.canonical_path.clone(),
+        worktree.branch.clone(),
+        worktree.base_commit.clone(),
+    );
+    let changes = crate::git::run_blocking("worktreeStatus", move || {
+        crate::git::worktree_changes(&path, &branch, &base)
+    })
+    .await;
+    let changes = match changes {
+        Ok(changes) => changes,
+        Err(error) => {
+            return format!(
+                "{location} Its state could not be read ({}), so whether it left new \
+                 commits or uncommitted files is unknown.",
+                error.message
+            )
+        }
+    };
+    let mut report = format!(
+        "{location} Since the worktree was cut: {} on the branch, {}.",
+        count(changes.branch_commits, "commit"),
+        match changes.uncommitted {
+            0 => "no uncommitted files".to_owned(),
+            n => count(n, "uncommitted file"),
+        }
+    );
+    if changes.uncommitted > 0 {
+        report.push_str(" Uncommitted files are not on the branch, so merging it leaves them out.");
+    }
+    if changes.unbranched_commits > 0 {
+        report.push_str(&format!(
+            " {} at its HEAD on no branch.",
+            count(changes.unbranched_commits, "commit")
+        ));
+    }
+    report
 }
 
 /// A child's state, as `list_children` and the status block name it.
@@ -877,6 +968,7 @@ impl ConversationRunCoordinator {
             title,
             prompt,
             mode: request_mode,
+            worktree: isolated,
             ..
         } = request;
         let definition = &target.definition;
@@ -936,17 +1028,27 @@ impl ConversationRunCoordinator {
             },
             _ => WorkingRootSelection::WorkspaceFiles,
         };
+        let task_name = task_title(title.as_deref(), &prompt);
+        // Last before the child is recorded, so a refusal above leaves no
+        // checkout to undo.
+        let checkout = if isolated {
+            Some(self.child_checkout(&caller, &root, &task_name).await?)
+        } else {
+            None
+        };
         let body = if target.instructions.is_empty() {
             prompt.clone()
         } else {
             format!("{}\n\n{}", target.instructions, prompt)
         };
         let task = DelegationTask {
-            title: task_title(title.as_deref(), &prompt),
+            title: task_name,
             prompt: prompt.clone(),
             instructions: target.instructions.clone(),
             started_by_engine_id: Some(EngineID(caller.agent_id.0.clone())),
         };
+        // Without `worktree` the child works where its parent does, a
+        // worktree included; with it, in a new worktree of its own.
         let created = chat
             .create_conversation(
                 selection,
@@ -957,11 +1059,21 @@ impl ConversationRunCoordinator {
                     idempotency_key: uuid::Uuid::now_v7().to_string(),
                     attachment_ids: Vec::new(),
                 }),
-                // The child works where its parent does, a worktree included.
-                None,
+                checkout.as_ref().map(|(_, held)| NewWorktreeSource {
+                    canonical_path: held.created.canonical_path.clone(),
+                    worktree: held.created.worktree.clone(),
+                }),
             )
-            .await
-            .map_err(|error| error.message)?;
+            .await;
+        let created = match (created, checkout) {
+            (Ok(created), _) => created,
+            (Err(error), checkout) => {
+                if let Some((host, held)) = checkout {
+                    host.discard(held).await;
+                }
+                return Err(error.message);
+            }
+        };
         let child = created.conversation.conversation.conversation_id.clone();
         let input = created
             .initial_input
@@ -1019,12 +1131,71 @@ impl ConversationRunCoordinator {
                 target.name, child.0, error.message
             ));
         }
+        let place = if isolated {
+            " It works in its own worktree; its report names the branch and folder.".to_owned()
+        } else {
+            String::new()
+        };
         Ok(format!(
-            "Delegated to {} in conversation {}. It is working now. Its report will \
-             arrive in this conversation as a new message when it finishes, so do not \
-             wait or poll for it: continue with other work, or end your turn.",
+            "Delegated to {} in conversation {}. It is working now.{place} Its report \
+             will arrive in this conversation as a new message when it finishes, so do \
+             not wait or poll for it: continue with other work, or end your turn.",
             target.name, child.0
         ))
+    }
+
+    /// A new worktree for a child, cut from where its parent's checkout
+    /// stands: the parent's branch, or its commit on a detached HEAD.
+    async fn child_checkout(
+        &self,
+        caller: &McpCaller,
+        parent_root: &WorkingRootSummary,
+        task_name: &str,
+    ) -> Result<(WorktreeHost, HeldCheckout), String> {
+        let project_id = parent_root
+            .project_id
+            .as_ref()
+            .filter(|_| parent_root.kind == WorkingRootKind::Project)
+            .ok_or(
+                "This conversation does not work in a git project, so a delegated agent \
+                 cannot get a worktree, and nothing was started. Delegate without \
+                 `worktree` to share this folder.",
+            )?;
+        if parent_root.availability != WorkingRootAvailability::Available {
+            return Err(
+                "This conversation's folder is unavailable, so no worktree can be cut from \
+                 it, and nothing was started."
+                    .to_owned(),
+            );
+        }
+        let host = self
+            .delegation
+            .host
+            .get()
+            .and_then(|host| host.worktrees.clone())
+            .ok_or("Ottam cannot create worktrees right now, so nothing was started.")?;
+        let (Ok(workspace_id), Ok(project_id)) = (
+            WorkspaceId::try_from(caller.workspace_id.0.as_str()),
+            ProjectId::try_from(project_id.0.as_str()),
+        ) else {
+            return Err("Ottam could not tell which project to cut a worktree from.".to_owned());
+        };
+        let held = host
+            .checkout(
+                workspace_id,
+                project_id,
+                parent_root.canonical_path.clone(),
+                task_name.to_owned(),
+            )
+            .await
+            .map_err(|error| {
+                format!(
+                    "Ottam could not create a worktree for the delegated agent, so nothing \
+                     was started: {}",
+                    error.message
+                )
+            })?;
+        Ok((host, held))
     }
 
     async fn list_children(&self, caller: McpCaller) -> Result<String, String> {
@@ -1047,6 +1218,11 @@ impl ConversationRunCoordinator {
                 child.conversation_id.0,
                 state.label()
             );
+            if let Some(root) =
+                Self::own_worktree(&chat, &caller.conversation_id, &child.conversation_id).await
+            {
+                line.push_str(&format!(". {}", worktree_report(&chat, &root).await));
+            }
             if let Some(run) = latest {
                 let report = chat
                     .final_report(&child.conversation_id, &run.run_id)
@@ -1183,6 +1359,168 @@ impl ConversationRunCoordinator {
         }
     }
 
+    /// A child's working root when it works in a worktree of its own rather
+    /// than its parent's folder.
+    async fn own_worktree(
+        chat: &ChatService,
+        parent: &ConversationID,
+        child: &ConversationID,
+    ) -> Option<WorkingRootSummary> {
+        let root = chat.working_root(child).await.ok()?;
+        root.worktree.as_ref()?;
+        let parent_source = chat
+            .working_root(parent)
+            .await
+            .ok()
+            .and_then(|root| root.source_id);
+        (root.source_id.is_some() && root.source_id != parent_source).then_some(root)
+    }
+
+    /// `remove_child_worktree`: remove a finished child's worktree once
+    /// nothing in it would be lost. The child's conversation stays,
+    /// detached; anything the parent cannot prove merged is the user's to
+    /// delete.
+    async fn remove_child_worktree(
+        &self,
+        caller: McpCaller,
+        child: String,
+    ) -> Result<String, String> {
+        let chat = self
+            .chat(&caller.workspace_id)
+            .ok_or("Ottam cannot remove worktrees right now")?;
+        let host = self
+            .delegation
+            .host
+            .get()
+            .and_then(|host| host.worktrees.clone())
+            .ok_or("Ottam cannot remove worktrees right now")?;
+        let parent = caller.conversation_id.clone();
+        let child = Self::resolve_child(&chat, &parent, &child).await?;
+        // With `delegate` and `message_child`, so neither starts this child
+        // while its worktree is checked and removed.
+        let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
+        let name = format!("{} ({})", child.name, child.conversation_id.0);
+        let Some(root) = Self::own_worktree(&chat, &parent, &child.conversation_id).await else {
+            return Err(format!(
+                "{name} works in your folder, not a worktree of its own, so there is no \
+                 worktree to remove."
+            ));
+        };
+        let (Some(worktree), Some(source_id)) = (root.worktree.clone(), root.source_id.clone())
+        else {
+            return Err(format!("Ottam could not tell which worktree {name} works in."));
+        };
+        if root.availability != WorkingRootAvailability::Available {
+            let (removed, unavailable) =
+                unavailable_worktree(&chat, &root, &worktree.branch).await;
+            return Err(if removed {
+                format!("{name}'s {unavailable} already.")
+            } else {
+                format!("{name}'s {unavailable}, so nothing was removed.")
+            });
+        }
+        if self.is_working(&child.conversation_id).await {
+            return Err(format!(
+                "{name} is still working, so its worktree was kept. Wait for its report \
+                 before removing it."
+            ));
+        }
+        let parent_root = chat
+            .working_root(&parent)
+            .await
+            .map_err(|error| error.message)?;
+        let (path, branch, base) = (
+            root.canonical_path.clone(),
+            worktree.branch.clone(),
+            worktree.base_commit.clone(),
+        );
+        let parent_path = parent_root.canonical_path.clone();
+        let checked = crate::git::run_blocking("worktreeRemovalCheck", move || {
+            let changes = crate::git::worktree_changes(&path, &branch, &base)?;
+            let parent_head = crate::git::head_commit(&parent_path)?;
+            let mut unmerged = false;
+            for commit in [crate::git::branch_commit(&path, &branch)?, crate::git::head_commit(&path)?]
+                .into_iter()
+                .flatten()
+            {
+                unmerged |= match &parent_head {
+                    Some(head) => !crate::git::is_ancestor(&parent_path, &commit, head)?,
+                    None => true,
+                };
+            }
+            Ok((changes, unmerged))
+        })
+        .await;
+        let (changes, unmerged) = checked.map_err(|error| {
+            format!(
+                "Ottam could not read {name}'s worktree, so it was kept: {}",
+                error.message
+            )
+        })?;
+        if changes.uncommitted > 0 {
+            return Err(format!(
+                "{name}'s worktree has {}, so it was kept. Ask {} to commit them, or leave \
+                 the worktree for the user to delete.",
+                count(changes.uncommitted, "uncommitted file"),
+                child.name
+            ));
+        }
+        if unmerged {
+            return Err(format!(
+                "{name}'s worktree has commits your checkout at {} does not contain, so it \
+                 was kept. Merge branch {} first, or leave the worktree for the user to \
+                 delete.",
+                parent_root.canonical_path, worktree.branch
+            ));
+        }
+        let (Ok(source_id), Ok(conversation)) = (
+            ProjectSourceId::try_from(source_id.0.as_str()),
+            ConversationId::try_from(child.conversation_id.0.as_str()),
+        ) else {
+            return Err(format!("Ottam could not tell which worktree {name} works in."));
+        };
+        let removal = host
+            .remove_sole(caller.workspace_id.clone(), source_id, conversation)
+            .await
+            .map_err(|error| match error.kind {
+                "worktreeShared" => format!(
+                    "Another conversation also works in {name}'s worktree, so it was kept."
+                ),
+                "conversationWorking" => format!(
+                    "{name} is still working, so its worktree was kept. Wait for its report \
+                     before removing it."
+                ),
+                _ => format!("{name}'s worktree was kept: {}", error.message),
+            })?;
+        // Git checked the folder again as it removed it; nothing was
+        // detached when it refused.
+        if !removal.removed {
+            return Err(format!(
+                "{name}'s worktree at {} was kept: {}",
+                removal.path,
+                removal.message.as_deref().unwrap_or("Ottam could not remove it.")
+            ));
+        }
+        let branch = if removal.branch_kept {
+            format!("Its branch {} is kept.", removal.branch)
+        } else {
+            format!(
+                "Its branch {} had no commits of its own and was deleted.",
+                removal.branch
+            )
+        };
+        let note = removal
+            .message
+            .as_deref()
+            .map(|message| format!(" {message}"))
+            .unwrap_or_default();
+        Ok(format!(
+            "Removed {name}'s worktree at {}. {branch}{note} Its conversation stays \
+             readable with get_session_messages, but it cannot work again.",
+            removal.path
+        ))
+    }
+
     /// One of `parent`'s children, by conversation id, or by its task title
     /// or agent name when only one child has it.
     async fn resolve_child(
@@ -1262,7 +1600,32 @@ impl ConversationRunCoordinator {
         let parent = caller.conversation_id.clone();
         let child = Self::resolve_child(&chat, &parent, &child).await?;
         // Waking an idle child counts against the cap as delegating does.
+        // Held before the worktree is read, so a removal in progress
+        // finishes first and this refuses instead of storing the message.
         let _starting = super::lock_conversation(&self.delegation.starting, &parent).await;
+        if let Some(root) = Self::own_worktree(&chat, &parent, &child.conversation_id).await {
+            if root.availability != WorkingRootAvailability::Available {
+                let branch = root
+                    .worktree
+                    .as_ref()
+                    .map(|worktree| worktree.branch.clone())
+                    .unwrap_or_default();
+                let (removed, unavailable) = unavailable_worktree(&chat, &root, &branch).await;
+                let name = format!("{} ({})", child.name, child.conversation_id.0);
+                return Err(if removed {
+                    format!(
+                        "{name} cannot work again: its {unavailable}. Its conversation \
+                         stays readable with get_session_messages; to continue its work, \
+                         delegate a new task."
+                    )
+                } else {
+                    format!(
+                        "{name} cannot work now: its {unavailable}. The user can add the \
+                         project back to this workspace."
+                    )
+                });
+            }
+        }
         if !self.is_working(&child.conversation_id).await {
             let working = self.working_children(&chat, &parent).await?;
             if working.len() >= MAX_WORKING_CHILDREN {
@@ -1821,6 +2184,14 @@ impl ConversationRunCoordinator {
                 ),
                 None => excerpt(&report, REPORT_PROMPT_CHARS),
             };
+            // First, so cutting a long report never cuts where the work is.
+            let body = match Self::own_worktree(chat, &parent, &conversation).await {
+                Some(root) if body.trim().is_empty() => {
+                    format!("{}\n\n(no final message)", worktree_report(chat, &root).await)
+                }
+                Some(root) => format!("{}\n\n{body}", worktree_report(chat, &root).await),
+                None => body,
+            };
             let posted = chat.post_note(&parent, &note, body, record_only).await;
             // The child's card shows how its turn ended, and a deferred
             // report's child offers Send to Parent.
@@ -2154,8 +2525,10 @@ impl ConversationRunCoordinator {
         children: ConversationDeleteChildren,
     ) -> Result<(ConversationDeleteResult, Vec<ReleasedWorktree>), CoreError> {
         let delegated = chat.children(conversation).await?;
-        // A parent and its children share a worktree, so with children
-        // deleted it is the last child's delete that releases it.
+        // Each delete releases the worktrees it was the last conversation
+        // on: one a parent shares with its children goes with the last of
+        // them, and a child's own goes with that child. Storage archives a
+        // source once, so each is released exactly once.
         let (mut result, mut released) = self.delete_conversation(chat, conversation).await?;
         for child in &delegated {
             match children {
@@ -2311,6 +2684,14 @@ impl OttamTools for DelegationTools {
         message: String,
     ) -> BoxFuture<'_, Result<String, String>> {
         Box::pin(async move { self.coordinator()?.message_parent(caller, message).await })
+    }
+
+    fn remove_child_worktree(
+        &self,
+        caller: McpCaller,
+        child: String,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move { self.coordinator()?.remove_child_worktree(caller, child).await })
     }
 
     fn session_messages(
