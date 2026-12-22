@@ -11616,6 +11616,9 @@ enum Meanwhile {
     SecondRemoval,
     /// The user presses Continue on the child, which holds a message.
     Continue,
+    /// The user deletes the parent, keeping its children, and the child,
+    /// now on its own, delegates without `worktree` into the same folder.
+    KeptChildDelegates,
 }
 
 /// A parent on a git project that may delegate into worktrees, with a
@@ -11919,6 +11922,40 @@ impl WorktreeDelegation {
                                 Ok(Ok(_)) => Ok(()),
                                 Ok(Err(error)) => Err(error.message),
                                 Err(_) => Err("the delete waited on the removal".to_owned()),
+                            });
+                        }
+                        Some(Meanwhile::KeptChildDelegates) => {
+                            self.harness
+                                .bridge
+                                .delete_conversation_with_children(
+                                    &self.harness.env.chat,
+                                    &self.harness.env.workspace_id,
+                                    &self.harness.conversation_id,
+                                    ottam_protocol::ConversationDeleteChildren::Keep,
+                                    None,
+                                )
+                                .await
+                                .expect("deletes the parent");
+                            let delegated = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                tools.delegate(
+                                    self.harness.child_caller(child),
+                                    DelegateArgs {
+                                        agent: Some("review-bot".into()),
+                                        prompt: "hold".into(),
+                                        ..Default::default()
+                                    }
+                                    .command(),
+                                ),
+                            )
+                            .await;
+                            self.meanwhile = Some(match delegated {
+                                Ok(Err(refused)) if refused.message.contains("being removed") => {
+                                    Ok(())
+                                }
+                                Ok(Err(refused)) => Err(refused.message),
+                                Ok(Ok(started)) => Err(format!("started {started:?}")),
+                                Err(_) => Err("the delegate waited on the removal".to_owned()),
                             });
                         }
                         Some(Meanwhile::Nothing) | None => {}
@@ -12336,6 +12373,21 @@ async fn a_second_removal_leaves_the_first_ones_mark() {
     fixture.harness.bridge.shutdown().await;
     removed.expect("the first removal removes");
     assert_eq!(meanwhile, Some(Ok(())));
+}
+
+/// The removal gate is the folder's, not the child's: a conversation the
+/// kept child delegates to without `worktree` would share the folder Git is
+/// removing, so it is refused.
+#[tokio::test]
+async fn a_folder_being_removed_takes_no_new_conversation() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    let _ = fixture
+        .remove_after(&child, Meanwhile::KeptChildDelegates)
+        .await;
+    let delegated = fixture.meanwhile.take();
+    fixture.harness.bridge.shutdown().await;
+    assert_eq!(delegated, Some(Ok(())));
 }
 
 /// A removal waiting on the dispatcher holds no delegation lock: a delete

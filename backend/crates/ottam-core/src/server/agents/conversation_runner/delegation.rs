@@ -196,8 +196,8 @@ pub(in crate::server::agents) struct Delegation {
     /// Children's runs stopped because their parent's turn was: their notes
     /// wait for the user.
     stopped_with_parent: StdMutex<HashSet<ConversationRunID>>,
-    /// Children whose worktree a parent's removal hands the dispatcher, and
-    /// the run starts under way, under one lock: the removal lets go of
+    /// Worktree folders a parent's removal hands the dispatcher, and the
+    /// folders run starts are under way in, under one lock: the removal lets go of
     /// `starting` while it waits, so starts read this instead.
     worktree_gate: StdMutex<WorktreeGate>,
     /// Children's runs their parent's agent stopped with `stop_child`: their
@@ -454,53 +454,57 @@ async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> Strin
     report
 }
 
-/// Which children's worktrees are being removed, and which conversations
-/// have a run start under way. A removal marks a child only while no start
-/// of it is under way, and a start goes ahead only while its conversation is
-/// not marked, so a run never starts in a folder Git is removing: a start
-/// that went first has registered its run before the dispatcher checks the
-/// child is idle.
+/// Which worktree folders are being removed, and in which folders a run
+/// start is under way, by working-root path, so a conversation that came to
+/// share a folder after the removal's checks counts too. A removal marks a
+/// folder only while no start in it is under way, and a start goes ahead
+/// only while its folder is not marked, so a run never starts in a folder
+/// Git is removing: a start that went first has registered its run before
+/// the dispatcher checks the folder's conversations are idle.
 #[derive(Default)]
 struct WorktreeGate {
-    removing: HashSet<ConversationID>,
-    starting: HashMap<ConversationID, usize>,
+    removing: HashSet<PathBuf>,
+    starting: HashMap<PathBuf, usize>,
 }
 
-/// Why a removal could not mark its child.
+impl WorktreeGate {
+    fn removing(&self, folder: &std::path::Path) -> bool {
+        self.removing.contains(folder)
+    }
+}
+
+/// Why a removal could not mark its folder.
 enum MarkRefused {
-    /// Another removal of the child holds the mark.
+    /// Another removal of the folder holds the mark.
     Removing,
-    /// A run of the child is starting.
+    /// A run in the folder is starting.
     Starting,
 }
 
-/// A child marked in [`WorktreeGate::removing`] until dropped, so a removal
-/// that fails or is cancelled leaves no mark. Only the removal that set the
-/// mark holds one, so another removal's end never clears it.
+/// A folder marked in [`WorktreeGate::removing`] until dropped, so a
+/// removal that fails or is cancelled leaves no mark. Only the removal that
+/// set the mark holds one, so another removal's end never clears it.
 struct RemovingWorktree<'a> {
     delegation: &'a Delegation,
-    child: ConversationID,
+    folder: PathBuf,
 }
 
 impl<'a> RemovingWorktree<'a> {
-    fn mark(delegation: &'a Delegation, child: &ConversationID) -> Result<Self, MarkRefused> {
+    fn mark(delegation: &'a Delegation, folder: PathBuf) -> Result<Self, MarkRefused> {
         let mut gate = delegation.worktree_gate();
-        if gate.starting.contains_key(child) {
+        if gate.starting.contains_key(&folder) {
             return Err(MarkRefused::Starting);
         }
-        if !gate.removing.insert(child.clone()) {
+        if !gate.removing.insert(folder.clone()) {
             return Err(MarkRefused::Removing);
         }
-        Ok(Self {
-            delegation,
-            child: child.clone(),
-        })
+        Ok(Self { delegation, folder })
     }
 }
 
 impl Drop for RemovingWorktree<'_> {
     fn drop(&mut self) {
-        self.delegation.worktree_gate().removing.remove(&self.child);
+        self.delegation.worktree_gate().removing.remove(&self.folder);
     }
 }
 
@@ -508,35 +512,39 @@ impl Drop for RemovingWorktree<'_> {
 /// is registered or the start fails.
 struct StartingRun<'a> {
     delegation: &'a Delegation,
-    conversation: ConversationID,
+    folder: PathBuf,
 }
 
 impl<'a> StartingRun<'a> {
-    /// Refused while the conversation's worktree is being removed.
-    fn begin(delegation: &'a Delegation, conversation: &ConversationID) -> Result<Self, CoreError> {
+    /// Refused while `folder`, the run's working root, is being removed.
+    fn begin(delegation: &'a Delegation, folder: &std::path::Path) -> Result<Self, CoreError> {
         let mut gate = delegation.worktree_gate();
-        if gate.removing.contains(conversation) {
-            return Err(CoreError::new(
-                "worktreeRemoving",
-                "this conversation's worktree is being removed",
-            )
-            .recoverable(true));
+        if gate.removing(folder) {
+            return Err(worktree_removing());
         }
-        *gate.starting.entry(conversation.clone()).or_default() += 1;
+        *gate.starting.entry(folder.to_owned()).or_default() += 1;
         Ok(Self {
             delegation,
-            conversation: conversation.clone(),
+            folder: folder.to_owned(),
         })
     }
+}
+
+fn worktree_removing() -> CoreError {
+    CoreError::new(
+        "worktreeRemoving",
+        "this conversation's worktree is being removed",
+    )
+    .recoverable(true)
 }
 
 impl Drop for StartingRun<'_> {
     fn drop(&mut self) {
         let mut gate = self.delegation.worktree_gate();
-        if let Some(count) = gate.starting.get_mut(&self.conversation) {
+        if let Some(count) = gate.starting.get_mut(&self.folder) {
             *count -= 1;
             if *count == 0 {
-                gate.starting.remove(&self.conversation);
+                gate.starting.remove(&self.folder);
             }
         }
     }
@@ -1250,6 +1258,19 @@ impl ConversationRunCoordinator {
         }
         let approves = !read_only && parent_approves;
         let root = chat.working_root(&parent).await.map_err(failed)?;
+        // A child without `worktree` shares this folder; one with it is cut
+        // from it. Neither while Git removes it; the child's start checks
+        // again.
+        if self
+            .delegation
+            .worktree_gate()
+            .removing(std::path::Path::new(&root.canonical_path))
+        {
+            return Err(Refusal::new(
+                RefusalKind::Worktree,
+                "This conversation's worktree is being removed, so nothing was started.",
+            ));
+        }
         let selection = match (root.project_id.clone(), root.source_id.clone()) {
             (Some(project_id), Some(source_id)) => WorkingRootSelection::Project {
                 project_id,
@@ -1735,7 +1756,8 @@ impl ConversationRunCoordinator {
         };
         // Marked before the lock goes, so `message_child` refuses this child
         // until the removal answers.
-        let _removing = match RemovingWorktree::mark(&self.delegation, &child.conversation_id) {
+        let folder = PathBuf::from(&root.canonical_path);
+        let _removing = match RemovingWorktree::mark(&self.delegation, folder) {
             Ok(removing) => removing,
             Err(MarkRefused::Removing) => {
                 return Err(kept(format!(
@@ -1873,12 +1895,12 @@ impl ConversationRunCoordinator {
         // Under the lock, which a delete takes: a child its deleted parent
         // let go of is no longer this caller's to message.
         let child = Self::resolve_child(&chat, &parent, &child).await?;
-        if self
-            .delegation
-            .worktree_gate()
-            .removing
-            .contains(&child.conversation_id)
-        {
+        let folder = chat
+            .working_root(&child.conversation_id)
+            .await
+            .map(|root| PathBuf::from(root.canonical_path))
+            .map_err(failed)?;
+        if self.delegation.worktree_gate().removing(&folder) {
             return Err(Refusal::new(
                 RefusalKind::Worktree,
                 format!(
@@ -2253,7 +2275,7 @@ impl ConversationRunCoordinator {
             // the dispatcher, so they pass the removal gate; held until the
             // run is registered. A user's own start runs on the dispatcher,
             // which refuses a removal of a working child itself.
-            let _starting = StartingRun::begin(&self.delegation, &params.conversation_id)?;
+            let _starting = StartingRun::begin(&self.delegation, &working_root)?;
             return self
                 .start_conversation_run_with(params, chat, working_root, project_id, None, false)
                 .await;
@@ -2747,8 +2769,9 @@ impl ConversationRunCoordinator {
         notes: Vec<WaitingNote>,
         automatic: bool,
     ) -> Result<ConversationRunSummary, CoreError> {
+        let (root, project_id) = Self::run_root(chat, parent).await?;
         // Early, so a refused delivery posts nothing; the start checks again.
-        drop(StartingRun::begin(&self.delegation, parent)?);
+        drop(StartingRun::begin(&self.delegation, &root)?);
         let detail = chat.conversation_detail(parent).await?;
         let latest = detail
             .latest_run_page
@@ -2758,7 +2781,6 @@ impl ConversationRunCoordinator {
             .ok_or_else(|| {
                 CoreError::new("noRunToContinue", "the conversation has never run an agent")
             })?;
-        let (root, project_id) = Self::run_root(chat, parent).await?;
         // A child must answer its parent; a parent may have nothing to say.
         let for_parent = notes
             .iter()
