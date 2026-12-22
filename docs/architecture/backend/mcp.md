@@ -324,8 +324,13 @@ tasks share (2026-12-13).
   reserves the worktree against runs, new conversations and other removals.
   The removal holds the parent's delegation lock only while the agent's
   check runs, and lets go before it waits on the dispatcher, where a delete
-  takes that lock; until the dispatcher answers, `message_child` to the
-  child is refused.
+  takes that lock. Before it lets go it marks the child, and only one
+  removal holds that mark. Until the dispatcher answers, every start that
+  runs off the dispatcher (`message_child`, deliveries, Continue, Send to
+  Parent) is refused for a marked child, and a removal is refused while
+  such a start is under way; the mark and the starts share one lock
+  (`WorktreeGate`). A user's own start runs on the dispatcher, which
+  refuses the removal of a working child instead.
   Under the worktree's HEAD lock, held until the folder is gone, the parent's
   HEAD must still contain the branch tip and the worktree's HEAD, so a
   commit made after the agent's check refuses the removal. The parent's HEAD

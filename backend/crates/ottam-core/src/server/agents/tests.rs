@@ -11329,6 +11329,8 @@ enum Meanwhile {
     /// The parent's agent asks to remove the same worktree again, then
     /// messages the child.
     SecondRemoval,
+    /// The user presses Continue on the child, which holds a message.
+    Continue,
 }
 
 /// A parent on a git project that may delegate into worktrees, with a
@@ -11602,6 +11604,18 @@ impl WorktreeDelegation {
                                 (second, messaged) => {
                                     Err(format!("second: {second:?}; message: {messaged:?}"))
                                 }
+                            });
+                        }
+                        Some(Meanwhile::Continue) => {
+                            let continued = self
+                                .harness
+                                .bridge
+                                .continue_delegation(&self.harness.env.chat, child)
+                                .await;
+                            self.meanwhile = Some(match continued {
+                                Err(error) if error.kind == "worktreeRemoving" => Ok(()),
+                                Err(error) => Err(error.message),
+                                Ok(_) => Err("Continue started the child".to_owned()),
                             });
                         }
                         Some(Meanwhile::DeleteParent) => {
@@ -11989,6 +12003,41 @@ async fn removable_child(fixture: &WorktreeDelegation) -> (ConversationID, PathB
         .await;
     let checkout = PathBuf::from(fixture.root(&child).await.canonical_path);
     (child, checkout)
+}
+
+/// Continue on a child whose worktree is being removed is refused, so no
+/// run starts in a folder Git is removing.
+#[tokio::test]
+async fn continue_starts_no_child_whose_worktree_is_being_removed() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    // A message from the parent, held for the user.
+    let note = ottam_protocol::DelegationNote {
+        child_conversation_id: child.clone(),
+        child_name: "codex".into(),
+        kind: ottam_protocol::DelegationNoteKind::ParentMessage,
+        state: ottam_protocol::DelegationNoteState::Completed,
+        excerpt: "One more thing".into(),
+        waits_for_user: true,
+        deferred: false,
+        run_id: None,
+        stop_cause: None,
+    };
+    fixture
+        .harness
+        .env
+        .chat
+        .post_note(&child, &note, "One more thing".into(), false)
+        .await
+        .expect("posts");
+    let runs = fixture.harness.runs_of(&child).await.len();
+    let removed = fixture.remove_after(&child, Meanwhile::Continue).await;
+    let continued = fixture.meanwhile.take();
+    let runs_after = fixture.harness.runs_of(&child).await.len();
+    fixture.harness.bridge.shutdown().await;
+    removed.expect("removes");
+    assert_eq!(continued, Some(Ok(())));
+    assert_eq!(runs_after, runs);
 }
 
 /// A second removal of a worktree already being removed is refused, and
