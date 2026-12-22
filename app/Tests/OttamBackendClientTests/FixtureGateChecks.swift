@@ -233,6 +233,8 @@ struct FixtureGateChecks {
             notification("engine-changed-notification.json", EngineChangedParams.self),
             request("engine-prepare-request.json", EnginePrepareParams.self),
             response("engine-prepare-response.json", EnginePrepareResult.self),
+            request("engine-refresh-models-request.json", EngineRefreshModelsParams.self),
+            response("engine-refresh-models-response.json", EngineRefreshModelsResult.self),
             request("agent-list-request.json", AgentListParams.self),
             request("agent-detect-setups-request.json", AgentListParams.self),
             response("agent-detect-setups-response.json", AgentDetectSetupsResult.self),

@@ -542,6 +542,20 @@ pub fn engine_prepare_response_fixture() -> EnginePrepareResponse {
     ProtocolResponse::success(RequestID::Number(41), EnginePrepareResult {})
 }
 
+pub fn engine_refresh_models_request_fixture() -> EngineRefreshModelsRequest {
+    ProtocolRequest::new(
+        RequestID::Number(42),
+        METHOD_ENGINE_REFRESH_MODELS,
+        EngineRefreshModelsParams {
+            engine_id: engine_summary_fixture().engine_id,
+        },
+    )
+}
+
+pub fn engine_refresh_models_response_fixture() -> EngineRefreshModelsResponse {
+    ProtocolResponse::success(RequestID::Number(42), EngineRefreshModelsResult {})
+}
+
 pub fn agent_summary_fixture() -> AgentSummary {
     AgentSummary {
         harness_id: Some("codex".into()),

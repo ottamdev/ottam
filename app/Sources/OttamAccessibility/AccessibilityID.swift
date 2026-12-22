@@ -173,6 +173,11 @@ public enum AccessibilityID {
     /// An engine row whose runtime probe is still running. Only those rows
     /// carry it, so its absence means every probe has answered.
     public static let chatEngineChecking = "chat.engine-checking"
+    /// The Model page's refresh button, and the spinner in its place while
+    /// the refresh runs.
+    public static let chatModelRefresh = "chat.model-refresh"
+    /// Why the Model page's last refresh failed.
+    public static let chatModelRefreshError = "chat.model-refresh.error"
     /// The composer pill showing how many messages wait for the working turn.
     public static let chatQueuedMessages = "chat.queued-messages"
     /// The popover's own root. A popover is its own window, so a capture
@@ -315,6 +320,8 @@ public enum AccessibilityID {
         chatEngineMenu,
         chatEngineMenuPopover,
         chatEngineChecking,
+        chatModelRefresh,
+        chatModelRefreshError,
         chatQueuedMessages,
         chatQueuedMessagesPopover,
         chatQueuedMessageSendNow,

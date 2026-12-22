@@ -109,6 +109,9 @@ pub(super) struct CatalogProbe {
     /// Persisted with the adapter pin and reported to the registry so a cold
     /// launch can offer Sign In without waiting for a prompt to fail.
     pub(super) auth_state: HarnessAuthState,
+    /// Why `session/new` failed, when it did. The probe still counts: what
+    /// `initialize` reported is recorded, but no models were observed.
+    pub(super) session_error: Option<HarnessError>,
 }
 
 /// Probe one agent with a throwaway adapter. Never touches the registry's
@@ -197,6 +200,7 @@ pub(super) async fn probe(
     let result = match opened {
         Ok(Ok(())) => {
             let status = wait_for_auth_status(adapter.status(), AUTH_STATUS_GRACE_PERIOD).await;
+            let mut session_error = None;
             if let Some(Err(error)) = &session {
                 tracing::info!(
                     target: "ottam_core::agent",
@@ -205,8 +209,9 @@ pub(super) async fn probe(
                     auth_method_count = status.auth_methods.len(),
                     "model catalog probe could not open a session; keeping what initialize reported"
                 );
+                session_error = Some(error.clone());
             }
-            Ok(catalog_probe(status))
+            Ok(catalog_probe(status, session_error))
         }
         Ok(Err(error)) => Err(error),
         Err(_) => {
@@ -247,7 +252,7 @@ pub(super) async fn probe(
     result
 }
 
-fn catalog_probe(status: AdapterStatus) -> CatalogProbe {
+fn catalog_probe(status: AdapterStatus, session_error: Option<HarnessError>) -> CatalogProbe {
     CatalogProbe {
         models: status.models,
         default_model_id: status.default_model_id,
@@ -258,6 +263,7 @@ fn catalog_probe(status: AdapterStatus) -> CatalogProbe {
         auth_methods: status.auth_methods.iter().map(wire_auth_method).collect(),
         session_selects: status.session_selects,
         auth_state: status.auth_state,
+        session_error,
     }
 }
 

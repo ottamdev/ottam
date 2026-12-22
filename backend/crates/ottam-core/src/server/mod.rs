@@ -788,6 +788,9 @@ impl AgentServer {
         if request.method == ottam_protocol::METHOD_ENGINE_PREPARE {
             return Some(self.handle_engine_prepare(request));
         }
+        if request.method == ottam_protocol::METHOD_ENGINE_REFRESH_MODELS {
+            return self.handle_engine_refresh_models(origin, request);
+        }
         if request.method == METHOD_RUNTIME_INSTALL {
             return Some(self.handle_runtime_install(request));
         }
