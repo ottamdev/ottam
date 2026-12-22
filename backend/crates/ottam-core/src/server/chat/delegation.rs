@@ -410,6 +410,16 @@ impl ChatService {
         .await
     }
 
+    /// Writes these notes back as they were read, flags and all, as a
+    /// refused Send to Parent leaves its reports.
+    pub(in crate::server) async fn restore_notes(
+        &self,
+        notes: &[WaitingNote],
+    ) -> Result<(), CoreError> {
+        self.rewrite_notes(notes, "conversation.restoreNotes", |note| note)
+            .await
+    }
+
     /// These notes stop waking anyone and wait for the user, as a capped
     /// child's or a stopped parent's do.
     pub(in crate::server) async fn hold_notes_for_user(

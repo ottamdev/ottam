@@ -10010,6 +10010,55 @@ async fn send_to_parent_sends_a_held_deferred_report() {
     assert!(waiting.is_empty(), "{waiting:#?}");
 }
 
+/// A Send to Parent the parent's start refuses leaves the report as it
+/// was: deferred, so the button stays, and held, so no wake sends it.
+#[tokio::test]
+async fn a_refused_send_to_parent_leaves_the_report_as_it_was() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    harness.user_run(&child, "A side question").await;
+    assert!(harness.wait_for_notes(2).await[1].deferred);
+    harness
+        .adapter()
+        .vanish_after_send
+        .store(true, Ordering::Relaxed);
+    harness.user_run(&parent, "Lost on the way").await;
+
+    let sent = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match harness
+                .bridge
+                .send_to_parent(&harness.env.chat, &harness.env.workspace_id, &child)
+                .await
+            {
+                Err(error) if error.kind == "conversationBusy" => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                other => break other,
+            }
+        }
+    })
+    .await
+    .expect("the parent goes idle");
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert_eq!(
+        sent.map(|_| ()).map_err(|error| error.kind),
+        Err("deliveryUnresolved")
+    );
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+    assert!(waiting[0].note.deferred, "{waiting:#?}");
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+}
+
 /// A delivery whose run is refused at its start leaves no input to start
 /// by its id: the notes wait again, and its input has failed.
 #[tokio::test]

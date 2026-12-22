@@ -2920,17 +2920,30 @@ impl ConversationRunCoordinator {
             return Ok(NotesDelivered { run: None });
         }
         chat.undefer_notes(&deferred).await?;
+        let delivered = match Self::wake_notes(chat, &parent).await {
+            // Never a follow-up with nothing in it.
+            Ok(notes) if notes.is_empty() => Ok(None),
+            Ok(notes) => self.deliver(chat, &parent, notes, false).await.map(Some),
+            Err(error) => Err(error),
+        };
+        let run = match delivered {
+            Ok(Some(run)) => run,
+            outcome => {
+                // Refused, as with a delivery still unresolved: the reports
+                // stay deferred and held as they were, so Send to Parent is
+                // still offered and no wake sends them on its own. The
+                // delivering lock kept every wake out meanwhile.
+                if let Err(error) = chat.restore_notes(&deferred).await {
+                    tracing::warn!(kind = error.kind, "refused reports not restored");
+                }
+                return outcome.map(|_| NotesDelivered { run: None });
+            }
+        };
         // The user asked, so this child's wake-ups start again.
         if let Some(counts) = self.delegation.wake_ups().get_mut(&parent) {
             counts.remove(child);
         }
         self.notify_list_changed(workspace_id);
-        let notes = Self::wake_notes(chat, &parent).await?;
-        // Never a follow-up with nothing in it.
-        if notes.is_empty() {
-            return Ok(NotesDelivered { run: None });
-        }
-        let run = self.deliver(chat, &parent, notes, false).await?;
         Ok(NotesDelivered { run: Some(run) })
     }
 
