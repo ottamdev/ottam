@@ -1390,16 +1390,13 @@ impl ConversationRunCoordinator {
         let mut listing = Vec::new();
         for child in children {
             let (state, latest) = self.child_state(&chat, &child.conversation_id).await;
-            let worktree = match Self::own_worktree(
-                &chat,
-                &caller.conversation_id,
-                &child.conversation_id,
-            )
-            .await
-            {
-                Some(root) => Some(worktree_report(&chat, &root).await),
-                None => None,
-            };
+            let worktree =
+                match Self::own_worktree(&chat, &caller.conversation_id, &child.conversation_id)
+                    .await
+                {
+                    Some(root) => Some(worktree_report(&chat, &root).await),
+                    None => None,
+                };
             let mut report_excerpt = None;
             if let Some(run) = latest {
                 let report = chat
@@ -1595,8 +1592,7 @@ impl ConversationRunCoordinator {
             )));
         };
         if root.availability != WorkingRootAvailability::Available {
-            let (removed, unavailable) =
-                unavailable_worktree(&chat, &root, &worktree.branch).await;
+            let (removed, unavailable) = unavailable_worktree(&chat, &root, &worktree.branch).await;
             return Err(kept(if removed == Some(true) {
                 format!("{name}'s {unavailable} already.")
             } else {
@@ -2203,7 +2199,7 @@ impl ConversationRunCoordinator {
         // As a follow-up does: a failed start, or a run stopped before it
         // sends the prompt, puts them back.
         let input = params.run_input_id.clone();
-        self.carry_notes(&chat, &input, &notes).await;
+        let carried = self.carry_notes(&chat, &input, &notes).await;
         let started = match self
             .start_conversation_run_with(
                 params,
@@ -2217,7 +2213,9 @@ impl ConversationRunCoordinator {
         {
             Ok(started) => started,
             Err(error) => {
-                self.uncarry_notes(&chat, &input).await;
+                if carried {
+                    self.uncarry_notes(&chat, &input).await;
+                }
                 return Err(error);
             }
         };
@@ -2663,7 +2661,7 @@ impl ConversationRunCoordinator {
             self.status_block(chat, parent).await
         );
         let input = chat.post_note_delivery(parent, body).await?;
-        self.carry_notes(chat, &input.run_input_id, &notes).await;
+        let carried = self.carry_notes(chat, &input.run_input_id, &notes).await;
         let started = self
             .start_run(
                 ConversationStartRunParams {
@@ -2684,7 +2682,9 @@ impl ConversationRunCoordinator {
         let started = match started {
             Ok(started) => started,
             Err(error) => {
-                self.uncarry_notes(chat, &input.run_input_id).await;
+                if carried {
+                    self.uncarry_notes(chat, &input.run_input_id).await;
+                }
                 return Err(error);
             }
         };
@@ -2890,26 +2890,33 @@ impl ConversationRunCoordinator {
 
     /// Marks `notes` delivered as the run of `input` is about to start, and
     /// records them, so a run that ends before sending its prompt finds them
-    /// to put back ([`Self::settle_carried_notes`]).
+    /// to put back ([`Self::settle_carried_notes`]). Whether this call
+    /// recorded them: a repeated start of an input already carrying notes
+    /// records nothing, so its failure cannot put back the first start's.
     async fn carry_notes(
         &self,
         chat: &ChatService,
         input: &ConversationRunInputID,
         notes: &[WaitingNote],
-    ) {
+    ) -> bool {
         if notes.is_empty() {
-            return;
+            return false;
         }
-        self.delegation
-            .carried()
-            .insert(input.clone(), notes.to_vec());
+        match self.delegation.carried().entry(input.clone()) {
+            std::collections::hash_map::Entry::Occupied(_) => return false,
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(notes.to_vec());
+            }
+        }
         if let Err(error) = chat.mark_notes_delivered(notes).await {
             tracing::warn!(kind = error.kind, "delivered notes not marked delivered");
         }
+        true
     }
 
-    /// The run of `input` failed to start: the notes it was to carry wait
-    /// as before, for the next delivery, a user message, or Continue.
+    /// The run of `input` failed to start: the notes this start recorded
+    /// with [`Self::carry_notes`] wait as before, for the next delivery, a
+    /// user message, or Continue.
     async fn uncarry_notes(&self, chat: &ChatService, input: &ConversationRunInputID) {
         let carried = self.delegation.carried().remove(input);
         if let Some(carried) = carried {
@@ -3059,7 +3066,11 @@ impl Orchestrator for DelegationTools {
         caller: AgentCaller,
         child: String,
     ) -> BoxFuture<'_, Result<RemovedWorktree, Refusal>> {
-        Box::pin(async move { self.coordinator()?.remove_child_worktree(caller, child).await })
+        Box::pin(async move {
+            self.coordinator()?
+                .remove_child_worktree(caller, child)
+                .await
+        })
     }
 
     fn conversation_info(&self, caller: AgentCaller) -> BoxFuture<'_, Result<String, Refusal>> {

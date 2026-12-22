@@ -9849,6 +9849,61 @@ async fn notes_a_stopped_user_message_carried_reach_the_next_one() {
     harness.bridge.shutdown().await;
 }
 
+/// A repeated start of a user's message that fails leaves the notes the
+/// first start carries with it: they come back only when that run stops.
+#[tokio::test]
+async fn a_failed_repeat_start_leaves_the_first_starts_notes() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    assert!(harness.wait_for_notes(1).await[0].waits_for_user);
+    harness.agents_busy(true);
+    let before = harness.prompts_offered();
+    let input_id = harness.env.post_message(&parent, "First try").await;
+    let start = || {
+        harness.bridge.start_conversation_run(
+            harness.env.start_params(&parent, "codex", None, &input_id),
+            harness.env.chat.clone(),
+            harness.root.clone(),
+            None,
+        )
+    };
+    let started = start().await.expect("run starts");
+    harness.wait_for_prompt_offered(before).await;
+    start().await.expect_err("the repeat is refused");
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    assert!(waiting.is_empty(), "{waiting:#?}");
+    harness
+        .bridge
+        .cancel_conversation_run(&harness.env.chat, &parent, &started.run.run_id)
+        .await
+        .expect("stops");
+    harness
+        .env
+        .wait_for_terminal(&parent, &started.run.run_id)
+        .await;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+    harness.agents_busy(false);
+    harness.bridge.shutdown().await;
+}
+
 /// A deferred report a stopped follow-up carried stays the child's to
 /// send, and Send to Parent then carries it.
 #[tokio::test]

@@ -2003,6 +2003,9 @@ impl ConversationRunCoordinator {
             result = self.registry.get_or_start_for_conversation(&agent_id) => match result {
                 Ok(adapter) => adapter,
                 Err(error) => {
+                    // Before the outcome is published, as on completion, so
+                    // a start it lets in already sees the notes waiting.
+                    self.settle_carried_notes(&context, true).await;
                     let resolution = match &context.run_input_id {
                         Some(run_input_id) => context
                             .chat
@@ -2042,7 +2045,6 @@ impl ConversationRunCoordinator {
                             .await;
                         }
                     }
-                    self.settle_carried_notes(&context, true).await;
                     self.remove_conversation_run(&context, &finished).await;
                     return;
                 }
