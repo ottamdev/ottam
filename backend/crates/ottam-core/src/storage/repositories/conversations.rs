@@ -1208,12 +1208,16 @@ impl ConversationRepository {
         connection: &mut SqliteConnection,
         notes: &[(ConversationMessageId, String)],
     ) -> Result<(), StorageError> {
-        for (id, note_json) in notes {
-            diesel::update(conversation_messages::table.find(id.to_string()))
-                .set(conversation_messages::note_json.eq(Some(note_json)))
-                .execute(connection)?;
-        }
-        Ok(())
+        // All or none: a rewrite that fails partway must not leave some
+        // notes changed, as Send to Parent's freed holds would be.
+        recorded_transaction(connection, "conversation.setNoteJson", |connection| {
+            for (id, note_json) in notes {
+                diesel::update(conversation_messages::table.find(id.to_string()))
+                    .set(conversation_messages::note_json.eq(Some(note_json)))
+                    .execute(connection)?;
+            }
+            Ok(())
+        })
     }
 
     /// Puts delivered notes back to waiting, rewritten, as when the run

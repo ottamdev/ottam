@@ -65,6 +65,12 @@ impl ChatService {
         }
     }
 
+    /// The database, for a test that makes a write fail.
+    #[cfg(test)]
+    pub(in crate::server) fn database(&self) -> &Database {
+        &self.database
+    }
+
     pub(super) fn with_transcript_coordinator(
         mut self,
         coordinator: std::sync::Arc<TranscriptCoordinator>,

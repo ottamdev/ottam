@@ -10010,6 +10010,84 @@ async fn send_to_parent_sends_a_held_deferred_report() {
     assert!(waiting.is_empty(), "{waiting:#?}");
 }
 
+/// Send to Parent rewrites its reports all or none: a write that fails
+/// partway leaves the reports before it held too.
+#[tokio::test]
+async fn a_failed_undefer_leaves_every_report_as_it_was() {
+    use diesel::RunQueryDsl;
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    harness.wait_for_notes(1).await;
+    let report = |text: &str| ottam_protocol::DelegationNote {
+        child_conversation_id: child.clone(),
+        child_name: "review-bot".into(),
+        kind: ottam_protocol::DelegationNoteKind::Report,
+        state: ottam_protocol::DelegationNoteState::Completed,
+        excerpt: text.into(),
+        waits_for_user: true,
+        deferred: true,
+        run_id: None,
+        stop_cause: None,
+    };
+    for text in ["First report", "Second report"] {
+        harness
+            .env
+            .chat
+            .post_note(&parent, &report(text), text.into(), false)
+            .await
+            .expect("posts");
+    }
+    let deferred: Vec<_> = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes")
+        .into_iter()
+        .filter(|waiting| waiting.note.deferred)
+        .collect();
+    assert_eq!(deferred.len(), 2);
+    let second = deferred[1].message_id.0.clone();
+    harness
+        .env
+        .chat
+        .database()
+        .run("test.failSecondNote", move |connection| {
+            diesel::sql_query(format!(
+                "CREATE TRIGGER fail_second_note BEFORE UPDATE OF note_json \
+                 ON conversation_messages WHEN OLD.id = '{second}' \
+                 BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END"
+            ))
+            .execute(connection)?;
+            Ok(())
+        })
+        .await
+        .expect("adds the trigger");
+
+    let undeferred = harness.env.chat.undefer_notes(&deferred).await;
+    let after = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert!(undeferred.is_err());
+    let first = after
+        .iter()
+        .find(|waiting| waiting.message_id == deferred[0].message_id)
+        .expect("the first report");
+    assert!(first.note.deferred, "{first:#?}");
+    assert!(first.note.waits_for_user, "{first:#?}");
+}
+
 /// A Send to Parent the parent's start refuses leaves the report as it
 /// was: deferred, so the button stays, and held, so no wake sends it.
 #[tokio::test]
