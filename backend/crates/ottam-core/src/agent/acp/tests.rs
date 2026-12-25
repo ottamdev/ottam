@@ -118,7 +118,7 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
         ("codex", include_str!("../fixtures/codex-acp-2.18.0.json")),
         ("opencode", include_str!("../fixtures/opencode-2.6.7.json")),
         ("omp", include_str!("../fixtures/omp-19.8.14.json")),
-        ("agy", include_str!("../fixtures/agy-acp-1.6.1.json")),
+        ("agy", include_str!("../fixtures/agy-acp-1.6.4.json")),
     ] {
         let messages = serde_json::from_str::<Vec<serde_json::Value>>(recording).unwrap();
         // A cancelled answer may carry no usage (Oh-My-Pi, OpenCode).
@@ -174,7 +174,7 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
 fn recorded_agy_session_offers_families_efforts_and_a_terminal_login() {
     use agent_client_protocol::v1::schema::{InitializeResponse, NewSessionResponse};
     let frames = serde_json::from_str::<Vec<serde_json::Value>>(include_str!(
-        "../fixtures/agy-acp-1.6.1.json"
+        "../fixtures/agy-acp-1.6.4.json"
     ))
     .unwrap();
     let initialize =
@@ -771,7 +771,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
         include_str!("../fixtures/claude-agent-acp-0.119.2.json"),
         include_str!("../fixtures/opencode-2.6.7.json"),
         include_str!("../fixtures/omp-19.8.14.json"),
-        include_str!("../fixtures/agy-acp-1.6.1.json"),
+        include_str!("../fixtures/agy-acp-1.6.4.json"),
     ]
     .into_iter()
     .flat_map(|text| serde_json::from_str::<Vec<serde_json::Value>>(text).unwrap());

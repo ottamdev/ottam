@@ -283,7 +283,7 @@ mod tests {
             include_str!("fixtures/codex-acp-2.18.0.json"),
             include_str!("fixtures/omp-19.8.14.json"),
             include_str!("fixtures/opencode-2.6.7.json"),
-            include_str!("fixtures/agy-acp-1.6.1.json"),
+            include_str!("fixtures/agy-acp-1.6.4.json"),
         ];
         let mut checked = 0;
         for fixture in fixtures {
