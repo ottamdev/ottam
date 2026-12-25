@@ -42,10 +42,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # SwiftPM resolves this local binary target before it can build any product.
-      - name: Fetch GhosttyKit
+      # Resolve manifests outside tracing, without compiling any package targets.
+      - name: Prepare Swift dependencies
         if: matrix.language == 'swift'
-        run: ./scripts/fetch-ghosttykit.sh
+        run: |
+          xcodebuild -version
+          ./scripts/fetch-ghosttykit.sh
+          swift package --package-path app --scratch-path .build/codeql-swift resolve
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
@@ -53,10 +56,10 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
-      # CodeQL traces compilation, so keep this separate from the test build cache.
+      # GhosttyKit ships only arm64. Traced processes may report x86_64.
       - name: Build Swift package
         if: matrix.language == 'swift'
-        run: swift build --package-path app --scratch-path .build/codeql-swift --arch "$(uname -m)"
+        run: swift build --package-path app --scratch-path .build/codeql-swift --arch arm64 --disable-index-store
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@v4
