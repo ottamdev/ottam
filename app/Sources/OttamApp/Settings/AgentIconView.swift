@@ -19,6 +19,10 @@ struct AgentIconView: View {
     /// A circle instead of the tile, as in the agents pill's stack. A mark
     /// drawn to fill its tile shrinks to sit inside the circle.
     var round = false
+    /// The vendor's glyph alone, without the tile, for inline use beside
+    /// text (the composer chip, the agent rows). A one-color glyph takes the
+    /// brand color, or the label color where the tile is white.
+    var bare = false
 
     private var catalogEntry: AgentBrand? {
         brand.flatMap { AgentBrand.catalog[$0] }
@@ -29,6 +33,28 @@ struct AgentIconView: View {
     }
 
     var body: some View {
+        if bare { bareBody } else { tileBody }
+    }
+
+    @ViewBuilder private var bareBody: some View {
+        Group {
+            if let entry = catalogEntry, let glyph = AgentBrand.glyph(named: entry.resource, template: entry.glyphColor != nil) {
+                Image(nsImage: glyph)
+                    .renderingMode(entry.glyphColor == nil ? .original : .template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(entry.bareColor)
+            } else {
+                Text(name.prefix(1).uppercased())
+                    .font(.system(size: size * 0.8, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    private var tileBody: some View {
         ZStack {
             tileShape
                 .fill(catalogEntry?.background ?? Color(nsColor: .quaternarySystemFill))
@@ -55,12 +81,25 @@ struct AgentIconView: View {
     }
 }
 
+extension AgentIconView {
+    /// What tells two agents' icons apart: the vendor's tile for a brand the
+    /// catalog draws, else the name's monogram.
+    static func identity(brand: String?, name: String) -> String {
+        if let brand, AgentBrand.catalog[brand] != nil { return "brand:\(brand)" }
+        return "monogram:\(name.prefix(1).uppercased())"
+    }
+}
+
 private struct AgentBrand {
     let resource: String
     let background: Color
     /// `nil` keeps the glyph's own colors.
     let glyphColor: Color?
     let glyphScale: CGFloat
+
+    /// A one-color glyph's color off its tile: the brand color, or the label
+    /// color for a black glyph whose tile is white.
+    var bareColor: Color { glyphColor == .black ? .primary : background }
 
     static let catalog: [String: AgentBrand] = [
         "anthropic": AgentBrand(

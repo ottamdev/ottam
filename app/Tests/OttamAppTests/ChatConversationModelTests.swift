@@ -270,7 +270,7 @@ struct ChatConversationModelTests {
         model.selectedEngineID = codex
         let queued = model.queuedSelection(on: live, engine: engine)
         #expect(queued.modelID == "haiku", "the run engine's current pick, not the run's request")
-        #expect(queued.thoughtLevelID == nil, "haiku does not offer high")
+        #expect(queued.thoughtLevelID == "low", "haiku does not offer high, so it sends the level it shows")
         model.selectedEngineID = claude
         model.selectModel("fable")
         model.selectedEngineID = codex

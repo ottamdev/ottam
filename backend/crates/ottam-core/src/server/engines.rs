@@ -101,6 +101,7 @@ pub(super) fn harness_engine(
     EngineSummary {
         engine_id: EngineID(definition.agent_id.0.clone()),
         display_name,
+        product_name: Some(definition.presentation.product_name.to_string()),
         brand: definition.presentation.brand.map(str::to_owned),
         auth_state,
         install_state,
@@ -140,6 +141,8 @@ pub(super) fn harness_engine(
                 EngineModelOption {
                     model_id: model.model_id,
                     display_name: model.display_name,
+                    description: model.description,
+                    recommended_thought_level_id: model.recommended_thought_level_id,
                     default_thought_level_id: observed
                         .as_ref()
                         .and_then(|selects| selects.default_thought_level_id.clone()),
@@ -293,12 +296,22 @@ mod tests {
                 Vec::new(),
                 false,
             )
-            .display_name
         };
-        assert_eq!(named("Test Agent — Your setup"), "Test Agent — Your setup");
-        assert_eq!(named("test agent"), "Test Agent");
-        assert_eq!(named("Work"), "Test Agent — Work");
-        assert_eq!(named("Test Agents"), "Test Agent — Test Agents");
+        let names = |label: &str| {
+            let engine = named(label);
+            (engine.display_name, engine.product_name)
+        };
+        let product = Some("Test Agent".to_string());
+        assert_eq!(
+            names("Test Agent — Your setup"),
+            ("Test Agent — Your setup".into(), product.clone())
+        );
+        assert_eq!(names("test agent"), ("Test Agent".into(), product.clone()));
+        assert_eq!(names("Work"), ("Test Agent — Work".into(), product.clone()));
+        assert_eq!(
+            names("Test Agents"),
+            ("Test Agent — Test Agents".into(), product)
+        );
     }
 
     /// Each model carries its own levels; this generation's observations
@@ -309,12 +322,15 @@ mod tests {
             thought_levels: vec![crate::agent::AgentSelectOption {
                 id: id.into(),
                 display_name: id.into(),
+                ..Default::default()
             }],
             default_thought_level_id: Some(id.into()),
         };
         let model = |id: &str| AgentModelOption {
             model_id: id.into(),
             display_name: id.into(),
+            recommended_thought_level_id: Some("medium".into()),
+            ..AgentModelOption::default()
         };
         let mut adapter = AdapterStatus::stopped();
         adapter.model_selects.insert("glm".into(), levels("max"));
@@ -344,6 +360,13 @@ mod tests {
             Some(1)
         );
         assert_eq!(summary.models[2].thought_levels, None);
+        assert!(
+            summary
+                .models
+                .iter()
+                .all(|model| model.recommended_thought_level_id.as_deref() == Some("medium")),
+            "the recommendation rides with every model, observed or not"
+        );
     }
 
     fn auth_state_for(adapter: AdapterStatus) -> EngineAuthState {

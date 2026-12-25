@@ -573,6 +573,9 @@ impl AgentServer {
             };
             let mut engines = Vec::with_capacity(probed.len());
             for (definition, agent_id, runtime, adapter) in probed {
+                // A Model page refresh outranks the running adapter's list
+                // it replaced; that list must not come back below.
+                let adapter = model_catalog.without_superseded_models(&agent_id, adapter);
                 // Live sessions fold in as they start, but a background
                 // probe can land later with an older answer; the running
                 // adapter's view wins again here.

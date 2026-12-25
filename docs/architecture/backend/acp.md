@@ -293,13 +293,21 @@ and `session/load` observations beat probe data for the TTL while the pin
 matches; after expiry or a pin change a probe replaces, never unions. Thought
 levels belong to the model: kept per model as observed live (`session/new` and
 a model switch's answer), newest wins, dropped when the pin changes or the
-model leaves. A loaded session's level is a past pick, not a default:
+model leaves. A model's recommended level is different: it rides on every
+model option (`_meta.jetbrains.air.reasoningEfforts.recommended`, Claude and
+Codex), so it is known before any session runs on that model, and an agent
+that names none gets none. Claude's own `default` level is the CLI's choice,
+not the adapter's recommendation; at claude-agent-acp 0.118.1 they agree
+(Medium on every model). A loaded session's level is a past pick, not a default:
 `session/load` records no per-model levels, and engine-wide selects only after
 a `session/new` in the same adapter generation, keeping that one's thought
 defaults. Probes follow use, never a sweep of registered homes: a sign-in,
 Recheck, install verification, the Model page's refresh
 (`engine.refreshModels`, which ignores freshness and drops live provenance
-like Recheck, but never probes an adapter not yet installed), or
+like Recheck, but never probes an adapter not yet installed; a probe that
+records no list puts the provenance back, and one that does outranks the
+list the running adapter generation advertised, which `engine.list` stops
+folding back), or
 `engine.prepare` for the engine the composer will send to (picked or
 defaulted), so an agent adopted from a CLI setup knows its models and image
 support before its first message.

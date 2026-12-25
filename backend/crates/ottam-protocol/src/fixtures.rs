@@ -452,7 +452,8 @@ pub fn git_diff_snapshot_response_fixture() -> GitDiffSnapshotResponse {
 pub fn engine_summary_fixture() -> EngineSummary {
     EngineSummary {
         engine_id: EngineID("codex".to_string()),
-        display_name: "Codex".to_string(),
+        display_name: "Codex — Your setup".to_string(),
+        product_name: Some("Codex".to_string()),
         brand: Some("openai".to_string()),
         auth_state: EngineAuthState::Ready,
         install_state: EngineInstallState::Ready,
@@ -460,6 +461,8 @@ pub fn engine_summary_fixture() -> EngineSummary {
         models: vec![EngineModelOption {
             model_id: "gpt-5".to_string(),
             display_name: "GPT-5".to_string(),
+            description: Some("Frontier model".to_string()),
+            recommended_thought_level_id: Some("medium".to_string()),
             thought_levels: Some(vec![EngineSelectOption {
                 id: "high".to_string(),
                 display_name: "High".to_string(),

@@ -1478,13 +1478,12 @@ private struct ChatSessionSelector: View {
     }
 
     /// What the hover highlight is keyed by. Deliberately not the row's label:
-    /// labels are not unique within a page — an agent that advertises its own
-    /// "Default" option next to the resolved default row gives two rows the
-    /// same text — and keying by text lit both of them at once.
+    /// labels are not unique within a page, and keying by text lit every row
+    /// with that text at once.
     private enum RowID: Hashable {
         case engine(EngineID)
-        /// One option row; `nil` is the synthesized "agent default" row.
-        case option(String?)
+        /// One option row.
+        case option(String)
         /// A row that pushes `page`.
         case navigate(Page)
         case manageAgents
@@ -1506,11 +1505,11 @@ private struct ChatSessionSelector: View {
             // the engine name goes first, then all text. The popover and the
             // accessibility label keep the full wording.
             ViewThatFits(in: .horizontal) {
-                ChatLandingPill(systemImage: "gearshape", text: pillText)
-                if let detailText {
-                    ChatLandingPill(systemImage: "gearshape", text: detailText)
+                chip(text: chipText)
+                if let detailText, detailText != chipText {
+                    chip(text: detailText)
                 }
-                ChatLandingPill(systemImage: "gearshape", text: nil)
+                chip(text: nil)
             }
         }
         .buttonStyle(.plain)
@@ -1528,10 +1527,10 @@ private struct ChatSessionSelector: View {
         }
     }
 
-    /// "Claude Code · Opus · High": engine first, then the session options
-    /// worth a glance. Unresolved defaults stay off the pill — "Default"
-    /// says nothing — and the mode appears only when explicitly chosen, so
-    /// the everyday state stays short.
+    /// "Claude Code · Opus 5.5 · Medium": engine first, then the model and
+    /// effort that run, named even when they are the agent's defaults. The
+    /// mode appears only when it is not the agent's default, so the everyday
+    /// state stays short.
     private var pillText: String { pillParts.joined(separator: " · ") }
 
     /// The pill without the engine name, for a narrow composer; nil when
@@ -1541,15 +1540,41 @@ private struct ChatSessionSelector: View {
         return details.isEmpty ? nil : details.joined(separator: " · ")
     }
 
+    /// The agent whose icon leads the chip; nil for the removed and custom
+    /// states, which keep the gear and their wording.
+    private var chipAgent: EngineSummary? {
+        guard !model.selectedAgentRemoved, !model.selectedProfileRemoved else { return nil }
+        return model.selectedEngine
+    }
+
+    /// What the chip reads at full width. The icon stands for the agent's
+    /// name once there is a model or effort to read beside it; the name
+    /// stays while the catalog loads and when another configured agent
+    /// shares the icon. The tooltip and accessibility label always name it.
+    private var chipText: String? {
+        guard chipAgent != nil, !model.chipNamesAgent, let detailText else { return pillText }
+        return detailText
+    }
+
+    @ViewBuilder private func chip(text: String?) -> some View {
+        if let agent = chipAgent {
+            ChatLandingPill(text: text) {
+                AgentIconView(brand: agent.brand, name: agent.displayName, size: 14, bare: true)
+            }
+        } else {
+            ChatLandingPill(systemImage: "gearshape", text: text)
+        }
+    }
+
     private var pillParts: [String] {
         if model.selectedAgentRemoved { return ["Agent removed"] }
         if model.selectedProfileRemoved { return ["Agent removed · Choose a profile"] }
         guard let engine = model.selectedEngine else { return ["Custom"] }
-        var parts = [engine.displayName]
-        if !model.availableModels.isEmpty, !isDefaultish(model.selectedModelLabel) {
-            parts.append(model.selectedModelLabel)
+        var parts = [model.composerName(for: engine)]
+        if !model.availableModels.isEmpty, let name = model.selectedModelName {
+            parts.append(name)
         }
-        if !model.availableThoughtLevels.isEmpty, !isDefaultish(model.selectedThoughtLevelLabel) {
+        if model.effortPage.checkedID != nil {
             parts.append(model.selectedThoughtLevelLabel)
         }
         // A conversation always has a confirmed mode; name it only when it
@@ -1558,10 +1583,6 @@ private struct ChatSessionSelector: View {
             parts.append(model.selectedModeLabel)
         }
         return parts
-    }
-
-    private func isDefaultish(_ label: String) -> Bool {
-        label.localizedCaseInsensitiveContains("default")
     }
 
     /// A model or effort picked in an existing chat reaches the agent when the
@@ -1637,37 +1658,20 @@ private struct ChatSessionSelector: View {
                 rootPage
             case .model:
                 VStack(alignment: .leading, spacing: 0) {
-                    optionPage(
-                        title: "Model",
-                        refreshesModels: true,
-                        defaultID: model.selectedEngine?.defaultModelID,
-                        defaultName: model.defaultModelDisplayName,
-                        options: model.availableModels.map { ($0.modelID, $0.displayName) },
-                        selectedID: model.selectedModelID
-                    ) { model.selectModel($0) }
+                    optionPage(title: "Model", refreshesModels: true, model.modelPage) {
+                        model.selectModel($0)
+                    }
                     pendingModelNote
                     modelRefreshNote
                 }
             case .effort:
                 VStack(alignment: .leading, spacing: 0) {
-                    optionPage(
-                        title: "Effort",
-                        defaultID: model.defaultThoughtLevelID,
-                        defaultName: model.defaultThoughtLevelDisplayName,
-                        options: model.availableThoughtLevels.map { ($0.id, $0.displayName) },
-                        selectedID: model.effectiveThoughtLevelID
-                    ) { model.selectThoughtLevel($0) }
+                    optionPage(title: "Effort", model.effortPage) { model.selectThoughtLevel($0) }
                     pendingModelNote
                 }
             case .mode:
                 VStack(alignment: .leading, spacing: 0) {
-                    optionPage(
-                        title: "Mode",
-                        defaultID: model.selectedEngine?.defaultModeID,
-                        defaultName: model.defaultModeDisplayName,
-                        options: model.availableModes.map { ($0.id, $0.displayName) },
-                        selectedID: model.effectiveModeID
-                    ) { modeID in
+                    optionPage(title: "Mode", model.modePage) { modeID in
                         model.selectMode(modeID)
                         Task { await model.applyPendingMode(backend: backend) }
                     }
@@ -1742,8 +1746,9 @@ private struct ChatSessionSelector: View {
                         .font(.system(size: 11, weight: .semibold))
                         .opacity(model.selectedEngine?.engineID == engine.engineID ? 1 : 0)
                         .frame(width: 13)
+                    AgentIconView(brand: engine.brand, name: engine.displayName, size: 14, bare: true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(engine.displayName)
+                        Text(model.composerName(for: engine))
                         if let status = statusLine(engine) {
                             Text(status)
                                 .font(.caption)
@@ -1817,28 +1822,19 @@ private struct ChatSessionSelector: View {
 
     // MARK: Option pages
 
-    /// A leading row for "run whatever this agent defaults to", then the
-    /// agent's own options.
-    ///
-    /// That row is dropped only when it would read exactly like the option row
-    /// for the same id; `ChatSelectorDefaultRow` owns that rule.
+    /// The agent's own options, one checked, the one it runs on its own
+    /// captioned "Default"; `ChatSelectorDefaultRow` decides which. Choosing
+    /// the captioned row clears the pick, so the agent's default is followed.
     private func optionPage(
         title: String,
         refreshesModels: Bool = false,
-        defaultID: String?,
-        defaultName: String?,
-        options: [(String, String)],
-        selectedID: String?,
+        _ page: ChatSelectorDefaultRow.Page,
         select: @escaping (String?) -> Void
     ) -> some View {
-        let advertisedDefault = ChatSelectorDefaultRow.absorbingOption(
-            defaultID: defaultID,
-            defaultName: defaultName,
-            options: options.map { (id: $0.0, label: $0.1) }
-        )
+        let options = page.options
         let searchable = ChatSelectorOptionSearch.isSearchable(optionCount: options.count)
         let visible = searchable
-            ? ChatSelectorOptionSearch.matches(options, query: optionQuery, id: \.0, label: \.1)
+            ? ChatSelectorOptionSearch.matches(options, query: optionQuery, id: \.id, label: \.label)
             : options
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
@@ -1860,36 +1856,23 @@ private struct ChatSessionSelector: View {
                     // pick from a query a few keystrokes old.
                     .onSubmit {
                         let matches = ChatSelectorOptionSearch.matches(
-                            options, query: optionQuery, id: \.0, label: \.1
+                            options, query: optionQuery, id: \.id, label: \.label
                         )
-                        guard let (id, _) = matches.first else { return }
+                        guard let id = matches.first?.id else { return }
                         isPresented = false
-                        select(id == advertisedDefault ? nil : id)
+                        select(id == page.defaultID ? nil : id)
                     }
                     .padding(.horizontal, 4)
                     .padding(.top, 6)
                     .padding(.bottom, 6)
                     .background(PopoverSearchFieldFocus())
             }
-            // The synthesized default row belongs to the unfiltered page; a
-            // search is for a specific option.
-            if advertisedDefault == nil, optionQuery.isEmpty || !searchable {
-                optionRow(
-                    ChatSelectorDefaultRow.label(defaultName),
-                    id: .option(nil),
-                    isSelected: selectedID == nil
-                ) {
-                    select(nil)
-                }
-                Divider()
-                    .padding(.vertical, 5)
-            }
             if searchable {
                 // A fixed height rather than a cap: filtering then never
                 // resizes the popover under the pointer.
                 ScrollViewReader { proxy in
                     ScrollView {
-                        optionRows(visible, advertisedDefault: advertisedDefault, selectedID: selectedID, select: select)
+                        optionRows(visible, page: page, select: select)
                         if visible.isEmpty {
                             Text("No Matches")
                                 .foregroundStyle(.secondary)
@@ -1900,40 +1883,37 @@ private struct ChatSessionSelector: View {
                     .frame(height: 320)
                     .onAppear {
                         // Open on the current choice, not the top of the list.
-                        if let selectedID {
-                            proxy.scrollTo(RowID.option(selectedID), anchor: .center)
+                        if let checked = page.checkedID {
+                            proxy.scrollTo(RowID.option(checked), anchor: .center)
                         }
                     }
                 }
             } else {
-                optionRows(visible, advertisedDefault: advertisedDefault, selectedID: selectedID, select: select)
+                optionRows(visible, page: page, select: select)
             }
         }
     }
 
     private func optionRows(
-        _ options: [(String, String)],
-        advertisedDefault: String?,
-        selectedID: String?,
+        _ options: [ChatSelectorDefaultRow.Option],
+        page: ChatSelectorDefaultRow.Page,
         select: @escaping (String?) -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            ForEach(options, id: \.0) { id, label in
+            ForEach(options, id: \.id) { option in
+                let isDefault = option.id == page.defaultID
                 optionRow(
-                    label,
-                    id: .option(id),
-                    // The collapsed-into row stands in for the one that was
-                    // dropped: it reads as selected while nothing is pinned, and
-                    // choosing it clears the pin rather than freezing today's
-                    // default id. Rows that did not absorb a default row keep
-                    // ordinary pin semantics.
-                    isSelected: id == advertisedDefault
-                        ? selectedID == nil || selectedID == id
-                        : selectedID == id
+                    option.label,
+                    id: .option(option.id),
+                    badgesDefault: isDefault && ChatSelectorDefaultRow.badges(label: option.label),
+                    isSelected: option.id == page.checkedID
                 ) {
-                    select(id == advertisedDefault ? nil : id)
+                    // The captioned row stands for following the agent, so
+                    // choosing it clears the pick rather than freezing
+                    // today's default id.
+                    select(isDefault ? nil : option.id)
                 }
-                .id(RowID.option(id))
+                .id(RowID.option(option.id))
             }
         }
     }
@@ -1959,6 +1939,7 @@ private struct ChatSessionSelector: View {
     private func optionRow(
         _ label: String,
         id: RowID,
+        badgesDefault: Bool = false,
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
@@ -1966,21 +1947,35 @@ private struct ChatSessionSelector: View {
             isPresented = false
             action()
         } label: {
-            HStack(spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 11, weight: .semibold))
                     .opacity(isSelected ? 1 : 0)
                     .frame(width: 13)
+                // Wraps rather than truncating, so a long name keeps its
+                // distinguishing tail ("Flash 1214" vs "Flash 1214 Fast")
+                // even when the caption narrows the row.
                 Text(label)
-                    .lineLimit(1)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if badgesDefault {
+                    Text("Default")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.quaternary, in: .capsule)
+                        .fixedSize()
+                }
                 Spacer(minLength: 0)
             }
             .rowHover(id, in: $hoveredRow)
         }
         .buttonStyle(.plain)
-        // The row truncates to one line, so similar names ("DeepSeek V4.1
-        // Flash…" vs "DeepSeek V4 Pro") need the full label on hover.
+        // A name past three lines still truncates, so the full label shows
+        // on hover.
         .help(label)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: Shared row chrome
@@ -2310,14 +2305,19 @@ private struct ChatQueuedMessagesButton: View {
     }
 }
 
-private struct ChatLandingPill: View {
-    let systemImage: String
-    /// Nil draws the glyph and chevron alone.
+private struct ChatLandingPill<Icon: View>: View {
+    /// Nil draws the icon and chevron alone.
     let text: String?
+    let icon: Icon
+
+    init(text: String?, @ViewBuilder icon: () -> Icon) {
+        self.text = text
+        self.icon = icon()
+    }
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: systemImage)
+            icon
                 .font(.system(size: 12))
             if let text {
                 Text(text)
@@ -2332,6 +2332,12 @@ private struct ChatLandingPill: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .contentShape(Rectangle())
+    }
+}
+
+extension ChatLandingPill where Icon == Image {
+    init(systemImage: String, text: String?) {
+        self.init(text: text) { Image(systemName: systemImage) }
     }
 }
 

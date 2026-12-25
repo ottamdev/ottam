@@ -1372,6 +1372,7 @@ fn restarting_an_adapter_clears_prior_generation_session_catalog() {
         vec![AgentModelOption {
             model_id: "old".into(),
             display_name: "Old model".into(),
+            ..AgentModelOption::default()
         }],
         Some("old".into()),
     );

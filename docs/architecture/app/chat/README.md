@@ -106,9 +106,30 @@ there is no separate clear verb.
   what its session on that engine confirmed (a pre-migration session falls
   back to its latest run's request, never one Core refused), else over that
   engine's new-chat default. Model and level are one pair: a model pick
-  keeps no level from the old model. An existing chat's "Default" row sends
-  the engine's default id, since nil means "keep what the session
-  confirmed" to Core.
+  keeps no level from the old model.
+- The Model, Effort and Mode pages list only the agent's real options, with
+  one checked, and the checked one is what runs; there is no "Default" row
+  (`ChatSelectorDefaultRow`). A pick the agent no longer lists checks none,
+  and the chip names it by id, since it is still what gets sent. The option the agent runs on its
+  own is captioned "Default", and choosing it clears the pick so a later
+  change to the agent's default is followed; in an existing chat it sends
+  the agent's own default id, since nil means "keep what the session
+  confirmed" to Core. An option whose name says "default" and whose
+  description is another option's name is an alias for that one and is
+  hidden. Effort resolves the same way for every agent: a concrete level the
+  agent reported for the model, else the recommendation standing in for the
+  agent's own `default` level (both captioned, nothing sent), else the
+  model's recommendation, else Medium, the engine-wide level, or the middle
+  of the list (uncaptioned and sent, even over the agent's own
+  configuration).
+- The composer chip leads with the agent's icon in place of its name, then
+  the model and effort that run. The name stays on the chip only when
+  another configured agent draws the same icon, and always in its tooltip
+  and accessibility label (`ChatWorkspaceModel.chipNamesAgent`).
+- The composer names an agent by its product ("Claude Code"), which core
+  sends beside the labeled display name; the label ("— Your setup") shows
+  only when another configured agent runs the same product
+  (`ChatWorkspaceModel.composerName(for:)`).
 - An unusable new-chat engine moves to a ready one on load, or on a refresh
   only if it was already unusable (setup made another agent ready). A
   sign-in verdict that just arrived shows on the engine instead of moving

@@ -64,6 +64,19 @@ pub struct EngineModelOption {
     #[serde(rename = "modelID")]
     pub model_id: String,
     pub display_name: String,
+    /// The agent's description of the model. An option named as the default
+    /// whose description is another option's name is an alias for that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The level the agent recommends for this model, advertised with the
+    /// model list, so it is known before any session has run on the model.
+    /// Absent when the agent advertises none.
+    #[serde(
+        rename = "recommendedThoughtLevelID",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recommended_thought_level_id: Option<String>,
     /// This model's own thought levels, once a session has run on it. Agents
     /// change the levels (and drop them) per model. Absent means not observed
     /// yet: fall back to the engine-wide `thoughtLevels`. Empty means this
@@ -97,6 +110,11 @@ pub struct EngineSummary {
     #[serde(rename = "engineID")]
     pub engine_id: EngineID,
     pub display_name: String,
+    /// The product alone ("Claude Code"), without the instance label the
+    /// display name carries, for a client that names the label only when
+    /// two agents run the same product. Absent from a server predating it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_name: Option<String>,
     /// The client's icon key, as `agent.list` sends it. Absent, or a key
     /// the client does not know, means a monogram.
     #[serde(default, skip_serializing_if = "Option::is_none")]

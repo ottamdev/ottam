@@ -5361,6 +5361,7 @@ mod tests {
         let models = vec![AgentModelOption {
             model_id: "sonnet".into(),
             display_name: "Sonnet 5.5".into(),
+            ..AgentModelOption::default()
         }];
         fake.status_tx.send_modify(|status| {
             status.models = models.clone();
@@ -5415,6 +5416,7 @@ mod tests {
                 vec![AgentModelOption {
                     model_id: "cached".into(),
                     display_name: "Cached".into(),
+                    ..AgentModelOption::default()
                 }],
                 Some("cached".into()),
                 Some(true),
@@ -5438,6 +5440,7 @@ mod tests {
                 vec![AgentModelOption {
                     model_id: "fresh".into(),
                     display_name: "Fresh".into(),
+                    ..AgentModelOption::default()
                 }]
             } else {
                 catalog.models_for(&id)
@@ -5448,6 +5451,7 @@ mod tests {
                     modes: vec![crate::agent::AgentSelectOption {
                         id: "plan".into(),
                         display_name: "Plan".into(),
+                        ..Default::default()
                     }],
                     default_mode_id: Some("plan".into()),
                     ..AgentSessionSelects::default()

@@ -124,6 +124,7 @@ fn model_providers_leave_out_keyless_providers() {
             .map(|id| crate::agent::AgentModelOption {
                 model_id: id.to_string(),
                 display_name: id.to_string(),
+                ..Default::default()
             })
             .collect();
         let mut definition = AgentDefinition::for_test("omp");
@@ -523,6 +524,7 @@ impl FakeFactory {
             .map(|id| crate::agent::AgentModelOption {
                 model_id: (*id).to_owned(),
                 display_name: id.to_uppercase(),
+                ..Default::default()
             })
             .collect();
     }
@@ -6187,6 +6189,7 @@ async fn a_catalog_change_is_broadcast_as_engine_changed() {
         vec![crate::agent::AgentModelOption {
             model_id: "fable".to_string(),
             display_name: "Fable".to_string(),
+            ..Default::default()
         }],
         Some("fable".to_string()),
         Some(true),
@@ -9053,6 +9056,7 @@ async fn a_failed_child_tells_its_parent_why() {
         vec![crate::agent::AgentModelOption {
             model_id: "gpt-5".into(),
             display_name: "GPT-5".into(),
+            ..Default::default()
         }],
         None,
         None,

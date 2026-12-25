@@ -264,6 +264,7 @@ fn shared_home_shutdown_and_cancel_remain_observable_over_jsonl() {
         vec![ottam_core::agent::AgentModelOption {
             model_id: "prior-session-model".into(),
             display_name: "Prior session model".into(),
+            ..ottam_core::agent::AgentModelOption::default()
         }],
         Some("prior-session-model".into()),
         Some(false),

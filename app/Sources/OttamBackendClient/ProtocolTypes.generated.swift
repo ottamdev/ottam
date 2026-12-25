@@ -2576,6 +2576,8 @@ public struct EngineListResult: Codable, Equatable, Sendable {
 public struct EngineSummary: Codable, Equatable, Sendable {
     public var engineID: EngineID
     public var displayName: String
+    /// The product alone ("Claude Code"), without the instance label the display name carries, for a client that names the label only when two agents run the same product. Absent from a server predating it.
+    public var productName: String?
     /// The client's icon key, as `agent.list` sends it. Absent, or a key the client does not know, means a monogram.
     public var brand: String?
     public var authState: EngineAuthState
@@ -2600,6 +2602,7 @@ public struct EngineSummary: Codable, Equatable, Sendable {
     public init(
         engineID: EngineID,
         displayName: String,
+        productName: String? = nil,
         brand: String? = nil,
         authState: EngineAuthState,
         installState: EngineInstallState,
@@ -2616,6 +2619,7 @@ public struct EngineSummary: Codable, Equatable, Sendable {
     ) {
         self.engineID = engineID
         self.displayName = displayName
+        self.productName = productName
         self.brand = brand
         self.authState = authState
         self.installState = installState
@@ -2634,6 +2638,7 @@ public struct EngineSummary: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case engineID
         case displayName
+        case productName
         case brand
         case authState
         case installState
@@ -2653,6 +2658,7 @@ public struct EngineSummary: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         engineID = try container.decode(EngineID.self, forKey: .engineID)
         displayName = try container.decode(String.self, forKey: .displayName)
+        productName = try container.decodeIfPresent(String.self, forKey: .productName)
         brand = try container.decodeIfPresent(String.self, forKey: .brand)
         authState = try container.decode(EngineAuthState.self, forKey: .authState)
         installState = try container.decode(EngineInstallState.self, forKey: .installState)
@@ -2673,6 +2679,10 @@ public struct EngineSummary: Codable, Equatable, Sendable {
 public struct EngineModelOption: Codable, Equatable, Sendable, Hashable {
     public var modelID: String
     public var displayName: String
+    /// The agent's description of the model. An option named as the default whose description is another option's name is an alias for that one.
+    public var description: String?
+    /// The level the agent recommends for this model, advertised with the model list, so it is known before any session has run on the model. Absent when the agent advertises none.
+    public var recommendedThoughtLevelID: String?
     /// This model's own thought levels, once a session has run on it. Agents change the levels (and drop them) per model. Absent means not observed yet: fall back to the engine-wide `thoughtLevels`. Empty means this model has no effort setting.
     public var thoughtLevels: [EngineSelectOption]?
     /// The level the agent runs this model at when no level is requested, observed right after switching to it. Meaningful only alongside `thoughtLevels`.
@@ -2681,11 +2691,15 @@ public struct EngineModelOption: Codable, Equatable, Sendable, Hashable {
     public init(
         modelID: String,
         displayName: String,
+        description: String? = nil,
+        recommendedThoughtLevelID: String? = nil,
         thoughtLevels: [EngineSelectOption]? = nil,
         defaultThoughtLevelID: String? = nil
     ) {
         self.modelID = modelID
         self.displayName = displayName
+        self.description = description
+        self.recommendedThoughtLevelID = recommendedThoughtLevelID
         self.thoughtLevels = thoughtLevels
         self.defaultThoughtLevelID = defaultThoughtLevelID
     }
