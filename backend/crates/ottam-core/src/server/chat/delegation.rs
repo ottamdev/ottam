@@ -5,9 +5,11 @@
 use super::ids::{parse_conversation_id, parse_run_id};
 use super::ChatService;
 use crate::core_error::CoreError;
-use crate::storage::models::{ConversationMessageId, MessageRole};
+use crate::storage::error::StorageError;
+use crate::storage::models::{ConversationId, ConversationMessageId, MessageRole};
 use crate::storage::repositories::{ConversationRepository, DelegationLink};
 use chrono::Utc;
+use diesel::sqlite::SqliteConnection;
 use ottam_protocol::{
     ConversationID, ConversationListTranscriptParams, ConversationMessageID,
     ConversationReadTranscriptBodyParams, ConversationRunID, ConversationRunInput,
@@ -44,6 +46,13 @@ pub(in crate::server) struct ChildLink {
     pub(in crate::server) from_run: Option<ConversationRunID>,
 }
 
+/// What makes a conversation being created a delegated child.
+pub(in crate::server) struct NewChild {
+    pub(in crate::server) link: ChildLink,
+    /// Kept with the child's first message.
+    pub(in crate::server) task: DelegationTask,
+}
+
 /// A note no prompt has carried yet.
 #[derive(Debug, Clone)]
 pub(in crate::server) struct WaitingNote {
@@ -59,47 +68,38 @@ const FINISHED_ACTIVITY_KEPT: usize = 1024;
 /// The most of a child's final message read for its parent.
 const REPORT_READ_LIMIT: usize = 64 * 1024;
 
-impl ChatService {
-    /// Links a just-created child to its parent; see
-    /// [`ConversationRepository::mark_delegated`].
-    pub(in crate::server) async fn mark_delegated(
+impl NewChild {
+    /// Links the conversation being created to its parent, in the same
+    /// transaction, so no failure leaves an unlinked child behind.
+    pub(super) fn link_in_transaction(
         &self,
-        child: &ConversationID,
-        link: ChildLink,
-        first_message: Option<(ConversationMessageID, DelegationTask)>,
-    ) -> Result<(), CoreError> {
-        let child = parse_conversation_id(child)?;
+        connection: &mut SqliteConnection,
+        child: &ConversationId,
+        first_message: &ConversationMessageId,
+    ) -> Result<(), StorageError> {
+        let link = &self.link;
         let parent = parse_conversation_id(&link.parent)?;
-        let first_message = first_message
-            .map(|(id, task)| -> Result<_, CoreError> {
-                let task = serde_json::to_string(&task).map_err(|_| {
-                    CoreError::new("taskUnavailable", "the task could not be stored")
-                })?;
-                Ok((ConversationMessageId::try_from(id.0)?, task))
-            })
-            .transpose()?;
-        self.database
-            .run("conversation.markDelegated", move |connection| {
-                ConversationRepository::mark_delegated(
-                    connection,
-                    &child,
-                    DelegationLink {
-                        parent_id: &parent,
-                        agent_name: &link.agent_name,
-                        task_title: &link.task_title,
-                        delegation_key: &link.delegation_key,
-                        always_allow_tool_actions: link.always_allow_tool_actions,
-                        avatar_seed: link.avatar_seed,
-                        named_agent_id: link.named_agent_id.as_deref(),
-                        from_run_id: link.from_run.as_ref().map(|run| run.0.as_str()),
-                    },
-                    first_message.as_ref().map(|(id, task)| (id, task.as_str())),
-                )
-            })
-            .await
-            .map_err(CoreError::from)
+        let task = serde_json::to_string(&self.task)
+            .map_err(|_| StorageError::new("taskUnavailable", "the task could not be stored"))?;
+        ConversationRepository::mark_delegated(
+            connection,
+            child,
+            DelegationLink {
+                parent_id: &parent,
+                agent_name: &link.agent_name,
+                task_title: &link.task_title,
+                delegation_key: &link.delegation_key,
+                always_allow_tool_actions: link.always_allow_tool_actions,
+                avatar_seed: link.avatar_seed,
+                named_agent_id: link.named_agent_id.as_deref(),
+                from_run_id: link.from_run.as_ref().map(|run| run.0.as_str()),
+            },
+            (first_message, &task),
+        )
     }
+}
 
+impl ChatService {
     /// Unlinks a child from the `delegate` call that failed to start it,
     /// so the parent's cards match calls to the children they started.
     pub(in crate::server) async fn forget_delegation_key(

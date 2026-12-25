@@ -70,7 +70,8 @@ the old one (`lastReloadError`).
 accepted in order, not yet written. A per-session writer drains the queue as
 the PTY becomes writable, so a program that stops reading stdin stalls only
 its own input; past the queue bound the write fails with recoverable
-`terminalInputBusy`, and closing drops unwritten input.
+`terminalInputBusy`, and closing drops unwritten input. Output the PTY already
+holds at close is still delivered.
 
 Close and delete both remove the terminal and terminate a live shell; both
 exist because the app calls them from different lifecycle paths, and delete is

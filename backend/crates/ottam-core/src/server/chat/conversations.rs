@@ -7,7 +7,7 @@ use super::wire::{
     event_to_delta, input_to_wire, iso, link_to_wire, message_with_input_to_wire, run_to_wire,
     session_to_wire,
 };
-use super::{ensure_workspace_active, ChatService};
+use super::{ensure_workspace_active, ChatService, NewChild};
 use crate::core_error::CoreError;
 use crate::server::workspaces::workspace_summary;
 use crate::storage::database::{read_snapshot, recorded_transaction};
@@ -391,7 +391,8 @@ pub(in crate::server) struct NewWorktreeSource {
 impl ChatService {
     /// Create a conversation. A project root links the source it names when
     /// that is one of the project's managed worktrees, or the new `worktree`
-    /// when given; otherwise the workspace's default source.
+    /// when given; otherwise the workspace's default source. `child` links it
+    /// to the parent that delegated it.
     pub(in crate::server) async fn create_conversation(
         &self,
         working_root: WorkingRootSelection,
@@ -399,6 +400,7 @@ impl ChatService {
         title: Option<String>,
         message: Option<ConversationInitialMessage>,
         worktree: Option<NewWorktreeSource>,
+        child: Option<NewChild>,
     ) -> Result<ConversationCreateResult, CoreError> {
         let workspace_id = self.workspace()?;
         let home = self.home.clone();
@@ -502,6 +504,19 @@ impl ChatService {
                                 &initial.message.id,
                                 &attachment_ids,
                                 now,
+                            )?;
+                        }
+                        if let Some(child) = &child {
+                            let initial = record.initial_input.as_ref().ok_or_else(|| {
+                                StorageError::new(
+                                    "taskUnavailable",
+                                    "a delegated conversation needs a first message",
+                                )
+                            })?;
+                            child.link_in_transaction(
+                                connection,
+                                &record.conversation.id,
+                                &initial.message.id,
                             )?;
                         }
                         // Read inside the transaction: an error after commit

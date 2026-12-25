@@ -276,9 +276,12 @@ lists none, the name is passed as given and a refusal fails the child instead.
 A `delegate` or `message_child` made in a turn core tracks is decided at one
 commit point, its last check before it writes anything: it is refused if that
 turn has stopped or ended by then, and goes through otherwise, even if the turn
-ends normally while it writes. A call past that point when the user presses
-Stop can still start a child; Stop's cascade waits for the call and cancels
-that child's run, so no child keeps running after Stop. A normal turn end does
+ends normally while it writes. A `delegate` with `worktree` checks again after
+its checkout, which waits on git, and discards the checkout if the turn has
+stopped or ended (decided 2026-12-24: a stopped turn leaves no worktree
+behind). A call past that point when the user presses Stop can still start a
+child; Stop's cascade waits for the call and cancels that child's run, so no
+child keeps running after Stop. A normal turn end does
 not wait (decided 2026-12-20:
 turn end stays off the delegation lock). A call from work no run tracks, such
 as a background task or a continuation whose follow-up run has not opened, is
@@ -305,6 +308,8 @@ tasks share (2026-12-13).
   (`WorktreeHost`), and a full lane refuses rather than queues. A removal goes
   through the dispatcher (`WorktreeCommand`), which owns the terminals and
   cached roots `worktree.remove` closes.
+- A child is linked to its parent in the transaction that creates it. If that
+  fails, no child starts and the checkout is discarded.
 - A child's report and `list_children` name its branch, folder, commits since
   the cut and uncommitted files, or say the state is unknown, so the parent
   can merge without guessing (2026-12-13).

@@ -1023,7 +1023,7 @@ impl ConversationRepository {
         connection: &mut SqliteConnection,
         conversation_id: &ConversationId,
         link: DelegationLink<'_>,
-        first_message: Option<(&ConversationMessageId, &str)>,
+        (message_id, task_json): (&ConversationMessageId, &str),
     ) -> Result<(), StorageError> {
         diesel::update(conversations::table.find(conversation_id.to_string()))
             .set((
@@ -1039,14 +1039,12 @@ impl ConversationRepository {
             .execute(connection)?;
         // The first message carries the task; `note_json` holds a message's
         // one delegation record, which on a child's first message is this.
-        if let Some((message_id, task_json)) = first_message {
-            diesel::update(conversation_messages::table.find(message_id.to_string()))
-                .set((
-                    conversation_messages::source.eq(MessageSource::Delegation.as_storage_str()),
-                    conversation_messages::note_json.eq(Some(task_json)),
-                ))
-                .execute(connection)?;
-        }
+        diesel::update(conversation_messages::table.find(message_id.to_string()))
+            .set((
+                conversation_messages::source.eq(MessageSource::Delegation.as_storage_str()),
+                conversation_messages::note_json.eq(Some(task_json)),
+            ))
+            .execute(connection)?;
         Ok(())
     }
 

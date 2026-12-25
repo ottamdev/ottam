@@ -24,7 +24,7 @@ use crate::orchestration::{
 };
 use crate::server::attention::{Ended, Settle};
 use crate::server::chat::{
-    ChatService, ChildLink, DelegatedChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
+    ChatService, ChildLink, DelegatedChild, NewChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
     HISTORY_MAX_ENTRIES,
 };
 use crate::server::chat::NewWorktreeSource;
@@ -72,6 +72,9 @@ const CHOICES_WAIT: Duration = Duration::from_secs(20);
 const LISTED_MODELS: usize = 60;
 /// How long shutdown waits for stopped children's notes.
 const RUN_END_GRACE: Duration = Duration::from_secs(2);
+/// What a `delegate` call hears when its turn stopped before the child began.
+const TURN_ENDED: &str =
+    "Your turn ended before the delegated agent started, so nothing was started.";
 /// The longest task title kept.
 const TITLE_CHARS: usize = 60;
 /// How much of a child's latest report `list_children` quotes.
@@ -1194,16 +1197,18 @@ impl ConversationRunCoordinator {
         // child: a turn stopped or ended meanwhile, a probe's or a lookup's
         // wait included, has no one to start a child for. A turn that ends
         // after this check still gets its child.
-        self.refuse_if_stale(
-            &caller,
-            &admitted,
-            "Your turn ended before the delegated agent started, so nothing was started.",
-        )
-        .await?;
+        self.refuse_if_stale(&caller, &admitted, TURN_ENDED).await?;
         // Last before the child is recorded, so a refusal above leaves no
         // checkout to undo.
         let checkout = if isolated {
-            Some(self.child_checkout(&caller, &root, &task_name).await?)
+            let (host, held) = self.child_checkout(&caller, &root, &task_name).await?;
+            // A checkout waits on git, so a turn stopped meanwhile drops it
+            // here rather than start a child for no one.
+            if let Err(refusal) = self.refuse_if_stale(&caller, &admitted, TURN_ENDED).await {
+                host.discard(held).await;
+                return Err(refusal);
+            }
+            Some((host, held))
         } else {
             None
         };
@@ -1218,13 +1223,27 @@ impl ConversationRunCoordinator {
             instructions: target.instructions.clone(),
             started_by_engine_id: Some(EngineID(caller.agent_id.0.clone())),
         };
+        let title = format!("{}: {}", target.name, task.title);
+        let child = NewChild {
+            link: ChildLink {
+                parent: parent.clone(),
+                agent_name: target.name.clone(),
+                task_title: task.title.clone(),
+                delegation_key: delegation_key(&prompt),
+                always_allow_tool_actions: approves,
+                avatar_seed: target.avatar_seed,
+                named_agent_id: target.named_agent_id.clone(),
+                from_run,
+            },
+            task,
+        };
         // Without `worktree` the child works where its parent does, a
         // worktree included; with it, in a new worktree of its own.
         let created = chat
             .create_conversation(
                 selection,
                 Vec::new(),
-                Some(format!("{}: {}", target.name, task.title)),
+                Some(title),
                 Some(ConversationInitialMessage {
                     body,
                     idempotency_key: uuid::Uuid::now_v7().to_string(),
@@ -1234,6 +1253,7 @@ impl ConversationRunCoordinator {
                     canonical_path: held.created.canonical_path.clone(),
                     worktree: held.created.worktree.clone(),
                 }),
+                Some(child),
             )
             .await;
         let created = match (created, checkout) {
@@ -1252,22 +1272,6 @@ impl ConversationRunCoordinator {
                 "the delegated conversation has no first message",
             )
         })?;
-        chat.mark_delegated(
-            &child,
-            ChildLink {
-                parent: parent.clone(),
-                agent_name: target.name.clone(),
-                task_title: task.title.clone(),
-                delegation_key: delegation_key(&prompt),
-                always_allow_tool_actions: approves,
-                avatar_seed: target.avatar_seed,
-                named_agent_id: target.named_agent_id.clone(),
-                from_run,
-            },
-            Some((input.message_id.clone(), task)),
-        )
-        .await
-        .map_err(failed)?;
         self.notify_list_changed(&caller.workspace_id);
         let started = match Self::run_root(&chat, &child).await {
             Ok((root, project_id)) => {

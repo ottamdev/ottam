@@ -6,11 +6,66 @@ use super::{
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use ottam_protocol::{
-    TerminalWriteParams, WorkingRootAvailability, WorkingRootKind, WorkingRootSummary, WorkspaceID,
+    TerminalCloseParams, TerminalWriteParams, WorkingRootAvailability, WorkingRootKind,
+    WorkingRootSummary, WorkspaceID,
 };
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
+
+/// Closing drains to EOF: output the PTY held when it closed still reaches the
+/// client. The runtime has one thread and the test blocks it until the shell
+/// has printed, so nothing is read before the close.
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_delivers_output_the_pty_still_holds() {
+    let root = tempfile::TempDir::new().expect("temp root");
+    let (outbound, _outbound_rx) = crate::server::test_sink();
+    let queue = TerminalOutputQueue::new(READ_BUFFER_BYTES);
+    let events = TerminalEventSender::new(outbound, queue.clone());
+    let mut manager = TerminalManager::new(events, Handle::current());
+    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
+    let session = manager
+        .spawn_session(TerminalSpawnSpec {
+            exit_observer: Some(exit_tx),
+            ..hidden_sessions::hidden_spec(
+                root.path(),
+                &[
+                    "-c",
+                    "until [ -e go ]; do sleep 0.01; done; printf before-close; : > printed; \
+                     exec sleep 30",
+                ],
+            )
+        })
+        .await
+        .expect("session");
+
+    std::fs::write(root.path().join("go"), "").expect("lets the shell print");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !root.path().join("printed").exists() {
+        assert!(Instant::now() < deadline, "the shell never printed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(queue.try_pop().is_none(), "output was read before the close");
+    manager
+        .close(TerminalCloseParams {
+            session_id: session.session_id,
+        })
+        .expect("closes");
+
+    tokio::time::timeout(Duration::from_secs(10), exit_rx)
+        .await
+        .expect("the session ends")
+        .expect("the observer must not be dropped");
+    let output = std::iter::from_fn(|| queue.try_pop())
+        .flat_map(|delta| {
+            STANDARD
+                .decode(delta["params"]["dataBase64"].as_str().expect("output"))
+                .expect("decodes output")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(String::from_utf8_lossy(&output), "before-close");
+}
 
 #[cfg(unix)]
 mod hidden_sessions {
@@ -37,7 +92,7 @@ mod hidden_sessions {
         }
     }
 
-    fn hidden_spec(root: &Path, args: &[&str]) -> TerminalSpawnSpec {
+    pub(super) fn hidden_spec(root: &Path, args: &[&str]) -> TerminalSpawnSpec {
         TerminalSpawnSpec {
             workspace: Some(TerminalWorkspaceIdentity {
                 workspace_id: WorkspaceID(WORKSPACE.to_string()),
