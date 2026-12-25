@@ -21,7 +21,7 @@ use crate::core_error::CoreError;
 use crate::diagnostics::{record_unhandled, shape};
 use crate::mcp::{McpGrant, McpService, SessionGrant};
 use crate::server::attention::Attention;
-use crate::server::chat::{BeginRunRecord, ChatService, ConfirmedSelection};
+use crate::server::chat::{BeginRunRecord, ChatService, ConfirmedSelection, PutBack};
 use crate::server::deferred::DeferredLane;
 use crate::server::outbound::OutboundSink;
 use crate::storage::repositories::ReleasedWorktree;
@@ -2005,7 +2005,8 @@ impl ConversationRunCoordinator {
                 Err(error) => {
                     // Before the outcome is published, as on completion, so
                     // a start it lets in already sees the notes waiting.
-                    self.settle_carried_notes(&context, true).await;
+                    self.settle_carried_notes(&context, Some(PutBack::Held))
+                        .await;
                     let resolution = match &context.run_input_id {
                         Some(run_input_id) => context
                             .chat
@@ -3888,20 +3889,20 @@ fn prompt_reached_agent(result: &Result<HarnessStopReason, HarnessError>, sent: 
     }
 }
 
-/// Whether the notes a run carried should wait for the user again, by what
-/// the harness said of its prompt. Not taken (`Refused`, `Unsupported`, or a
-/// stop before sending): put back. Taken (`Delivered`, `Detached`, or a turn
-/// that ran): delivered. `Uncertain`: put back too, held, since losing a
-/// note is worse than the user seeing it twice; never redelivered
-/// automatically.
-fn notes_unread(completion: &ConversationRunCompletion) -> bool {
+/// How the notes a run carried wait for the user again, if they do, by
+/// what the harness said of its prompt. Not taken (`Refused`,
+/// `Unsupported`, or a stop before sending): held, a deferred report staying
+/// deferred. Taken (`Delivered`, `Detached`, or a turn that ran): delivered.
+/// `Uncertain`: all held, deferred reports too, since losing a note is worse
+/// than the user seeing it twice, and no wake may carry one again on its own.
+fn notes_unread(completion: &ConversationRunCompletion) -> Option<PutBack> {
     match completion {
-        ConversationRunCompletion::PromptFinished { reached: false, .. } => true,
+        ConversationRunCompletion::PromptFinished { reached: false, .. } => Some(PutBack::Held),
         ConversationRunCompletion::PromptFinished {
             result: Err(error), ..
-        } => error.delivery == Delivery::Uncertain,
-        ConversationRunCompletion::PromptFinished { .. } => false,
-        _ => true,
+        } if error.delivery == Delivery::Uncertain => Some(PutBack::AllHeld),
+        ConversationRunCompletion::PromptFinished { .. } => None,
+        _ => Some(PutBack::Held),
     }
 }
 

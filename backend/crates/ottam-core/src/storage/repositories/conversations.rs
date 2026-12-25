@@ -1128,18 +1128,21 @@ impl ConversationRepository {
 
     /// The prompt that delivers a parent's waiting notes: a pending input
     /// like a user message's, on a message the transcript does not show.
+    /// `carried_json` is its delegation record: the notes its text holds.
     /// One transaction, as in [`Self::post_message`].
+    #[allow(clippy::too_many_arguments)]
     pub fn post_note_delivery(
         connection: &mut SqliteConnection,
         workspace_id: &WorkspaceId,
         conversation_id: &ConversationId,
         body: &str,
+        carried_json: &str,
         idempotency_key: &str,
         position: i64,
         now: DateTime<Utc>,
     ) -> Result<MessageWithInput, StorageError> {
         recorded_transaction(connection, "conversation.postNoteDelivery", |connection| {
-            Self::insert_user_message_with_input(
+            let mut posted = Self::insert_user_message_with_input(
                 connection,
                 workspace_id,
                 conversation_id,
@@ -1151,7 +1154,12 @@ impl ConversationRepository {
                 MessageSource::NoteDelivery,
                 position,
                 now,
-            )
+            )?;
+            diesel::update(conversation_messages::table.find(posted.message.id.to_string()))
+                .set(conversation_messages::note_json.eq(Some(carried_json)))
+                .execute(connection)?;
+            posted.message = Self::get_message(connection, conversation_id, &posted.message.id)?;
+            Ok(posted)
         })
     }
 
@@ -1200,12 +1208,16 @@ impl ConversationRepository {
         connection: &mut SqliteConnection,
         notes: &[(ConversationMessageId, String)],
     ) -> Result<(), StorageError> {
-        for (id, note_json) in notes {
-            diesel::update(conversation_messages::table.find(id.to_string()))
-                .set(conversation_messages::note_json.eq(Some(note_json)))
-                .execute(connection)?;
-        }
-        Ok(())
+        // All or none: a rewrite that fails partway must not leave some
+        // notes changed, as Send to Parent's freed holds would be.
+        recorded_transaction(connection, "conversation.setNoteJson", |connection| {
+            for (id, note_json) in notes {
+                diesel::update(conversation_messages::table.find(id.to_string()))
+                    .set(conversation_messages::note_json.eq(Some(note_json)))
+                    .execute(connection)?;
+            }
+            Ok(())
+        })
     }
 
     /// Puts delivered notes back to waiting, rewritten, as when the run

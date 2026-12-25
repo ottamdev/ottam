@@ -24,12 +24,12 @@ use crate::orchestration::{
 };
 use crate::server::attention::{Ended, Settle};
 use crate::server::chat::{
-    ChatService, ChildLink, DelegatedChild, NewChild, WaitingNote, HISTORY_DEFAULT_ENTRIES,
-    HISTORY_MAX_ENTRIES,
+    ChatService, ChildLink, DelegatedChild, NewChild, PutBack, WaitingNote,
+    HISTORY_DEFAULT_ENTRIES, HISTORY_MAX_ENTRIES,
 };
 use crate::server::chat::NewWorktreeSource;
 use crate::server::text::excerpt;
-use crate::server::worktrees::{HeldCheckout, SoleRemoval, WorktreeHost};
+use crate::server::worktrees::{HeldCheckout, RemovalMark, SoleRemoval, WorktreeHost};
 use crate::storage::models::{ConversationId, ProjectId, ProjectSourceId, WorkspaceId};
 use crate::storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
 use crate::storage::Database;
@@ -196,10 +196,11 @@ pub(in crate::server::agents) struct Delegation {
     /// Children's runs stopped because their parent's turn was: their notes
     /// wait for the user.
     stopped_with_parent: StdMutex<HashSet<ConversationRunID>>,
-    /// Children whose worktree a parent's removal hands the dispatcher. The
-    /// removal lets go of `starting` while it waits, so `message_child`
-    /// reads this instead.
-    removing_worktrees: StdMutex<HashSet<ConversationID>>,
+    /// Worktree folders a parent's removal hands the dispatcher, and the
+    /// folders run starts are under way in, under one lock: the removal lets go of
+    /// `starting` while it waits, so starts read this instead.
+    /// Shared, since a removal's mark goes with its job on the dispatcher.
+    worktree_gate: Arc<StdMutex<WorktreeGate>>,
     /// Children's runs their parent's agent stopped with `stop_child`: their
     /// notes are only a record, since the parent asked.
     stopped_by_parent_agent: StdMutex<HashSet<ConversationRunID>>,
@@ -235,8 +236,8 @@ impl Delegation {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn removing_worktrees(&self) -> std::sync::MutexGuard<'_, HashSet<ConversationID>> {
-        self.removing_worktrees
+    fn worktree_gate(&self) -> std::sync::MutexGuard<'_, WorktreeGate> {
+        self.worktree_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -454,26 +455,177 @@ async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> Strin
     report
 }
 
-/// A child marked in [`Delegation::removing_worktrees`] until dropped, so a
-/// removal that fails or is cancelled leaves no mark.
-struct RemovingWorktree<'a> {
-    delegation: &'a Delegation,
-    child: ConversationID,
+/// Which worktree folders are being removed, and in which folders a run
+/// start is under way, by working-root path, so a conversation that came to
+/// share a folder after the removal's checks counts too. A removal marks a
+/// folder only while no start in it is under way, and a start goes ahead
+/// only while its folder is not marked, so a run never starts in a folder
+/// Git is removing: a start that went first has registered its run before
+/// the dispatcher checks the folder's conversations are idle.
+#[derive(Default)]
+struct WorktreeGate {
+    removing: HashSet<PathBuf>,
+    starting: HashMap<PathBuf, usize>,
+    /// Conversations whose automatic delivery a marked folder refused, by
+    /// folder: the mark tries them again if it clears with the folder kept.
+    refused_wakes: HashMap<PathBuf, Vec<(ConversationID, ChatService)>>,
 }
 
-impl<'a> RemovingWorktree<'a> {
-    fn mark(delegation: &'a Delegation, child: &ConversationID) -> Self {
-        delegation.removing_worktrees().insert(child.clone());
-        Self {
-            delegation,
-            child: child.clone(),
-        }
+impl WorktreeGate {
+    fn removing(&self, folder: &std::path::Path) -> bool {
+        self.removing.contains(folder)
     }
 }
 
-impl Drop for RemovingWorktree<'_> {
+/// Why a removal could not mark its folder.
+enum MarkRefused {
+    /// Another removal of the folder holds the mark.
+    Removing,
+    /// A run in the folder is starting.
+    Starting,
+}
+
+/// A folder marked in [`WorktreeGate::removing`] until dropped, so a
+/// removal that fails or is cancelled leaves no mark. Only the removal that
+/// set the mark holds one, so another removal's end never clears it. Owned,
+/// so it goes with the removal to the dispatcher and lasts as long as the
+/// job there, not as long as the caller waiting on it.
+struct RemovingWorktree {
+    gate: Arc<StdMutex<WorktreeGate>>,
+    folder: PathBuf,
+    /// Git removed the folder, so no run can start there again.
+    removed: bool,
+    /// Delivers again what the mark refused, once it is gone.
+    redeliver: Weak<ConversationRunCoordinator>,
+}
+
+impl RemovingWorktree {
+    fn mark(coordinator: &ConversationRunCoordinator, folder: PathBuf) -> Result<Self, MarkRefused> {
+        let delegation = &coordinator.delegation;
+        let mut gate = delegation.worktree_gate();
+        if gate.starting.contains_key(&folder) {
+            return Err(MarkRefused::Starting);
+        }
+        if !gate.removing.insert(folder.clone()) {
+            return Err(MarkRefused::Removing);
+        }
+        Ok(Self {
+            gate: Arc::clone(&delegation.worktree_gate),
+            folder,
+            removed: false,
+            redeliver: coordinator.this.clone(),
+        })
+    }
+}
+
+impl ConversationRunCoordinator {
+    /// How many automatic deliveries marked folders have refused and hold.
+    #[cfg(test)]
+    pub(in crate::server::agents) fn refused_wakes(&self) -> usize {
+        self.delegation
+            .worktree_gate()
+            .refused_wakes
+            .values()
+            .map(Vec::len)
+            .sum()
+    }
+}
+
+impl RemovalMark for RemovingWorktree {
+    fn folder_removed(&mut self) {
+        self.removed = true;
+    }
+}
+
+impl Drop for RemovingWorktree {
+    /// Clears the folder. A removal that kept it, refused or abandoned,
+    /// delivers again the waiting notes whose automatic delivery the mark
+    /// refused, as they would have gone without it.
     fn drop(&mut self) {
-        self.delegation.removing_worktrees().remove(&self.child);
+        let refused = {
+            let mut gate = self
+                .gate
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            gate.removing.remove(&self.folder);
+            gate.refused_wakes.remove(&self.folder).unwrap_or_default()
+        };
+        if self.removed || refused.is_empty() || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let Some(coordinator) = self.redeliver.upgrade() else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        let refused: Vec<_> = refused
+            .into_iter()
+            .filter(|(conversation, _)| seen.insert(conversation.clone()))
+            .collect();
+        let delivering = Arc::clone(&coordinator);
+        coordinator.spawn_worker(async move {
+            for (conversation, chat) in refused {
+                delivering.deliver_if_idle(&chat, &conversation).await;
+            }
+        });
+    }
+}
+
+/// A run start under way in [`WorktreeGate::starting`], held until the run
+/// is registered or the start fails.
+struct StartingRun<'a> {
+    delegation: &'a Delegation,
+    folder: PathBuf,
+}
+
+impl<'a> StartingRun<'a> {
+    /// Refused while `folder`, the run's working root, is being removed.
+    fn begin(delegation: &'a Delegation, folder: &std::path::Path) -> Result<Self, CoreError> {
+        Self::begin_wake(delegation, folder, None)
+    }
+
+    /// [`Self::begin`] for an automatic delivery to `wake`'s conversation,
+    /// which, refused, is recorded under the same lock for the mark to try
+    /// again when it clears.
+    fn begin_wake(
+        delegation: &'a Delegation,
+        folder: &std::path::Path,
+        wake: Option<(&ConversationID, &ChatService)>,
+    ) -> Result<Self, CoreError> {
+        let mut gate = delegation.worktree_gate();
+        if gate.removing(folder) {
+            if let Some((conversation, chat)) = wake {
+                gate.refused_wakes
+                    .entry(folder.to_owned())
+                    .or_default()
+                    .push((conversation.clone(), chat.clone()));
+            }
+            return Err(worktree_removing());
+        }
+        *gate.starting.entry(folder.to_owned()).or_default() += 1;
+        Ok(Self {
+            delegation,
+            folder: folder.to_owned(),
+        })
+    }
+}
+
+fn worktree_removing() -> CoreError {
+    CoreError::new(
+        "worktreeRemoving",
+        "this conversation's worktree is being removed",
+    )
+    .recoverable(true)
+}
+
+impl Drop for StartingRun<'_> {
+    fn drop(&mut self) {
+        let mut gate = self.delegation.worktree_gate();
+        if let Some(count) = gate.starting.get_mut(&self.folder) {
+            *count -= 1;
+            if *count == 0 {
+                gate.starting.remove(&self.folder);
+            }
+        }
     }
 }
 
@@ -1185,6 +1337,19 @@ impl ConversationRunCoordinator {
         }
         let approves = !read_only && parent_approves;
         let root = chat.working_root(&parent).await.map_err(failed)?;
+        // A child without `worktree` shares this folder; one with it is cut
+        // from it. Neither while Git removes it; the child's start checks
+        // again.
+        if self
+            .delegation
+            .worktree_gate()
+            .removing(std::path::Path::new(&root.canonical_path))
+        {
+            return Err(Refusal::new(
+                RefusalKind::Worktree,
+                "This conversation's worktree is being removed, so nothing was started.",
+            ));
+        }
         let selection = match (root.project_id.clone(), root.source_id.clone()) {
             (Some(project_id), Some(source_id)) => WorkingRootSelection::Project {
                 project_id,
@@ -1670,7 +1835,16 @@ impl ConversationRunCoordinator {
         };
         // Marked before the lock goes, so `message_child` refuses this child
         // until the removal answers.
-        let _removing = RemovingWorktree::mark(&self.delegation, &child.conversation_id);
+        let folder = PathBuf::from(&root.canonical_path);
+        let removing = match RemovingWorktree::mark(self, folder) {
+            Ok(removing) => removing,
+            Err(MarkRefused::Removing) => {
+                return Err(kept(format!(
+                    "{name}'s worktree is already being removed."
+                )))
+            }
+            Err(MarkRefused::Starting) => return Err(still_working()),
+        };
         drop(starting);
         let removal = host
             .remove_sole(SoleRemoval {
@@ -1678,6 +1852,9 @@ impl ConversationRunCoordinator {
                 source_id,
                 conversation,
                 parent_path: parent_root.canonical_path.clone(),
+                // The mark goes with the removal: a caller dropped while Git
+                // works leaves the folder marked until the job is done.
+                mark: Box::new(removing),
             })
             .await
             .map_err(|error| match error.kind {
@@ -1800,11 +1977,12 @@ impl ConversationRunCoordinator {
         // Under the lock, which a delete takes: a child its deleted parent
         // let go of is no longer this caller's to message.
         let child = Self::resolve_child(&chat, &parent, &child).await?;
-        if self
-            .delegation
-            .removing_worktrees()
-            .contains(&child.conversation_id)
-        {
+        let folder = chat
+            .working_root(&child.conversation_id)
+            .await
+            .map(|root| PathBuf::from(root.canonical_path))
+            .map_err(failed)?;
+        if self.delegation.worktree_gate().removing(&folder) {
             return Err(Refusal::new(
                 RefusalKind::Worktree,
                 format!(
@@ -2175,6 +2353,11 @@ impl ConversationRunCoordinator {
         from_user: bool,
     ) -> Result<ottam_protocol::ConversationStartRunResult, CoreError> {
         if !from_user {
+            // Continue, Send to Parent, deliveries and delegation start off
+            // the dispatcher, so they pass the removal gate; held until the
+            // run is registered. A user's own start runs on the dispatcher,
+            // which refuses a removal of a working child itself.
+            let _starting = StartingRun::begin(&self.delegation, &working_root)?;
             return self
                 .start_conversation_run_with(params, chat, working_root, project_id, None, false)
                 .await;
@@ -2186,13 +2369,45 @@ impl ConversationRunCoordinator {
         // than carrying the same notes in a run of its own.
         let _delivering =
             super::lock_conversation(&self.delegation.delivering, &conversation).await;
-        let notes = chat.waiting_notes(&conversation).await.unwrap_or_default();
-        let prefix = (!notes.is_empty()).then(|| {
+        // Only a start that can take its input carries notes: a repeat of an
+        // input already started is refused below, and must mark none of the
+        // notes it will never send. The lock keeps the input's state.
+        let pending = chat
+            .run_input(&conversation, &params.run_input_id)
+            .await
+            .is_ok_and(|input| input.status == ottam_protocol::RunInputStatus::Pending);
+        let notes = if pending {
+            chat.waiting_notes(&conversation).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        // A retried delivery's text has the notes it carried already; the
+        // retry carries them again, but writes only the others ahead of it.
+        // Matched by the ids the delivery recorded, never by text: a new
+        // note can read like part of an old one.
+        let delivered = if notes.is_empty() {
+            None
+        } else {
+            chat.note_delivery_carried(&conversation, &params.run_input_id)
+                .await
+                .ok()
+                .flatten()
+        };
+        let unwritten = notes
+            .iter()
+            .filter(|waiting| {
+                delivered
+                    .as_ref()
+                    .is_none_or(|carried| !carried.contains(&waiting.message_id))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let prefix = (!unwritten.is_empty()).then(|| {
             format!(
                 "[Ottam] {}, since your last turn:\n\n{}\n\n\
                  [End of those. The user's message follows.]\n\n",
-                Self::notes_heading(&notes),
-                Self::reports(&notes)
+                Self::notes_heading(&unwritten),
+                Self::reports(&unwritten)
             )
         });
         // A child's turn that carries its parent's message answers the
@@ -2636,6 +2851,16 @@ impl ConversationRunCoordinator {
         notes: Vec<WaitingNote>,
         automatic: bool,
     ) -> Result<ConversationRunSummary, CoreError> {
+        let (root, project_id) = Self::run_root(chat, parent).await?;
+        // Held from before the delivery is posted until its run is
+        // registered, so a removal cannot mark the folder in between: a
+        // refused delivery posts nothing. An automatic one is tried again
+        // if the removal keeps the folder.
+        let _starting = StartingRun::begin_wake(
+            &self.delegation,
+            &root,
+            automatic.then_some((parent, chat)),
+        )?;
         let detail = chat.conversation_detail(parent).await?;
         let latest = detail
             .latest_run_page
@@ -2645,7 +2870,6 @@ impl ConversationRunCoordinator {
             .ok_or_else(|| {
                 CoreError::new("noRunToContinue", "the conversation has never run an agent")
             })?;
-        let (root, project_id) = Self::run_root(chat, parent).await?;
         // A child must answer its parent; a parent may have nothing to say.
         let for_parent = notes
             .iter()
@@ -2664,7 +2888,7 @@ impl ConversationRunCoordinator {
             Self::reports(&notes),
             self.status_block(chat, parent).await
         );
-        let input = chat.post_note_delivery(parent, body).await?;
+        let input = chat.post_note_delivery(parent, body, &notes).await?;
         let carried = self.carry_notes(chat, &input.run_input_id, &notes).await;
         let started = self
             .start_run(
@@ -2688,6 +2912,24 @@ impl ConversationRunCoordinator {
             Err(error) => {
                 if carried {
                     self.uncarry_notes(chat, &input.run_input_id).await;
+                }
+                // The notes wait again, so their unstarted delivery must
+                // not stay startable by its id, nor hold up later sends.
+                let pending = chat
+                    .run_input(parent, &input.run_input_id)
+                    .await
+                    .is_ok_and(|input| input.status == ottam_protocol::RunInputStatus::Pending);
+                if pending {
+                    if let Err(failure) = chat
+                        .mark_input_failed(
+                            parent,
+                            &input.run_input_id,
+                            format!("the delivery did not start: {}", error.message),
+                        )
+                        .await
+                    {
+                        tracing::warn!(kind = failure.kind, "unstarted delivery left pending");
+                    }
                 }
                 return Err(error);
             }
@@ -2765,13 +3007,30 @@ impl ConversationRunCoordinator {
             return Ok(NotesDelivered { run: None });
         }
         chat.undefer_notes(&deferred).await?;
+        let delivered = match Self::wake_notes(chat, &parent).await {
+            // Never a follow-up with nothing in it.
+            Ok(notes) if notes.is_empty() => Ok(None),
+            Ok(notes) => self.deliver(chat, &parent, notes, false).await.map(Some),
+            Err(error) => Err(error),
+        };
+        let run = match delivered {
+            Ok(Some(run)) => run,
+            outcome => {
+                // Refused, as with a delivery still unresolved: the reports
+                // stay deferred and held as they were, so Send to Parent is
+                // still offered and no wake sends them on its own. The
+                // delivering lock kept every wake out meanwhile.
+                if let Err(error) = chat.restore_notes(&deferred).await {
+                    tracing::warn!(kind = error.kind, "refused reports not restored");
+                }
+                return outcome.map(|_| NotesDelivered { run: None });
+            }
+        };
         // The user asked, so this child's wake-ups start again.
         if let Some(counts) = self.delegation.wake_ups().get_mut(&parent) {
             counts.remove(child);
         }
         self.notify_list_changed(workspace_id);
-        let notes = Self::wake_notes(chat, &parent).await?;
-        let run = self.deliver(chat, &parent, notes, false).await?;
         Ok(NotesDelivered { run: Some(run) })
     }
 
@@ -2924,20 +3183,20 @@ impl ConversationRunCoordinator {
     async fn uncarry_notes(&self, chat: &ChatService, input: &ConversationRunInputID) {
         let carried = self.delegation.carried().remove(input);
         if let Some(carried) = carried {
-            if let Err(error) = chat.return_notes(&carried, false).await {
+            if let Err(error) = chat.return_notes(&carried, PutBack::AsBefore).await {
                 tracing::warn!(kind = error.kind, "unstarted notes not put back");
             }
         }
     }
 
-    /// Called as a run ends: the notes its input carried stay delivered if
-    /// it sent its prompt, and otherwise wait for the user again, so a
-    /// follow-up stopped or failed before the agent read them loses none.
+    /// Called as a run ends: the notes its input carried stay delivered
+    /// when `put_back` is `None`, and otherwise wait for the user again, so
+    /// a follow-up stopped or failed before the agent read them loses none.
     /// Held, not retried, so a start that keeps failing does not loop.
     pub(super) async fn settle_carried_notes(
         &self,
         context: &ConversationRunContext,
-        unsent: bool,
+        put_back: Option<PutBack>,
     ) {
         let Some(input) = context.run_input_id.as_ref() else {
             return;
@@ -2945,10 +3204,10 @@ impl ConversationRunCoordinator {
         let Some(carried) = self.delegation.carried().remove(input) else {
             return;
         };
-        if !unsent {
+        let Some(put_back) = put_back else {
             return;
-        }
-        match context.chat.return_notes(&carried, true).await {
+        };
+        match context.chat.return_notes(&carried, put_back).await {
             // The Continue card counts them again.
             Ok(()) => self.notify_list_changed(&context.workspace_id),
             Err(error) => tracing::warn!(kind = error.kind, "unsent notes not put back"),

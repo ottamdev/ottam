@@ -9907,6 +9907,555 @@ async fn notes_wait_for_the_user_after_an_uncertain_send_only() {
     harness.bridge.shutdown().await;
 }
 
+/// A deferred report a prompt may have carried (`Uncertain`) waits for the
+/// user like any other note, so no later wake carries it again on its own.
+#[tokio::test]
+async fn an_uncertain_send_holds_a_deferred_report_too() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    harness.user_run(&child, "A side question").await;
+    assert!(harness.wait_for_notes(2).await[1].deferred);
+
+    harness
+        .adapter()
+        .vanish_after_send
+        .store(true, Ordering::Relaxed);
+    harness.user_run(&parent, "Lost on the way").await;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+    assert!(waiting[0].note.deferred, "{waiting:#?}");
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+}
+
+/// Send to Parent is the user's own ask, so it sends a deferred report an
+/// uncertain send left held.
+#[tokio::test]
+async fn send_to_parent_sends_a_held_deferred_report() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    harness.user_run(&child, "A side question").await;
+    assert!(harness.wait_for_notes(2).await[1].deferred);
+    harness
+        .adapter()
+        .vanish_after_send
+        .store(true, Ordering::Relaxed);
+    harness.user_run(&parent, "Lost on the way").await;
+    let unknown = harness
+        .env
+        .chat
+        .list_run_inputs(&parent, Some(100), None)
+        .await
+        .expect("reads inputs")
+        .run_inputs
+        .into_iter()
+        .find(|input| input.status == RunInputStatus::DeliveryUnknown)
+        .expect("the uncertain input")
+        .run_input_id;
+    harness
+        .env
+        .chat
+        .resolve_run_input_delivery(
+            &parent,
+            &unknown,
+            ottam_protocol::RunInputDeliveryResolution::MarkDelivered,
+        )
+        .await
+        .expect("resolves");
+
+    let sent = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match harness
+                .bridge
+                .send_to_parent(&harness.env.chat, &harness.env.workspace_id, &child)
+                .await
+            {
+                Err(error) if error.kind == "conversationBusy" => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                other => break other,
+            }
+        }
+    })
+    .await
+    .expect("the parent goes idle")
+    .expect("sends");
+    let run = sent.run.expect("starts a run");
+    harness.env.wait_for_terminal(&parent, &run.run_id).await;
+    let prompt = harness
+        .adapter()
+        .recorded_prompts()
+        .last()
+        .cloned()
+        .expect("the delivery's prompt");
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert!(prompt.contains(&format!("(conversation {})", child.0)), "{prompt}");
+    assert!(waiting.is_empty(), "{waiting:#?}");
+}
+
+/// Send to Parent rewrites its reports all or none: a write that fails
+/// partway leaves the reports before it held too.
+#[tokio::test]
+async fn a_failed_undefer_leaves_every_report_as_it_was() {
+    use diesel::RunQueryDsl;
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    harness.wait_for_notes(1).await;
+    let report = |text: &str| ottam_protocol::DelegationNote {
+        child_conversation_id: child.clone(),
+        child_name: "review-bot".into(),
+        kind: ottam_protocol::DelegationNoteKind::Report,
+        state: ottam_protocol::DelegationNoteState::Completed,
+        excerpt: text.into(),
+        waits_for_user: true,
+        deferred: true,
+        run_id: None,
+        stop_cause: None,
+    };
+    for text in ["First report", "Second report"] {
+        harness
+            .env
+            .chat
+            .post_note(&parent, &report(text), text.into(), false)
+            .await
+            .expect("posts");
+    }
+    let deferred: Vec<_> = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes")
+        .into_iter()
+        .filter(|waiting| waiting.note.deferred)
+        .collect();
+    assert_eq!(deferred.len(), 2);
+    let second = deferred[1].message_id.0.clone();
+    harness
+        .env
+        .chat
+        .database()
+        .run("test.failSecondNote", move |connection| {
+            diesel::sql_query(format!(
+                "CREATE TRIGGER fail_second_note BEFORE UPDATE OF note_json \
+                 ON conversation_messages WHEN OLD.id = '{second}' \
+                 BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END"
+            ))
+            .execute(connection)?;
+            Ok(())
+        })
+        .await
+        .expect("adds the trigger");
+
+    let undeferred = harness.env.chat.undefer_notes(&deferred).await;
+    let after = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert!(undeferred.is_err());
+    let first = after
+        .iter()
+        .find(|waiting| waiting.message_id == deferred[0].message_id)
+        .expect("the first report");
+    assert!(first.note.deferred, "{first:#?}");
+    assert!(first.note.waits_for_user, "{first:#?}");
+}
+
+/// A Send to Parent the parent's start refuses leaves the report as it
+/// was: deferred, so the button stays, and held, so no wake sends it.
+#[tokio::test]
+async fn a_refused_send_to_parent_leaves_the_report_as_it_was() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("Review it").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness.wait_for_ended_runs(&parent, 2).await;
+    harness.user_run(&child, "A side question").await;
+    assert!(harness.wait_for_notes(2).await[1].deferred);
+    harness
+        .adapter()
+        .vanish_after_send
+        .store(true, Ordering::Relaxed);
+    harness.user_run(&parent, "Lost on the way").await;
+
+    let sent = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match harness
+                .bridge
+                .send_to_parent(&harness.env.chat, &harness.env.workspace_id, &child)
+                .await
+            {
+                Err(error) if error.kind == "conversationBusy" => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                other => break other,
+            }
+        }
+    })
+    .await
+    .expect("the parent goes idle");
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert_eq!(
+        sent.map(|_| ()).map_err(|error| error.kind),
+        Err("deliveryUnresolved")
+    );
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+    assert!(waiting[0].note.deferred, "{waiting:#?}");
+    assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
+}
+
+/// A delivery whose run is refused at its start leaves no input to start
+/// by its id: the notes wait again, and its input has failed.
+#[tokio::test]
+async fn a_refused_delivery_leaves_no_pending_input() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    assert!(harness.wait_for_notes(1).await[0].waits_for_user);
+    // An uncertain send blocks new runs until the user resolves it.
+    harness
+        .adapter()
+        .vanish_after_send
+        .store(true, Ordering::Relaxed);
+    harness.user_run(&parent, "Lost on the way").await;
+
+    let continued = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match harness
+                .bridge
+                .continue_delegation(&harness.env.chat, &parent)
+                .await
+            {
+                Err(error) if error.kind == "conversationBusy" => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                other => break other,
+            }
+        }
+    })
+    .await
+    .expect("the parent goes idle");
+    let inputs = harness
+        .env
+        .chat
+        .list_run_inputs(&parent, Some(100), None)
+        .await
+        .expect("reads inputs")
+        .run_inputs;
+    let waiting = harness
+        .env
+        .chat
+        .waiting_notes(&parent)
+        .await
+        .expect("reads notes");
+    harness.bridge.shutdown().await;
+    assert_eq!(
+        continued.map(|_| ()).map_err(|error| error.kind),
+        Err("deliveryUnresolved")
+    );
+    assert!(
+        inputs
+            .iter()
+            .all(|input| input.status != RunInputStatus::Pending),
+        "{inputs:#?}"
+    );
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+}
+
+/// A retry of a refused delivery sends its text again, so it writes no
+/// second copy of the notes that text already holds.
+#[tokio::test]
+async fn a_retried_delivery_sends_each_note_once() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    assert!(harness.wait_for_notes(1).await[0].waits_for_user);
+
+    harness
+        .adapter()
+        .refresh_busy_prompts
+        .store(1, Ordering::Relaxed);
+    let refused = harness
+        .bridge
+        .continue_delegation(&harness.env.chat, &parent)
+        .await
+        .expect("continues")
+        .run
+        .expect("delivers");
+    let refused = harness
+        .env
+        .wait_for_terminal(&parent, &refused.run_id)
+        .await;
+    assert_eq!(refused.status, ConversationRunStatus::Failed);
+    let failed = harness
+        .env
+        .chat
+        .list_run_inputs(&parent, Some(100), None)
+        .await
+        .expect("reads inputs")
+        .run_inputs
+        .into_iter()
+        .find(|input| input.status == RunInputStatus::Failed)
+        .expect("the delivery's input")
+        .run_input_id;
+    assert_eq!(harness.wait_for_notes(1).await.len(), 1);
+
+    let (_, retry) = harness
+        .env
+        .chat
+        .resolve_run_input_delivery(
+            &parent,
+            &failed,
+            ottam_protocol::RunInputDeliveryResolution::Retry {
+                idempotency_key: "retry-delivery".into(),
+            },
+        )
+        .await
+        .expect("retries");
+    let retry = retry.expect("a retry input");
+    let started = harness
+        .bridge
+        .start_conversation_run(
+            harness
+                .env
+                .start_params(&parent, "codex", None, &retry.run_input_id),
+            harness.env.chat.clone(),
+            harness.root.clone(),
+            None,
+        )
+        .await
+        .expect("the retry starts");
+    harness
+        .env
+        .wait_for_terminal(&parent, &started.run.run_id)
+        .await;
+    let prompts = harness.adapter().recorded_prompts();
+    harness.bridge.shutdown().await;
+    let heading = format!("(conversation {})", child.0);
+    let copies = |prompt: &String| prompt.matches(&heading).count();
+    let (sent, earlier) = prompts.split_last().expect("the retry's prompt");
+    let first = earlier
+        .iter()
+        .rfind(|prompt| prompt.contains(&heading))
+        .expect("the refused prompt");
+    assert_eq!(copies(sent), copies(first), "{sent}");
+}
+
+/// A retried delivery knows its notes by id, not by text: a note that came
+/// after it and reads like part of one it holds is still written.
+#[tokio::test]
+async fn a_retried_delivery_writes_a_later_note_that_reads_like_one_it_holds() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    harness.wait_for_notes(1).await;
+    let message = |text: &str| ottam_protocol::DelegationNote {
+        child_conversation_id: child.clone(),
+        child_name: "review-bot".into(),
+        kind: ottam_protocol::DelegationNoteKind::ChildMessage,
+        state: ottam_protocol::DelegationNoteState::Completed,
+        excerpt: text.into(),
+        waits_for_user: true,
+        deferred: false,
+        run_id: None,
+        stop_cause: None,
+    };
+    let post = |text: &'static str| {
+        let note = message(text);
+        let chat = harness.env.chat.clone();
+        let parent = parent.clone();
+        async move {
+            chat.post_note(&parent, &note, text.into(), false)
+                .await
+                .expect("posts");
+        }
+    };
+    post("Do not deploy until QA signs off.").await;
+
+    harness
+        .adapter()
+        .refresh_busy_prompts
+        .store(1, Ordering::Relaxed);
+    let refused = harness
+        .bridge
+        .continue_delegation(&harness.env.chat, &parent)
+        .await
+        .expect("continues")
+        .run
+        .expect("delivers");
+    harness
+        .env
+        .wait_for_terminal(&parent, &refused.run_id)
+        .await;
+    let failed = harness
+        .env
+        .chat
+        .list_run_inputs(&parent, Some(100), None)
+        .await
+        .expect("reads inputs")
+        .run_inputs
+        .into_iter()
+        .find(|input| input.status == RunInputStatus::Failed)
+        .expect("the delivery's input")
+        .run_input_id;
+    post("Do not deploy").await;
+
+    let (_, retry) = harness
+        .env
+        .chat
+        .resolve_run_input_delivery(
+            &parent,
+            &failed,
+            ottam_protocol::RunInputDeliveryResolution::Retry {
+                idempotency_key: "retry-delivery".into(),
+            },
+        )
+        .await
+        .expect("retries");
+    let retry = retry.expect("a retry input");
+    let started = harness
+        .bridge
+        .start_conversation_run(
+            harness
+                .env
+                .start_params(&parent, "codex", None, &retry.run_input_id),
+            harness.env.chat.clone(),
+            harness.root.clone(),
+            None,
+        )
+        .await
+        .expect("the retry starts");
+    harness
+        .env
+        .wait_for_terminal(&parent, &started.run.run_id)
+        .await;
+    let sent = harness
+        .adapter()
+        .recorded_prompts()
+        .last()
+        .cloned()
+        .expect("the retry's prompt");
+    harness.bridge.shutdown().await;
+    // Once in the delivery's text, once for the later note.
+    assert_eq!(sent.matches("Do not deploy").count(), 2, "{sent}");
+}
+
+/// A repeat start of a running input carries nothing: a report that
+/// arrived during the first run still reaches a prompt, even when the first
+/// run ends while the repeat is starting.
+#[tokio::test]
+async fn a_repeat_start_marks_no_report_it_cannot_send() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    let input_id = harness.env.post_message(&parent, "pause").await;
+    let params = harness.env.start_params(&parent, "codex", None, &input_id);
+    let first = harness
+        .bridge
+        .start_conversation_run(
+            params.clone(),
+            harness.env.chat.clone(),
+            harness.root.clone(),
+            None,
+        )
+        .await
+        .expect("the first run starts");
+    harness.delegate("Review it").await.expect("delegates");
+    assert_eq!(harness.wait_for_notes(1).await.len(), 1);
+
+    let conversation = &harness.bridge.conversation;
+    let launch = conversation.lock_launch(&parent).await;
+    let repeat = harness.bridge.start_conversation_run(
+        params,
+        harness.env.chat.clone(),
+        harness.root.clone(),
+        None,
+    );
+    let first_ends = async {
+        while conversation.launch_lock_users(&parent) < 2 {
+            tokio::task::yield_now().await;
+        }
+        harness.adapter().pause_release.add_permits(1);
+        harness.env.wait_for_terminal(&parent, &first.run.run_id).await;
+        drop(launch);
+    };
+    let (repeated, ()) = tokio::join!(repeat, first_ends);
+    repeated.expect_err("the repeat is refused");
+
+    // The report is still waiting, or went out in a prompt.
+    let reached = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting = harness
+                .env
+                .chat
+                .waiting_notes(&parent)
+                .await
+                .expect("reads notes");
+            let sent = harness
+                .adapter()
+                .recorded_prompts()
+                .iter()
+                .any(|prompt| prompt.starts_with("[Ottam]"));
+            if !waiting.is_empty() || sent {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    harness.bridge.shutdown().await;
+    reached.expect("the report is neither waiting nor sent");
+}
+
 /// A repeated start of a user's message that fails leaves the notes the
 /// first start carries with it: they come back only when that run stops.
 #[tokio::test]
@@ -11326,6 +11875,14 @@ enum Meanwhile {
     /// The user deletes the parent, keeping its children, on the
     /// dispatcher the removal waits on.
     DeleteParent,
+    /// The parent's agent asks to remove the same worktree again, then
+    /// messages the child.
+    SecondRemoval,
+    /// The user presses Continue on the child, which holds a message.
+    Continue,
+    /// The user deletes the parent, keeping its children, and the child,
+    /// now on its own, delegates without `worktree` into the same folder.
+    KeptChildDelegates,
 }
 
 /// A parent on a git project that may delegate into worktrees, with a
@@ -11578,6 +12135,41 @@ impl WorktreeDelegation {
                                 Err(_) => Err("the message waited on the removal".to_owned()),
                             });
                         }
+                        Some(Meanwhile::SecondRemoval) => {
+                            let second = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                tools.remove_child_worktree(self.harness.caller(), child.0.clone()),
+                            )
+                            .await;
+                            let messaged = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                self.message_child(child, "One more thing"),
+                            )
+                            .await;
+                            self.meanwhile = Some(match (second, messaged) {
+                                (Ok(Err(refused)), Ok(Err(message)))
+                                    if refused.message.contains("already being removed")
+                                        && message.contains("its worktree is being removed") =>
+                                {
+                                    Ok(())
+                                }
+                                (second, messaged) => {
+                                    Err(format!("second: {second:?}; message: {messaged:?}"))
+                                }
+                            });
+                        }
+                        Some(Meanwhile::Continue) => {
+                            let continued = self
+                                .harness
+                                .bridge
+                                .continue_delegation(&self.harness.env.chat, child)
+                                .await;
+                            self.meanwhile = Some(match continued {
+                                Err(error) if error.kind == "worktreeRemoving" => Ok(()),
+                                Err(error) => Err(error.message),
+                                Ok(_) => Err("Continue started the child".to_owned()),
+                            });
+                        }
                         Some(Meanwhile::DeleteParent) => {
                             let deleted = tokio::time::timeout(
                                 Duration::from_secs(5),
@@ -11594,6 +12186,40 @@ impl WorktreeDelegation {
                                 Ok(Ok(_)) => Ok(()),
                                 Ok(Err(error)) => Err(error.message),
                                 Err(_) => Err("the delete waited on the removal".to_owned()),
+                            });
+                        }
+                        Some(Meanwhile::KeptChildDelegates) => {
+                            self.harness
+                                .bridge
+                                .delete_conversation_with_children(
+                                    &self.harness.env.chat,
+                                    &self.harness.env.workspace_id,
+                                    &self.harness.conversation_id,
+                                    ottam_protocol::ConversationDeleteChildren::Keep,
+                                    None,
+                                )
+                                .await
+                                .expect("deletes the parent");
+                            let delegated = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                tools.delegate(
+                                    self.harness.child_caller(child),
+                                    DelegateArgs {
+                                        agent: Some("review-bot".into()),
+                                        prompt: "hold".into(),
+                                        ..Default::default()
+                                    }
+                                    .command(),
+                                ),
+                            )
+                            .await;
+                            self.meanwhile = Some(match delegated {
+                                Ok(Err(refused)) if refused.message.contains("being removed") => {
+                                    Ok(())
+                                }
+                                Ok(Err(refused)) => Err(refused.message),
+                                Ok(Ok(started)) => Err(format!("started {started:?}")),
+                                Err(_) => Err("the delegate waited on the removal".to_owned()),
                             });
                         }
                         Some(Meanwhile::Nothing) | None => {}
@@ -11963,6 +12589,210 @@ async fn removable_child(fixture: &WorktreeDelegation) -> (ConversationID, PathB
         .await;
     let checkout = PathBuf::from(fixture.root(&child).await.canonical_path);
     (child, checkout)
+}
+
+/// Continue on a child whose worktree is being removed is refused, so no
+/// run starts in a folder Git is removing.
+#[tokio::test]
+async fn continue_starts_no_child_whose_worktree_is_being_removed() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    // A message from the parent, held for the user.
+    let note = ottam_protocol::DelegationNote {
+        child_conversation_id: child.clone(),
+        child_name: "codex".into(),
+        kind: ottam_protocol::DelegationNoteKind::ParentMessage,
+        state: ottam_protocol::DelegationNoteState::Completed,
+        excerpt: "One more thing".into(),
+        waits_for_user: true,
+        deferred: false,
+        run_id: None,
+        stop_cause: None,
+    };
+    fixture
+        .harness
+        .env
+        .chat
+        .post_note(&child, &note, "One more thing".into(), false)
+        .await
+        .expect("posts");
+    let runs = fixture.harness.runs_of(&child).await.len();
+    let removed = fixture.remove_after(&child, Meanwhile::Continue).await;
+    let continued = fixture.meanwhile.take();
+    let runs_after = fixture.harness.runs_of(&child).await.len();
+    fixture.harness.bridge.shutdown().await;
+    removed.expect("removes");
+    assert_eq!(continued, Some(Ok(())));
+    assert_eq!(runs_after, runs);
+}
+
+/// A second removal of a worktree already being removed is refused, and
+/// its end leaves the first removal's mark in place.
+#[tokio::test]
+async fn a_second_removal_leaves_the_first_ones_mark() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    let removed = fixture.remove_after(&child, Meanwhile::SecondRemoval).await;
+    let meanwhile = fixture.meanwhile.take();
+    fixture.harness.bridge.shutdown().await;
+    removed.expect("the first removal removes");
+    assert_eq!(meanwhile, Some(Ok(())));
+}
+
+/// The removal gate is the folder's, not the child's: a conversation the
+/// kept child delegates to without `worktree` would share the folder Git is
+/// removing, so it is refused.
+#[tokio::test]
+async fn a_folder_being_removed_takes_no_new_conversation() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    let _ = fixture
+        .remove_after(&child, Meanwhile::KeptChildDelegates)
+        .await;
+    let delegated = fixture.meanwhile.take();
+    fixture.harness.bridge.shutdown().await;
+    assert_eq!(delegated, Some(Ok(())));
+}
+
+/// The folder mark lasts as long as the removal's job on the dispatcher,
+/// not as long as its caller: a caller dropped once the command is queued,
+/// or while Git works, leaves the folder marked until the job is settled.
+#[tokio::test]
+async fn a_dropped_removal_caller_keeps_the_folder_marked() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, _) = removable_child(&fixture).await;
+    let tools = fixture.harness.bridge.ottam_tools();
+    let queued = {
+        let call = tools.remove_child_worktree(fixture.harness.caller(), child.0.clone());
+        tokio::pin!(call);
+        tokio::select! {
+            result = &mut call => panic!("the removal answered unhandled: {:?}", result.map(|_| ())),
+            Some(command) = fixture.commands.recv() => command,
+        }
+        // The caller is dropped here, with its command queued.
+    };
+    let refused = |messaged: Result<crate::orchestration::Delivery, String>| {
+        matches!(&messaged, Err(message) if message.contains("its worktree is being removed"))
+    };
+    let while_queued = fixture.message_child(&child, "Queued").await;
+
+    // The dispatcher takes it and hands Git the folder.
+    fixture.server.handle_worktree_command(queued).await;
+    let while_removing = fixture.message_child(&child, "Removing").await;
+    // None when the dispatcher refused the removal, as it does for a child
+    // a message started meanwhile.
+    let finish = tokio::time::timeout(Duration::from_secs(5), fixture.commands.recv())
+        .await
+        .ok()
+        .flatten();
+    if let Some(finish) = finish {
+        fixture.server.handle_worktree_command(finish).await;
+    }
+    let after = fixture.message_child(&child, "After").await;
+    fixture.harness.bridge.shutdown().await;
+    assert!(refused(while_queued.clone()), "{while_queued:?}");
+    assert!(refused(while_removing.clone()), "{while_removing:?}");
+    assert!(!refused(after.clone()), "{after:?}");
+}
+
+/// A report that reaches another chat in the folder while it is marked
+/// cannot wake that chat then. The removal, which the shared folder
+/// refuses, delivers it once the mark is gone.
+#[tokio::test]
+async fn a_kept_folder_delivers_the_wake_its_mark_refused() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, checkout) = removable_child(&fixture).await;
+    // A chat of the user's own in the child's worktree, which has run and
+    // has delegated a task that has not reported yet.
+    let root = fixture.root(&child).await;
+    let other = fixture
+        .harness
+        .env
+        .chat
+        .create_conversation(
+            WorkingRootSelection::Project {
+                project_id: root.project_id.clone().expect("a project"),
+                source_id: root.source_id.clone().expect("a source"),
+            },
+            Vec::new(),
+            None,
+            Some(ConversationInitialMessage {
+                body: "Look around".to_string(),
+                idempotency_key: format!("key-{}", uuid::Uuid::now_v7()),
+                attachment_ids: Vec::new(),
+            }),
+            None,
+            None,
+        )
+        .await
+        .expect("creates a chat in the worktree");
+    let input = other.initial_input.expect("its message").run_input_id;
+    let other = other.conversation.conversation.conversation_id;
+    let started = fixture
+        .harness
+        .bridge
+        .start_conversation_run(
+            fixture.harness.env.start_params(&other, "codex", None, &input),
+            fixture.harness.env.chat.clone(),
+            checkout,
+            None,
+        )
+        .await
+        .expect("the chat runs");
+    fixture
+        .harness
+        .env
+        .wait_for_terminal(&other, &started.run.run_id)
+        .await;
+    let tools = fixture.harness.bridge.ottam_tools();
+    tools
+        .delegate(
+            crate::orchestration::AgentCaller {
+                conversation_id: other.clone(),
+                session_id: Some(HarnessSessionId::new("other-session")),
+                ..fixture.harness.caller()
+            },
+            DelegateArgs {
+                agent: Some("review-bot".into()),
+                prompt: "pause, then report".into(),
+                ..Default::default()
+            }
+            .command(),
+        )
+        .await
+        .expect("the chat delegates");
+    let runs = fixture.harness.runs_of(&other).await.len();
+    let call = tools.remove_child_worktree(fixture.harness.caller(), child.0.clone());
+    tokio::pin!(call);
+    let queued = tokio::select! {
+        result = &mut call => panic!("the removal answered unhandled: {:?}", result.map(|_| ())),
+        Some(command) = fixture.commands.recv() => command,
+    };
+    // The grandchild reports while the folder is marked.
+    fixture.harness.adapter().pause_release.add_permits(1);
+    let coordinator = Arc::clone(&fixture.harness.bridge.conversation);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while coordinator.refused_wakes() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the mark refuses the chat's wake");
+    fixture.server.handle_worktree_command(queued).await;
+    let removed = call.await;
+    let woken = tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.harness.runs_of(&other).await.len() == runs {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    fixture.harness.bridge.shutdown().await;
+    assert!(
+        matches!(&removed, Err(refusal) if refusal.message.contains("Another conversation")),
+        "{:?}",
+        removed.map(|_| ())
+    );
+    assert!(woken.is_ok(), "the report was not delivered");
 }
 
 /// A removal waiting on the dispatcher holds no delegation lock: a delete

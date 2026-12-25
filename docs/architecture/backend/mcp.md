@@ -324,8 +324,22 @@ tasks share (2026-12-13).
   reserves the worktree against runs, new conversations and other removals.
   The removal holds the parent's delegation lock only while the agent's
   check runs, and lets go before it waits on the dispatcher, where a delete
-  takes that lock; until the dispatcher answers, `message_child` to the
-  child is refused.
+  takes that lock. Before it lets go it marks the worktree's folder, and
+  only one removal holds that mark. The mark is the folder's, not the
+  child's, since a conversation can come to share the folder after the
+  checks (a kept child delegating without `worktree`). The mark goes with
+  the removal to the dispatcher (`SoleRemoval::mark`) and clears only when
+  the dispatcher refuses it, settles it after Git, or drops it unstarted,
+  never because the calling agent stopped waiting. Until then, every
+  start that runs off the dispatcher (`delegate`, `message_child`,
+  deliveries, Continue, Send to Parent) is refused in a marked folder, and a
+  removal is refused while such a start is under way there; the mark and the
+  starts share one lock (`WorktreeGate`). An automatic delivery the mark
+  refuses is recorded with it, and a mark that clears with the folder kept
+  (refused or abandoned) delivers those conversations' waiting notes again,
+  so a removal the dispatcher refuses strands no wake. A user's
+  own start runs on the dispatcher, which refuses the removal of a working
+  child instead.
   Under the worktree's HEAD lock, held until the folder is gone, the parent's
   HEAD must still contain the branch tip and the worktree's HEAD, so a
   commit made after the agent's check refuses the removal. The parent's HEAD
@@ -368,9 +382,17 @@ user's message, and is stopped or fails before its prompt reaches the agent
 puts them back to wait for the user; a deferred report stays deferred, so Send
 to Parent still sends it. Whether the prompt reached the agent is the
 harness's delivery outcome: `Refused` or `Unsupported` puts the notes back,
-`Delivered` or `Detached` keeps them delivered, and `Uncertain` puts them back
-held, never redelivered automatically, so the user may see one twice rather
-than lose it (decided 2026-12-22). After relaunch,
+`Delivered` or `Detached` keeps them delivered, and `Uncertain` puts them all
+back held, a deferred report too, so no wake carries one again on its own
+(Send to Parent, the user's own ask, lifts that hold on the reports it sends,
+and a refused one leaves them deferred and held as they were);
+the user may see one twice rather than lose it (decided 2026-12-22). A
+delivery whose run does not start fails its input, so nothing can start it
+later by id once its notes wait again. A retry
+of a delivery resends its text, so it carries the notes that text holds
+without writing them ahead of it again. It knows them by the note ids the
+delivery message records (its `note_json`), never by matching text, since
+a later note can read like part of an earlier one. After relaunch,
 waiting notes wait for Continue or the user. A reply that is only
 `::ottam-ack{}`
 (`DELEGATION_ACK_DIRECTIVE`) shows nothing and the history tools omit it.
