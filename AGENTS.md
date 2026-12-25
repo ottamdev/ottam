@@ -209,7 +209,7 @@ Swift logs use the bundle id as subsystem (`dev.ottam.Ottam`, or
 `dev.ottam.Ottam.dev.<id>` for `run-app.sh` instances). Backend logs live under
 `${OTTAM_LOG_DIR:-${OTTAM_HOME:-$HOME/.ottam}/logs}`; `run-app.sh` instances
 log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
-`RUST_LOG`, default `ottam_core=info,warn`.
+`RUST_LOG`, default `ottam_core=info,ottam_git=info,warn`.
 
 ```sh
 ./scripts/logs-app.sh --all --last 10m

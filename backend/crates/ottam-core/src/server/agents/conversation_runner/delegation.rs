@@ -422,7 +422,7 @@ async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> Strin
         worktree.base_commit.clone(),
     );
     let changes = crate::git::run_blocking("worktreeStatus", move || {
-        crate::git::worktree_changes(&path, &branch, &base)
+        ottam_git::git::worktree_changes(&path, &branch, &base).map_err(CoreError::from)
     })
     .await;
     let changes = match changes {
@@ -1784,19 +1784,17 @@ impl ConversationRunCoordinator {
             worktree.base_commit.clone(),
         );
         let parent_path = parent_root.canonical_path.clone();
-        let checked = crate::git::run_blocking("worktreeRemovalCheck", move || {
-            let changes = crate::git::worktree_changes(&path, &branch, &base)?;
-            let parent_head = crate::git::head_commit(&parent_path)?;
+        let checked = crate::git::run_blocking("worktreeRemovalCheck", move || -> Result<_, CoreError> {
+            use ottam_git::git;
+            let changes = git::worktree_changes(&path, &branch, &base)?;
+            let parent_head = git::head_commit(&parent_path)?;
             let mut unmerged = false;
-            for commit in [
-                crate::git::branch_commit(&path, &branch)?,
-                crate::git::head_commit(&path)?,
-            ]
-            .into_iter()
-            .flatten()
+            for commit in [git::branch_commit(&path, &branch)?, git::head_commit(&path)?]
+                .into_iter()
+                .flatten()
             {
                 unmerged |= match &parent_head {
-                    Some(head) => !crate::git::is_ancestor(&parent_path, &commit, head)?,
+                    Some(head) => !git::is_ancestor(&parent_path, &commit, head)?,
                     None => true,
                 };
             }

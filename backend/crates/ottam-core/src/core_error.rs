@@ -60,6 +60,42 @@ impl fmt::Display for CoreError {
     }
 }
 
+/// Git failures keep the kinds clients already match on; every one is
+/// recoverable, since none changes the repository.
+impl From<ottam_git::GitError> for CoreError {
+    fn from(error: ottam_git::GitError) -> Self {
+        use ottam_git::GitErrorKind as Kind;
+        let kind = match error.kind {
+            Kind::CommandFailed => "gitCommandFailed",
+            Kind::ExitedNonZero => "gitCommandExitedNonZero",
+            Kind::Timeout => "gitTimeout",
+            Kind::OutputLimitExceeded => "gitOutputLimitExceeded",
+            Kind::PathRequired => "pathRequired",
+            Kind::NotRepository => "notGitRepository",
+            Kind::EmptyRoot => "emptyGitRoot",
+            Kind::CanonicalizeFailed => "canonicalizeFailed",
+            Kind::InvalidBaseRef => "worktreeInvalidBaseRef",
+            Kind::InvalidRef => "gitInvalidRef",
+            Kind::InvalidCommit => "gitInvalidCommit",
+            Kind::AmbiguousCommit => "gitAmbiguousCommit",
+            Kind::BranchCreateFailed => "worktreeCreateFailed",
+            Kind::Busy => "gitBusy",
+            Kind::LockFailed => "gitLockFailed",
+            Kind::ProjectRootRequired => "projectRootRequired",
+            Kind::BaseRefNotFound => "gitBaseRefNotFound",
+            Kind::BaseUnavailable => "gitBaseUnavailable",
+            Kind::NoMergeBase => "gitNoMergeBase",
+            Kind::CommitNotFound => "gitCommitNotFound",
+            Kind::DiffParseFailed => "diffParseFailed",
+        };
+        let translated = Self::new(kind, error.message).recoverable(true);
+        match error.path {
+            Some(path) => translated.with_path(path),
+            None => translated,
+        }
+    }
+}
+
 impl std::error::Error for CoreError {}
 
 impl From<crate::storage::StorageError> for CoreError {

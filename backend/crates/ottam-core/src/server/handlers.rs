@@ -4,10 +4,10 @@ use super::responses::{core_error_response, error_response, success_response};
 use super::*;
 use crate::agent::AdapterLifecycleState;
 use crate::core_error::CoreError;
-use crate::diff::{
+use ottam_git::diff::{
     load_git_branches, load_git_diff_snapshot, load_git_log, DiffTarget, SourceBase,
 };
-use crate::git::{canonical_git_root, run_git};
+use ottam_git::git::{canonical_git_root, run_git};
 use crate::storage::repositories::{
     CoreSettingsRepository, ProjectRepository, WorkspaceRepository,
     ALWAYS_ALLOW_TOOL_ACTIONS_DEFAULT,
@@ -82,7 +82,7 @@ impl AgentServer {
         };
         let requested_path = params.path.clone();
         let canonical_root = match crate::git::run_blocking("canonicalGitRoot", move || {
-            canonical_git_root(&requested_path)
+            canonical_git_root(&requested_path).map_err(CoreError::from)
         })
         .await
         {
@@ -314,7 +314,7 @@ impl AgentServer {
         };
         let base_ref = params.base_ref;
         self.spawn_git_read(origin, request.id, METHOD_GIT_LOG, move || {
-            load_git_log(&repo_path, base_ref.as_deref())
+            load_git_log(&repo_path, base_ref.as_deref()).map_err(CoreError::from)
         })
     }
 
@@ -344,7 +344,8 @@ impl AgentServer {
             Err(response) => return Some(response),
         };
         self.spawn_git_read(origin, request.id, METHOD_GIT_BRANCHES, move || {
-            load_git_branches(&repo_path, &base)
+            load_git_branches(&repo_path, &base, super::worktrees::MANAGED_BRANCH_PREFIX)
+                .map_err(CoreError::from)
         })
     }
 
@@ -399,7 +400,7 @@ impl AgentServer {
         if deferred
             .spawn(origin, async move {
                 match crate::git::run_blocking("diffSnapshot", move || {
-                    load_git_diff_snapshot(&repo_path, &target)
+                    load_git_diff_snapshot(&repo_path, &target).map_err(CoreError::from)
                 })
                 .await
                 {

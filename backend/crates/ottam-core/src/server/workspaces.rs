@@ -2,7 +2,7 @@ use super::handlers::current_branch;
 use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::AgentServer;
-use crate::git::canonical_git_root;
+use ottam_git::git::canonical_git_root;
 use crate::storage::ensure_workspace_paths;
 use crate::storage::models::{ProjectSourceKind as DomainProjectSourceKind, Workspace};
 use crate::storage::repositories::{WorkspaceDetailRecord, WorkspaceRepository};
@@ -251,7 +251,7 @@ impl AgentServer {
             };
         let requested_path = params.path.clone();
         let canonical_path = match crate::git::run_blocking("canonicalGitRoot", move || {
-            canonical_git_root(&requested_path)
+            canonical_git_root(&requested_path).map_err(Into::into)
         })
         .await
         {
