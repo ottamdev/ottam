@@ -37,8 +37,8 @@ pub const TEST_BINARY_AGENT_ID: &str = "test.binary";
 /// `session/new`: recheck it with `scripts/check-probe-leftovers.py`. Each
 /// bump also re-records the agent's `fixtures/` session with
 /// `scripts/record-acp-fixture.py`.
-const CODEX_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/codex-acp", "2.16.1");
-const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp", "0.118.1");
+const CODEX_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/codex-acp", "2.18.0");
+const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp", "0.119.2");
 /// Each adapter's own `engines.node`, per engine rather than one figure for
 /// all: a floor is a rejection threshold, so borrowing the strictest engine's
 /// would turn setups that genuinely work into "Node too old". Re-check these
@@ -2687,7 +2687,7 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             sign_in_proof: SignInProof::Session,
             terminal_login_args: None,
             mcp_connections: McpConnections::PerSession,
-            // At 2.16.1 the rollout file is written with the first prompt, so
+            // At 2.18.0 the rollout file is written with the first prompt, so
             // a bare `session/new` stores no thread.
             catalog_probe: ProbeCleanup::Nothing,
         },
@@ -2817,17 +2817,17 @@ fn test_binary_definition() -> Option<AgentDefinition> {
 /// OpenCode v2 ships as Bun-compiled executables inside npm platform
 /// tarballs; there are no GitHub release assets for v2. The digests are
 /// sha256 of each tarball, cross-checked against npm's sha512 integrity.
-const OPENCODE_VERSION: &str = "2.6.4";
+const OPENCODE_VERSION: &str = "2.6.7";
 const OPENCODE_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.6.4.tgz",
-        "7845b16c3d3803c6146ca16eaf0b09c1d01f4bb31b777c36647c9fee169df61e",
+        "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.6.7.tgz",
+        "bf2b1383856fdc248da80b46602680db66fd9f6dc65dc72b74f397792b5daddd",
     ),
     (
         "x86_64",
-        "https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.6.4.tgz",
-        "4478ca6a079745916060d53c2c24ea04d13fea49317fb49ad38df76682f04684",
+        "https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.6.7.tgz",
+        "4e0bee2af3853ca4541ec154398deb5174846bde99f14c5359fe73430ddbeb32",
     ),
 ];
 
@@ -2956,7 +2956,7 @@ fn opencode_definition() -> AgentDefinition {
         sign_in_proof: SignInProof::Session,
         terminal_login_args: None,
         mcp_connections: McpConnections::PerDirectory,
-        // At 2.6.4 every `session/new` stores a session row, and
+        // At 2.6.7 every `session/new` stores a session row, and
         // `session/delete` removes it.
         catalog_probe: ProbeCleanup::DeleteSession,
     }
@@ -2966,17 +2966,17 @@ fn opencode_definition() -> AgentDefinition {
 /// assets; the digests are the release's own `SHA256SUMS.txt`. omp changes
 /// ACP behavior in patch releases, so a bump re-records
 /// `fixtures/omp-<version>.json` and goes through the roster spec.
-const OMP_VERSION: &str = "19.8.4";
+const OMP_VERSION: &str = "19.8.14";
 const OMP_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v19.8.4/omp-darwin-arm64",
-        "cf46730001de879bbceafdfbd7f1d915bf09ba3be5df55bb8c8eee8b42687bc8",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.8.14/omp-darwin-arm64",
+        "47c2af460568b8cab892eae098e7580044b381178ff5e7bf6176e1ae2679dc8d",
     ),
     (
         "x86_64",
-        "https://github.com/can1357/oh-my-pi/releases/download/v19.8.4/omp-darwin-x64",
-        "021753ec6ba30583866f1c2026594f0779ca9ddc99cf3a88a705e545fd299014",
+        "https://github.com/can1357/oh-my-pi/releases/download/v19.8.14/omp-darwin-x64",
+        "0c148e2de214f04cf3396e202ef3ba41c83b348796ce976ac96d07899d71c385",
     ),
 ];
 
@@ -3051,7 +3051,7 @@ fn omp_definition() -> AgentDefinition {
         // stores the one picked, and exits.
         terminal_login_args: Some(&["login"]),
         mcp_connections: McpConnections::PerSession,
-        // At 19.8.4 every `session/new` writes a `.jsonl` under the session
+        // At 19.8.14 every `session/new` writes a `.jsonl` under the session
         // directory (removed on `session/close` only while still empty,
         // leaving an empty project subdir). omp has no `session/delete`,
         // ignores `--no-session` in ACP, and records a handle in
@@ -3063,17 +3063,17 @@ fn omp_definition() -> AgentDefinition {
 /// Antigravity ships one Go executable per platform as a GitHub release
 /// tarball. The digests are GitHub's asset digests, matched against fresh
 /// downloads; Google publishes none of its own.
-pub(crate) const AGY_VERSION: &str = "1.6.1";
+pub(crate) const AGY_VERSION: &str = "1.6.4";
 const AGY_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/agy_cli_mac_arm64.tar.gz",
-        "9308bbf606a651a87bce3aa554c29aad4f4e3f7cec3af0c1b1099a7446dfccaf",
+        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.4/agy_cli_mac_arm64.tar.gz",
+        "3efb2d78bd8f0d22fa8114b04c915b242511fe7c857ebba16ab70a7126fa5ad8",
     ),
     (
         "x86_64",
-        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/agy_cli_mac_x64.tar.gz",
-        "09c458affd73bce52fb1336bd94795401dfafa2c8dbadb176ce48df89072b5a2",
+        "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.4/agy_cli_mac_x64.tar.gz",
+        "9429e0cc40d6c7cca1318101afb1896cfd5ac841b27ae7100b5293fa034ef5d7",
     ),
 ];
 
@@ -3145,7 +3145,7 @@ fn agy_definition() -> AgentDefinition {
         // command, so it carries the home argument.
         terminal_login_args: None,
         mcp_connections: McpConnections::PerSession,
-        // At 1.6.1 every `session/new` writes `conversations/<id>.db` and
+        // At 1.6.4 every `session/new` writes `conversations/<id>.db` and
         // there is no `session/delete`. The Keychain sign-in makes a scratch
         // home list the same models.
         catalog_probe: ProbeCleanup::ScratchSessionDir("--gemini-dir"),
@@ -3370,11 +3370,11 @@ mod tests {
         assert_eq!(codex.terminal_login_reveal, TerminalLoginReveal::Immediate);
         assert_eq!(
             codex.launch.arguments,
-            ["-y", "@agentclientprotocol/codex-acp@2.16.1"]
+            ["-y", "@agentclientprotocol/codex-acp@2.18.0"]
         );
         assert_eq!(
             codex.adapter.as_ref().map(AdapterPackage::spec).as_deref(),
-            Some("@agentclientprotocol/codex-acp@2.16.1")
+            Some("@agentclientprotocol/codex-acp@2.18.0")
         );
         // Literals, not the constants: mirroring each adapter's declared
         // `engines.node` is the whole point, so moving a floor should be a
@@ -3403,11 +3403,11 @@ mod tests {
         assert_eq!(claude.terminal_login_reveal, TerminalLoginReveal::WhenStuck);
         assert_eq!(
             claude.launch.arguments,
-            ["-y", "@agentclientprotocol/claude-agent-acp@0.118.1"]
+            ["-y", "@agentclientprotocol/claude-agent-acp@0.119.2"]
         );
         assert_eq!(
             claude.adapter.as_ref().map(AdapterPackage::spec).as_deref(),
-            Some("@agentclientprotocol/claude-agent-acp@0.118.1")
+            Some("@agentclientprotocol/claude-agent-acp@0.119.2")
         );
         assert_eq!(claude.launch.minimum_node_major, 22);
         assert!(claude.launch.environment.is_empty());
@@ -4449,10 +4449,10 @@ mod tests {
         assert_eq!(definition.catalog_probe, ProbeCleanup::ScratchSessionDir("--gemini-dir"));
         assert_eq!(definition.terminal_login_args, None);
         let adapter = definition.adapter.as_ref().unwrap();
-        assert_eq!(adapter.version, "1.6.1");
+        assert_eq!(adapter.version, "1.6.4");
         let binary = adapter.binary().unwrap();
         assert_eq!(binary.command, "agy");
-        assert!(binary.artifacts.iter().all(|artifact| artifact.url.contains("/1.6.1/")
+        assert!(binary.artifacts.iter().all(|artifact| artifact.url.contains("/1.6.4/")
             && artifact.archive
                 == BinaryArchive::Tgz {
                     member: "antigravity".into()

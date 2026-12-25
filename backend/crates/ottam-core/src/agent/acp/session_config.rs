@@ -1029,10 +1029,10 @@ mod tests {
     /// `_meta`; an agent that names none leaves it unset rather than guessed.
     #[test]
     fn model_options_carry_the_recommended_effort_and_description() {
-        let claude = recorded_models(include_str!("../fixtures/claude-agent-acp-0.118.1.json"));
+        let claude = recorded_models(include_str!("../fixtures/claude-agent-acp-0.119.2.json"));
         let alias = claude.iter().find(|model| model.model_id == "default").unwrap();
         assert_eq!(alias.display_name, "Default (recommended)");
-        assert_eq!(alias.description.as_deref(), Some("Opus 5.5"));
+        assert_eq!(alias.description.as_deref(), Some("Opus 5.6"));
         assert_eq!(alias.recommended_thought_level_id.as_deref(), Some("medium"));
         let opus = claude.iter().find(|model| model.model_id == "opus").unwrap();
         assert_eq!(opus.recommended_thought_level_id.as_deref(), Some("medium"));
@@ -1042,13 +1042,13 @@ mod tests {
             .unwrap();
         assert_eq!(haiku_45.recommended_thought_level_id, None, "no _meta, no recommendation");
 
-        let codex = recorded_models(include_str!("../fixtures/codex-acp-2.16.1.json"));
+        let codex = recorded_models(include_str!("../fixtures/codex-acp-2.18.0.json"));
         assert!(
             codex.iter().all(|model| model.recommended_thought_level_id.is_some()),
             "{codex:?}"
         );
 
-        let opencode = recorded_models(include_str!("../fixtures/opencode-2.6.4.json"));
+        let opencode = recorded_models(include_str!("../fixtures/opencode-2.6.7.json"));
         assert!(
             opencode.iter().all(|model| model.recommended_thought_level_id.is_none()),
             "{opencode:?}"

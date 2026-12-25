@@ -231,7 +231,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   managed profiles share the Mac's login (`SignInScope::Mac`). Sessions read
   the Keychain item (service `gemini`, account `antigravity`) directly, and
   the catalog probe's session is what shows it exists; only a session's
-  `-32000` "Authentication required" shows it stopped working. The 1.6.1
+  `-32000` "Authentication required" shows it stopped working. The 1.6.4
   binary reads as saving a login to a file token in the managed home while a
   keyring-timeout marker is under an hour old, and to the Keychain otherwise,
   replacing the CLI's token; no completed login has confirmed which. Ottam
@@ -245,7 +245,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   default sign-in is its `terminal-login`: the launch plus `--login`. Models
   arrive as `configOptions` selects (family, thinking level), which core
   reads, and again as legacy `models` ids with the effort baked in, which it
-  ignores. At 1.6.1 a bare `session/new` writes a conversation, so the probe
+  ignores. At 1.6.4 a bare `session/new` writes a conversation, so the probe
   runs on a scratch `--gemini-dir`. A CLI setup is always the default
   `~/.gemini`, launched with no `--gemini-dir`. Detection never runs the
   user's `agy` (it updates itself), and counts only a Keychain sign-in: a
@@ -350,9 +350,11 @@ off the user's engine. Real probe errors still fail the list
 Core declares `clientCapabilities._meta.jetbrains.air` v1. Both pinned
 adapters omit unchanged fields and `_meta` keys from tool-call updates, so
 transcript assembly merges updates and a fact sent once stays known. Command
-output arrives only as `_meta.terminal_output[_delta]` with
-`_meta.terminal_exit`; edits as `diff` blocks (Claude's `rawInput` has no
-old/new strings); Codex phase as `_meta.jetbrains.air.phase`.
+output arrives as `_meta.terminal_output[_delta]` with `_meta.terminal_exit`.
+When its streamed chunks fell short of the command's output, codex-acp 2.18+
+sends the whole output as a text block instead, which replaces them. Edits
+arrive as `diff` blocks (Claude's `rawInput` has no old/new strings), and
+Codex phase as `_meta.jetbrains.air.phase`.
 
 Subagents: core declares AIR `nativeSubagentSessions` and
 `clientCapabilities.subagents`. Without native sessions Claude withholds
