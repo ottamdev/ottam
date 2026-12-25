@@ -38,7 +38,7 @@ pub const TEST_BINARY_AGENT_ID: &str = "test.binary";
 /// bump also re-records the agent's `fixtures/` session with
 /// `scripts/record-acp-fixture.py`.
 const CODEX_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/codex-acp", "2.18.0");
-const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp", "0.118.1");
+const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp", "0.119.2");
 /// Each adapter's own `engines.node`, per engine rather than one figure for
 /// all: a floor is a rejection threshold, so borrowing the strictest engine's
 /// would turn setups that genuinely work into "Node too old". Re-check these
@@ -3403,11 +3403,11 @@ mod tests {
         assert_eq!(claude.terminal_login_reveal, TerminalLoginReveal::WhenStuck);
         assert_eq!(
             claude.launch.arguments,
-            ["-y", "@agentclientprotocol/claude-agent-acp@0.118.1"]
+            ["-y", "@agentclientprotocol/claude-agent-acp@0.119.2"]
         );
         assert_eq!(
             claude.adapter.as_ref().map(AdapterPackage::spec).as_deref(),
-            Some("@agentclientprotocol/claude-agent-acp@0.118.1")
+            Some("@agentclientprotocol/claude-agent-acp@0.119.2")
         );
         assert_eq!(claude.launch.minimum_node_major, 22);
         assert!(claude.launch.environment.is_empty());

@@ -158,7 +158,7 @@ async fn payload_recorded_air_tool_calls_keep_terminal_bytes_and_diffs() {
             &b"README.md\nnotes.txt\nsrc\nhello-from-shell\n"[..],
         ),
         (
-            include_str!("../../../agent/fixtures/claude-agent-acp-0.118.1.json"),
+            include_str!("../../../agent/fixtures/claude-agent-acp-0.119.2.json"),
             &b"notes.txt\nREADME.md\nsrc\nhello-from-shell"[..],
         ),
     ] {
