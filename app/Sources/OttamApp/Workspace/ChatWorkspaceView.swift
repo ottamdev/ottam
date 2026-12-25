@@ -1548,17 +1548,18 @@ private struct ChatSessionSelector: View {
     }
 
     /// What the chip reads at full width. The icon stands for the agent's
-    /// name, which stays only when another configured agent shares the icon;
-    /// the tooltip and accessibility label always name it.
+    /// name once there is a model or effort to read beside it; the name
+    /// stays while the catalog loads and when another configured agent
+    /// shares the icon. The tooltip and accessibility label always name it.
     private var chipText: String? {
-        guard chipAgent != nil, !model.chipNamesAgent else { return pillText }
+        guard chipAgent != nil, !model.chipNamesAgent, let detailText else { return pillText }
         return detailText
     }
 
     @ViewBuilder private func chip(text: String?) -> some View {
         if let agent = chipAgent {
             ChatLandingPill(text: text) {
-                AgentIconView(brand: agent.brand, name: agent.displayName, size: 16)
+                AgentIconView(brand: agent.brand, name: agent.displayName, size: 14, bare: true)
             }
         } else {
             ChatLandingPill(systemImage: "gearshape", text: text)
@@ -1745,6 +1746,7 @@ private struct ChatSessionSelector: View {
                         .font(.system(size: 11, weight: .semibold))
                         .opacity(model.selectedEngine?.engineID == engine.engineID ? 1 : 0)
                         .frame(width: 13)
+                    AgentIconView(brand: engine.brand, name: engine.displayName, size: 14, bare: true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(engine.displayName)
                         if let status = statusLine(engine) {
@@ -1950,10 +1952,11 @@ private struct ChatSessionSelector: View {
                     .font(.system(size: 11, weight: .semibold))
                     .opacity(isSelected ? 1 : 0)
                     .frame(width: 13)
-                // Wraps to a second line rather than truncating, so a long
-                // name keeps its distinguishing tail beside the caption.
+                // Wraps rather than truncating, so a long name keeps its
+                // distinguishing tail ("Flash 1214" vs "Flash 1214 Fast")
+                // even when the caption narrows the row.
                 Text(label)
-                    .lineLimit(2)
+                    .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                 if badgesDefault {
                     Text("Default")
@@ -1969,8 +1972,8 @@ private struct ChatSessionSelector: View {
             .rowHover(id, in: $hoveredRow)
         }
         .buttonStyle(.plain)
-        // A name past two lines still truncates, so similar names ("DeepSeek
-        // V4.1 Flash…" vs "DeepSeek V4 Pro") need the full label on hover.
+        // A name past three lines still truncates, so the full label shows
+        // on hover.
         .help(label)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
