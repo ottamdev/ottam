@@ -159,6 +159,32 @@ struct ChatSelectorWorkspaceTests {
         #expect(!model.chipNamesAgent, "a monogram is not the Claude tile")
     }
 
+    @Test("The composer names the product alone unless two agents run it")
+    func composerNameDropsUnsharedLabel() {
+        var claude = claude()
+        claude.displayName = "Claude Code — Your setup"
+        claude.productName = "Claude Code"
+        var codex = codex()
+        codex.displayName = "Codex — Your setup"
+        codex.productName = "Codex"
+        let model = makeModel(claude)
+        model.applyListedEngines([claude, codex], onLoad: false) { _ in }
+        #expect(model.composerName(for: claude) == "Claude Code")
+        #expect(model.composerName(for: codex) == "Codex")
+
+        var work = claude
+        work.engineID = EngineID("claude-work")
+        work.displayName = "Claude Code — Work"
+        model.applyListedEngines([claude, codex, work], onLoad: false) { _ in }
+        #expect(model.composerName(for: claude) == "Claude Code — Your setup")
+        #expect(model.composerName(for: work) == "Claude Code — Work")
+        #expect(model.composerName(for: codex) == "Codex")
+
+        var older = codex
+        older.productName = nil
+        #expect(model.composerName(for: older) == "Codex — Your setup", "a server predating the field")
+    }
+
     @Test("An agent with no recommendation falls back to Medium, sent")
     func noRecommendation() {
         var engine = codex()

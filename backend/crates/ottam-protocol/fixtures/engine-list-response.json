@@ -4,7 +4,8 @@
     "engines": [
       {
         "engineID": "codex",
-        "displayName": "Codex",
+        "displayName": "Codex — Your setup",
+        "productName": "Codex",
         "brand": "openai",
         "authState": "ready",
         "installState": "ready",

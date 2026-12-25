@@ -1495,6 +1495,17 @@ final class ChatWorkspaceModel {
         }
     }
 
+    /// What the composer calls an agent: its product alone ("Claude Code"),
+    /// or the full name with its label when another configured agent runs
+    /// the same product.
+    func composerName(for engine: EngineSummary) -> String {
+        guard let product = engine.productName, !product.isEmpty else { return engine.displayName }
+        let shared = engines.contains {
+            $0.engineID != engine.engineID && ($0.productName ?? $0.displayName) == product
+        }
+        return shared ? engine.displayName : product
+    }
+
     /// The Model page: the agent's models with aliases hidden, the pick or
     /// else the agent's default checked, the default captioned.
     var modelPage: ChatSelectorDefaultRow.Page {

@@ -101,6 +101,7 @@ pub(super) fn harness_engine(
     EngineSummary {
         engine_id: EngineID(definition.agent_id.0.clone()),
         display_name,
+        product_name: Some(definition.presentation.product_name.to_string()),
         brand: definition.presentation.brand.map(str::to_owned),
         auth_state,
         install_state,
@@ -295,12 +296,22 @@ mod tests {
                 Vec::new(),
                 false,
             )
-            .display_name
         };
-        assert_eq!(named("Test Agent — Your setup"), "Test Agent — Your setup");
-        assert_eq!(named("test agent"), "Test Agent");
-        assert_eq!(named("Work"), "Test Agent — Work");
-        assert_eq!(named("Test Agents"), "Test Agent — Test Agents");
+        let names = |label: &str| {
+            let engine = named(label);
+            (engine.display_name, engine.product_name)
+        };
+        let product = Some("Test Agent".to_string());
+        assert_eq!(
+            names("Test Agent — Your setup"),
+            ("Test Agent — Your setup".into(), product.clone())
+        );
+        assert_eq!(names("test agent"), ("Test Agent".into(), product.clone()));
+        assert_eq!(names("Work"), ("Test Agent — Work".into(), product.clone()));
+        assert_eq!(
+            names("Test Agents"),
+            ("Test Agent — Test Agents".into(), product)
+        );
     }
 
     /// Each model carries its own levels; this generation's observations

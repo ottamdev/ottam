@@ -125,6 +125,10 @@ there is no separate clear verb.
   the model and effort that run. The name stays on the chip only when
   another configured agent draws the same icon, and always in its tooltip
   and accessibility label (`ChatWorkspaceModel.chipNamesAgent`).
+- The composer names an agent by its product ("Claude Code"), which core
+  sends beside the labeled display name; the label ("— Your setup") shows
+  only when another configured agent runs the same product
+  (`ChatWorkspaceModel.composerName(for:)`).
 - An unusable new-chat engine moves to a ready one on load, or on a refresh
   only if it was already unusable (setup made another agent ready). A
   sign-in verdict that just arrived shows on the engine instead of moving

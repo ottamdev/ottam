@@ -452,7 +452,8 @@ pub fn git_diff_snapshot_response_fixture() -> GitDiffSnapshotResponse {
 pub fn engine_summary_fixture() -> EngineSummary {
     EngineSummary {
         engine_id: EngineID("codex".to_string()),
-        display_name: "Codex".to_string(),
+        display_name: "Codex — Your setup".to_string(),
+        product_name: Some("Codex".to_string()),
         brand: Some("openai".to_string()),
         auth_state: EngineAuthState::Ready,
         install_state: EngineInstallState::Ready,

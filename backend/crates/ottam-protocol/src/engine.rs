@@ -110,6 +110,11 @@ pub struct EngineSummary {
     #[serde(rename = "engineID")]
     pub engine_id: EngineID,
     pub display_name: String,
+    /// The product alone ("Claude Code"), without the instance label the
+    /// display name carries, for a client that names the label only when
+    /// two agents run the same product. Absent from a server predating it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_name: Option<String>,
     /// The client's icon key, as `agent.list` sends it. Absent, or a key
     /// the client does not know, means a monogram.
     #[serde(default, skip_serializing_if = "Option::is_none")]

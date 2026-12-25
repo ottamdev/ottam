@@ -1570,7 +1570,7 @@ private struct ChatSessionSelector: View {
         if model.selectedAgentRemoved { return ["Agent removed"] }
         if model.selectedProfileRemoved { return ["Agent removed · Choose a profile"] }
         guard let engine = model.selectedEngine else { return ["Custom"] }
-        var parts = [engine.displayName]
+        var parts = [model.composerName(for: engine)]
         if !model.availableModels.isEmpty, let name = model.selectedModelName {
             parts.append(name)
         }
@@ -1748,7 +1748,7 @@ private struct ChatSessionSelector: View {
                         .frame(width: 13)
                     AgentIconView(brand: engine.brand, name: engine.displayName, size: 14, bare: true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(engine.displayName)
+                        Text(model.composerName(for: engine))
                         if let status = statusLine(engine) {
                             Text(status)
                                 .font(.caption)
