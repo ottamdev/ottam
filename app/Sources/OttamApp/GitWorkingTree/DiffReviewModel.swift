@@ -144,6 +144,10 @@ final class DiffReviewModel {
         _ = try? await client.agentAuthState(agentID: AgentID(engineID.rawValue), refresh: true)
     }
 
+    func refreshEngineModels(engineID: EngineID) async throws {
+        try await client.refreshEngineModels(engineID: engineID)
+    }
+
     func planUsage(engineID: EngineID, refresh: Bool = false) async -> AgentPlanUsage? {
         try? await client.agentPlanUsage(agentID: AgentID(engineID.rawValue), refresh: refresh).usage
     }

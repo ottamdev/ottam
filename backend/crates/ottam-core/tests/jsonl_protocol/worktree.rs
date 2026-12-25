@@ -1053,17 +1053,36 @@ fn stopping_a_turn_mid_checkout_discards_the_delegated_worktree() {
         }
     };
     wait_until("the checkout never started", &|| started.exists());
-    let (stopped, _) = core.send_for_id(
-        json!({
-            "id": 113,
-            "method": "conversation.cancelRun",
-            "params": {"workspaceID": workspace_id, "conversationID": parent, "runID": run_id}
-        }),
-        json!(113),
-    );
-    assert_success_response(&stopped, &json!(113));
-    core.wait_for_run_status(&workspace_id, &parent, &run_id, &["canceled"]);
+    // Stop's cascade waits for the `delegate` call in flight, so it answers
+    // only once the checkout is let go: release it when the run is canceled.
+    core.write_message(json!({
+        "id": 113,
+        "method": "conversation.cancelRun",
+        "params": {"workspaceID": workspace_id, "conversationID": parent, "runID": run_id}
+    }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut skipped = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let message = core
+            .read_json_timeout(remaining)
+            .unwrap_or_else(|| panic!("the run was never canceled: {skipped:?}"));
+        let params = &message["params"];
+        let canceled = message["method"] == "conversation.eventDelta"
+            && params["runID"] == run_id.as_str()
+            && params["eventKind"] == "runStatus"
+            && params["payload"]["status"] == "canceled";
+        skipped.push(message);
+        if canceled {
+            break;
+        }
+    }
     std::fs::write(&release, "").unwrap();
+    let stopped = match skipped.iter().find(|message| message["id"] == 113) {
+        Some(response) => response.clone(),
+        None => core.read_until_response_id(&json!(113), Duration::from_secs(10)).0,
+    };
+    assert_success_response(&stopped, &json!(113));
 
     wait_until("the checkout was not discarded", &|| {
         repo.git(["branch", "--list", "ottam/*"]).trim().is_empty()

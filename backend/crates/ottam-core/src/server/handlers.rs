@@ -497,6 +497,40 @@ impl AgentServer {
         success_response(request.id, EnginePrepareResult {})
     }
 
+    /// The Model page's refresh: re-probe the engine now and answer when the
+    /// probe settles, so the client knows when to stop and what went wrong.
+    /// Unlike Recheck it leaves sign-in alone. What changed arrives as
+    /// `engine.changed`.
+    pub(super) fn handle_engine_refresh_models(
+        &self,
+        origin: super::ConnectionId,
+        request: ProtocolRequest<Value>,
+    ) -> Option<Value> {
+        let params =
+            match decode_params::<EngineRefreshModelsParams>(&request, InvalidParamsLog::Warn) {
+                Ok(params) => params,
+                Err(response) => return Some(response),
+            };
+        let Some(bridge) = self.agent_bridge.as_ref() else {
+            return Some(error_response(
+                request.id,
+                -32000,
+                "agent runtime is unavailable",
+            ));
+        };
+        let registry = bridge.registry();
+        let catalog = bridge.model_catalog();
+        let agent_id = crate::agent::AgentId::new(&params.engine_id.0);
+        let request_id = request.id;
+        bridge.spawn_response(origin, request_id.clone(), async move {
+            match catalog.refresh_now(&registry, &agent_id).await {
+                Ok(()) => success_response(request_id, EngineRefreshModelsResult {}),
+                Err(error) => super::agents::harness_error_response(request_id, error),
+            }
+        });
+        None
+    }
+
     pub(super) async fn handle_engine_list(
         &mut self,
         origin: super::ConnectionId,

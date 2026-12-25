@@ -24,6 +24,9 @@ mod attachments;
 mod binary_lane;
 #[path = "jsonl_protocol/client_roundtrip.rs"]
 mod client_roundtrip;
+#[cfg(unix)]
+#[path = "jsonl_protocol/delegation.rs"]
+mod delegation;
 #[path = "jsonl_protocol/computer_use.rs"]
 mod computer_use;
 #[cfg(unix)]

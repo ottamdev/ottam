@@ -24,8 +24,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What a finished probe settles to. `Ok` means the handshake completed and
 /// the catalog was recorded; the models themselves live in the catalog, not
-/// here, so joiners re-read them off the service.
-type ProbeOutcome = Result<(), HarnessError>;
+/// here, so joiners re-read them off the service. It carries why
+/// `session/new` failed, if it did: then only what `initialize` reported was
+/// recorded, and no models were observed.
+type ProbeOutcome = Result<Option<HarnessError>, HarnessError>;
 /// `None` while the probe is still running, `Some` once it settles.
 type ProbeWaiter = tokio::sync::watch::Receiver<Option<ProbeOutcome>>;
 /// The owning half of a probe slot; whoever holds it must settle the probe.
@@ -49,6 +51,9 @@ const PROBE_RETRY_BACKOFF: Duration = Duration::from_secs(30 * 60);
 /// on every `engine.list`, but we only flush that to disk this often — enough
 /// that a restart within the day doesn't re-probe, without a write per poll.
 const TIMESTAMP_REFRESH_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// How long a refresh the user is waiting on waits for a CLI home's last
+/// probe to stop behind its sign-in refresh lock before giving up.
+const REFRESH_TEARDOWN_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1057,21 +1062,85 @@ impl ModelCatalogService {
         let registry = Arc::clone(registry);
         let agent_id = agent_id.clone();
         tokio::spawn(async move {
-            // A probe already running started before this Recheck: joining
-            // it would record its older answer, and without live provenance
-            // that answer would replace newer live data. Let it settle
-            // first, then forget, then probe.
-            catalog.settle_in_flight(&agent_id).await;
-            // A CLI home's teardown outlives the probe while a sign-in
-            // refresh holds the lock, and refuses another probe until it
-            // stops. Here, off the request, waiting it out is free.
-            while registry.probe_teardown_pending(&agent_id) {
+            // Off the request, waiting out a pending teardown is free.
+            // `run_probe_and_record` logs a failure.
+            let _ = catalog.reprobe(&registry, &agent_id, None).await;
+        });
+    }
+
+    /// The Model page's refresh: re-probe one agent now and wait for the
+    /// answer, whatever the catalog's freshness or backoff. A pinned adapter
+    /// that is not installed is refused before anything is stamped or
+    /// spawned, so nothing reaches the network and the next prepare after
+    /// the install probes at once. A probe that finds the agent signed out
+    /// fails too: the list it left is the old one.
+    pub(crate) async fn refresh_now(
+        self: &Arc<Self>,
+        registry: &Arc<AgentRegistry>,
+        agent_id: &AgentId,
+    ) -> Result<(), HarnessError> {
+        let definition = registry.definition(agent_id)?;
+        if registry.adapter_needs_install(&definition) {
+            return Err(HarnessError::new(
+                HarnessErrorKind::AdapterNotInstalled,
+                "Install this agent to refresh its models",
+            ));
+        }
+        let session_error = self
+            .reprobe(registry, agent_id, Some(REFRESH_TEARDOWN_WAIT))
+            .await?;
+        if self.recorded_auth_state(agent_id) == Some(HarnessAuthState::Missing) {
+            return Err(HarnessError::new(
+                HarnessErrorKind::AuthRequired,
+                "Sign in to refresh this agent's models",
+            ));
+        }
+        // The probe recorded what `initialize` said, but listed no models.
+        match session_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Recheck's and refresh's probe: one that starts after the request and
+    /// whose answer replaces what an earlier session advertised.
+    async fn reprobe(
+        self: &Arc<Self>,
+        registry: &Arc<AgentRegistry>,
+        agent_id: &AgentId,
+        teardown_wait: Option<Duration>,
+    ) -> ProbeOutcome {
+        // A probe already running started before this request: joining it
+        // would record its older answer, and without live provenance that
+        // answer would replace newer live data. Let it settle first, then
+        // forget, then probe.
+        self.settle_in_flight(agent_id).await;
+        // A CLI home's teardown outlives the probe while a sign-in refresh
+        // holds the lock, and refuses another probe until it stops.
+        let teardown = async {
+            while registry.probe_teardown_pending(agent_id) {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            catalog.forget_live_observations(&agent_id);
-            // `run_probe_and_record` logs a failure.
-            let _ = catalog.probe_now(&registry, &agent_id).await;
-        });
+        };
+        match teardown_wait {
+            None => teardown.await,
+            Some(wait) => tokio::time::timeout(wait, teardown).await.map_err(|_| {
+                HarnessError::new(
+                    HarnessErrorKind::AuthRefreshBusy,
+                    "The agent is still refreshing its sign-in. Try again in a moment.",
+                )
+            })?,
+        }
+        self.forget_live_observations(agent_id);
+        self.probe_settled(registry, agent_id).await
+    }
+
+    fn recorded_auth_state(&self, agent_id: &AgentId) -> Option<HarnessAuthState> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&agent_id.0)
+            .and_then(|entry| entry.auth_state)
     }
 
     /// Wait out whatever probe holds the agent's slot, if any.
@@ -1092,12 +1161,22 @@ impl ModelCatalogService {
     /// check, the retry backoff, and the `OTTAM_MODEL_CATALOG_PROBE` gate
     /// — the caller explicitly asked for a handshake, so staleness heuristics
     /// for background polling don't apply. If a probe for the agent is already
-    /// in flight, joins it instead of starting a second one.
+    /// in flight, joins it instead of starting a second one. A probe whose
+    /// `session/new` failed still succeeds: what `initialize` said counts.
     pub(crate) async fn probe_now(
         self: &Arc<Self>,
         registry: &Arc<AgentRegistry>,
         agent_id: &AgentId,
     ) -> Result<(), HarnessError> {
+        self.probe_settled(registry, agent_id).await.map(drop)
+    }
+
+    /// [`Self::probe_now`], keeping why `session/new` failed.
+    async fn probe_settled(
+        self: &Arc<Self>,
+        registry: &Arc<AgentRegistry>,
+        agent_id: &AgentId,
+    ) -> ProbeOutcome {
         if self.deleting.lock().unwrap().contains_key(&agent_id.0) {
             return Err(HarnessError::new(
                 HarnessErrorKind::AgentNotFound,
@@ -1207,7 +1286,7 @@ impl ModelCatalogService {
         registry: &Arc<AgentRegistry>,
         agent_id: &AgentId,
         adapter_version: Option<String>,
-    ) -> Result<(), HarnessError> {
+    ) -> ProbeOutcome {
         let definition = registry.definition(agent_id)?;
         let harness_slot = self
             .harness_slots
@@ -1252,7 +1331,7 @@ impl ModelCatalogService {
                 // that will refuse its first prompt, and Settings shows no
                 // Sign In until then.
                 registry.note_probed_auth(agent_id, probe.auth_state);
-                Ok(())
+                Ok(probe.session_error)
             }
             Err(error) => {
                 tracing::warn!(
@@ -1376,14 +1455,14 @@ mod tests {
         pending.abort();
         let _ = pending.await;
         assert!(catalog.begin_probe(&id).is_err());
-        catalog.finish_probe(&id, sender, Ok(()));
+        catalog.finish_probe(&id, sender, Ok(None));
         first.wait().await;
         assert!(catalog.begin_probe(&id).is_err());
         drop(first);
         let (sender, _) = catalog
             .begin_probe(&id)
             .expect("last owner released its fence");
-        catalog.finish_probe(&id, sender, Ok(()));
+        catalog.finish_probe(&id, sender, Ok(None));
     }
 
     fn option(id: &str) -> AgentModelOption {
@@ -2647,6 +2726,8 @@ mod tests {
             fail_start: bool,
             hold_start: Option<CancellationToken>,
             fail_delete: bool,
+            /// `session/new` fails, as offline or signed out.
+            fail_session: bool,
             sessions_created: Arc<AtomicUsize>,
             shutdowns: Arc<AtomicUsize>,
             /// Shutdowns still to refuse as a refresh in progress.
@@ -2712,6 +2793,12 @@ mod tests {
             ) -> HarnessFuture<'_, HarnessSessionId> {
                 self.sessions_created.fetch_add(1, Ordering::SeqCst);
                 self.log.lock().unwrap().metas.push(config.meta);
+                if self.fail_session {
+                    return Box::pin(std::future::ready(Err(HarnessError::new(
+                        HarnessErrorKind::Internal,
+                        "network unreachable",
+                    ))));
+                }
                 Box::pin(std::future::ready(Ok(HarnessSessionId(
                     "probe-session".to_string(),
                 ))))
@@ -2763,6 +2850,7 @@ mod tests {
             auth_state: Option<HarnessAuthState>,
             prompt_image: bool,
             fail_delete: bool,
+            fail_session: bool,
             sessions_created: Arc<AtomicUsize>,
             shutdowns: Arc<AtomicUsize>,
             refresh_busy: Arc<AtomicUsize>,
@@ -2779,6 +2867,7 @@ mod tests {
                     auth_state: None,
                     prompt_image: false,
                     fail_delete: false,
+                    fail_session: false,
                     sessions_created: Arc::new(AtomicUsize::new(0)),
                     shutdowns: Arc::new(AtomicUsize::new(0)),
                     refresh_busy: Arc::new(AtomicUsize::new(0)),
@@ -2805,11 +2894,13 @@ mod tests {
                 if let Some(auth) = self.auth_state {
                     status.auth_state = auth;
                 }
-                status.models = self.models.clone();
-                status.default_model_id = self.models.first().map(|m| m.model_id.clone());
                 // A real adapter settles the selects (possibly to "none") on
                 // the same session/new that advertises the models.
-                status.session_selects = Some(AgentSessionSelects::default());
+                if !self.fail_session {
+                    status.models = self.models.clone();
+                    status.default_model_id = self.models.first().map(|m| m.model_id.clone());
+                    status.session_selects = Some(AgentSessionSelects::default());
+                }
                 status.capabilities.agent_advertises = fake_advertised();
                 status.capabilities.prompt_image = self.prompt_image;
                 let (status_tx, _) = watch::channel(status);
@@ -2821,6 +2912,7 @@ mod tests {
                     fail_start: self.fail_start,
                     hold_start: self.hold_start.clone(),
                     fail_delete: self.fail_delete,
+                    fail_session: self.fail_session,
                     sessions_created: self.sessions_created.clone(),
                     shutdowns: self.shutdowns.clone(),
                     refresh_busy: self.refresh_busy.clone(),
@@ -2931,7 +3023,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             assert_eq!(factory.created.load(Ordering::SeqCst), 0);
-            catalog.finish_probe(&id, older, Ok(()));
+            catalog.finish_probe(&id, older, Ok(None));
             tokio::time::timeout(Duration::from_secs(2), async {
                 while catalog.models_for(&id).is_empty() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2969,6 +3061,168 @@ mod tests {
             })
             .await
             .expect("Recheck probes once the teardown stops");
+        }
+
+        /// The Model page's refresh probes a catalog well inside its TTL,
+        /// and its answer replaces what a live session advertised.
+        #[tokio::test]
+        async fn a_refresh_reprobes_a_fresh_catalog_over_live_models() {
+            let factory = Arc::new(FakeProbeFactory::with_models(vec![
+                option("sonnet"),
+                option("opus"),
+            ]));
+            let registry = registry(Arc::clone(&factory));
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            let definition = definition();
+            let id = definition.agent_id.clone();
+            catalog.record(
+                &id,
+                vec![option("sonnet")],
+                Some("sonnet".to_string()),
+                Some(true),
+                pin(),
+                no_selects(),
+            );
+            catalog.record_live(&definition, &live_status(vec![option("sonnet")]));
+            catalog.mark_attempt(&id);
+
+            catalog
+                .refresh_now(&registry, &id)
+                .await
+                .expect("the refresh succeeds");
+
+            assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                catalog.models_for(&id),
+                vec![option("sonnet"), option("opus")]
+            );
+        }
+
+        /// Refresh never reaches the network for an adapter that is not
+        /// installed, and leaves no attempt that would delay the first probe
+        /// after the install.
+        #[tokio::test]
+        async fn a_refresh_refuses_an_uninstalled_adapter_without_probing() {
+            let store = tempfile::tempdir().expect("tempdir");
+            let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
+            let registry = registry_with_store(Arc::clone(&factory), store.path());
+            let catalog = Arc::new(ModelCatalogService::load(None));
+
+            let error = catalog
+                .refresh_now(&registry, &AgentId::new("claude"))
+                .await
+                .expect_err("the refresh is refused");
+
+            assert_eq!(error.kind, HarnessErrorKind::AdapterNotInstalled);
+            assert_eq!(factory.created.load(Ordering::SeqCst), 0);
+            assert!(catalog
+                .last_attempt
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_failed_refresh_is_an_error_and_keeps_the_cached_catalog() {
+            let mut factory = FakeProbeFactory::with_models(vec![option("sonnet")]);
+            factory.fail_start = true;
+            let registry = registry(Arc::new(factory));
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            let id = AgentId::new("claude");
+            catalog.record(
+                &id,
+                vec![option("cached")],
+                Some("cached".to_string()),
+                Some(true),
+                pin(),
+                no_selects(),
+            );
+
+            let error = catalog
+                .refresh_now(&registry, &id)
+                .await
+                .expect_err("the start failure surfaces");
+
+            assert_eq!(error.kind, HarnessErrorKind::Internal);
+            assert_eq!(catalog.models_for(&id), vec![option("cached")]);
+        }
+
+        /// A probe whose `session/new` fails still counts for Recheck and
+        /// install verification, but a refresh that listed no models says so.
+        #[tokio::test]
+        async fn a_refresh_whose_session_fails_is_an_error() {
+            let mut factory = FakeProbeFactory::with_models(vec![option("sonnet")]);
+            factory.fail_session = true;
+            let registry = registry(Arc::new(factory));
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            let id = AgentId::new("claude");
+            catalog.record(
+                &id,
+                vec![option("cached")],
+                Some("cached".to_string()),
+                Some(true),
+                pin(),
+                no_selects(),
+            );
+
+            catalog
+                .probe_now(&registry, &id)
+                .await
+                .expect("a probe without a session still records initialize");
+            let error = catalog
+                .refresh_now(&registry, &id)
+                .await
+                .expect_err("the session failure surfaces");
+
+            assert!(error.message.contains("network unreachable"), "{}", error.message);
+            assert_eq!(catalog.models_for(&id), vec![option("cached")]);
+        }
+
+        #[tokio::test]
+        async fn a_refresh_that_finds_the_agent_signed_out_is_an_error() {
+            let mut factory = FakeProbeFactory::with_models(vec![option("sonnet")]);
+            factory.auth_state = Some(HarnessAuthState::Missing);
+            let registry = registry(Arc::new(factory));
+            let catalog = Arc::new(ModelCatalogService::load(None));
+
+            let error = catalog
+                .refresh_now(&registry, &AgentId::new("claude"))
+                .await
+                .expect_err("signed out");
+
+            assert_eq!(error.kind, HarnessErrorKind::AuthRequired);
+        }
+
+        /// A CLI home's last probe can still be stopping behind its sign-in
+        /// refresh lock; the refresh waits for it instead of being refused.
+        #[tokio::test]
+        async fn a_refresh_waits_out_a_pending_teardown() {
+            let home = tempfile::tempdir().unwrap();
+            let lock = home
+                .path()
+                .join(crate::agent::refresh_lock::CLAUDE_REFRESH_LOCK);
+            std::fs::create_dir(&lock).unwrap();
+            let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
+            let registry = registry(factory.clone());
+            let id = publish_existing(&registry, home.path());
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            catalog.probe_now(&registry, &id).await.unwrap();
+            assert!(registry.probe_teardown_pending(&id));
+            let refresh = tokio::spawn({
+                let catalog = Arc::clone(&catalog);
+                let registry = Arc::clone(&registry);
+                let id = id.clone();
+                async move { catalog.refresh_now(&registry, &id).await }
+            });
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+            std::fs::remove_dir(&lock).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), refresh)
+                .await
+                .expect("the refresh settles once the teardown stops")
+                .unwrap()
+                .expect("the refresh succeeds");
+            assert_eq!(factory.created.load(Ordering::SeqCst), 2);
         }
 
         fn registry_with_cleanup(

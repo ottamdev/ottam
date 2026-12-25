@@ -101,6 +101,8 @@ pub fn protocol_schema_bundle() -> Value {
             "engineChangedNotification": schema_value::<EngineChangedNotification>(),
             "enginePrepareRequest": schema_value::<crate::EnginePrepareRequest>(),
             "enginePrepareResponse": response_schema_value::<crate::EnginePrepareResult>(),
+            "engineRefreshModelsRequest": schema_value::<crate::EngineRefreshModelsRequest>(),
+            "engineRefreshModelsResponse": response_schema_value::<crate::EngineRefreshModelsResult>(),
             "agentListRequest": schema_value::<AgentListRequest>(),
             "agentDetectSetupsRequest": schema_value::<crate::ProtocolRequest<crate::AgentListParams>>(),
             "agentDetectSetupsResponse": response_schema_value::<crate::AgentDetectSetupsResult>(),

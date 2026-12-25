@@ -1,6 +1,6 @@
 ---
 name: ottam-ui-screenshots
-description: Verify Ottam macOS UI with real-window screenshots paired with AX evidence through scripts/ui-test.sh. Use when changing or reviewing layout, routes, the tools pane, toolbar, sidebar, or Settings, or when asked for rendered UI evidence.
+description: Verify Ottam macOS UI with real-window screenshots paired with AX evidence through scripts/ui-test.sh. Use when changing or reviewing layout, routes, the tools pane, toolbar, sidebar, or Settings, when asked for rendered UI evidence, or when attaching screenshots to a pull request or issue.
 ---
 
 # Ottam UI Screenshots
@@ -68,6 +68,43 @@ pair the visual review with the matching AX tree and audit under
 - split-pane sizing and safe areas
 - inspector/sidebar material behavior
 - route content fitting without overlap
+
+## Attach to a pull request or issue
+
+Publish the full-resolution PNG and inspect a smaller copy of it, so both show
+the same state. Scenario screenshots are already native-resolution PNGs.
+Computer-use screenshots are reduced JPEGs for the agent: never publish them.
+Capture the window itself, which works in the background and includes its
+popovers. `app_list_windows` in the computer-use tools gives the window ID:
+
+```sh
+screencapture -x -o -l<window-id> full.png
+sips -c <height> <width> --cropOffset <top> <left> full.png --out agent-popover.png
+sips -Z 1200 agent-popover.png --out agent-popover-small.png
+```
+
+Crop to what changed, in pixels of the full image. Skip the small copy when the
+crop is already under 1200 pixels, because `-Z` also enlarges.
+
+Pull requests and issues are public. Before attaching, check that no email,
+home path, token, or private content is visible, and crop or redact any that
+is. Read text-heavy areas at full resolution: text too small to read in the
+small copy is legible in the published one.
+
+`gh` uploads images and videos with a repeatable `--attach` on `pr` and `issue`
+`create`, `edit`, and `comment` (2.99.0 or later). To place an image under
+Visual proof, reference it there in the body file, relative to that file, and
+attach the same path; an unreferenced attachment lands at the end of the body:
+
+```sh
+# body.md contains: ![Agent popover open over the composer](./agent-popover.png)
+gh pr create --title <title> --body-file body.md --attach ./agent-popover.png
+```
+
+If only some uploads fail, `gh` exits non-zero but still creates the pull
+request or issue. Before retrying a failed `create`, check whether it exists;
+if so, run `gh pr edit` or `gh issue edit` with the same body file and every
+`--attach` again.
 
 ## Troubleshooting
 

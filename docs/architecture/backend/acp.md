@@ -297,9 +297,12 @@ model leaves. A loaded session's level is a past pick, not a default:
 `session/load` records no per-model levels, and engine-wide selects only after
 a `session/new` in the same adapter generation, keeping that one's thought
 defaults. Probes follow use, never a sweep of registered homes: a sign-in,
-Recheck, install verification, or `engine.prepare` for the engine the
-composer will send to (picked or defaulted), so an agent adopted from a CLI
-setup knows its models and image support before its first message.
+Recheck, install verification, the Model page's refresh
+(`engine.refreshModels`, which ignores freshness and drops live provenance
+like Recheck, but never probes an adapter not yet installed), or
+`engine.prepare` for the engine the composer will send to (picked or
+defaulted), so an agent adopted from a CLI setup knows its models and image
+support before its first message.
 `engine.changed` is a hint;
 clients re-read `engine.list`. Core never emits it for a refreshed but
 unchanged entry: every `engine.list` folds the live answer into the cache, so

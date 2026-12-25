@@ -69,7 +69,10 @@ a signed-out server tells the agent the user must sign in and sends the chat
 `mcp.signInNeeded`. Cancelling a call cancels it upstream; the agent's own
 `_meta` is not forwarded. Calls are attributed by token, then by `tools/call`
 `_meta`; core reads only Claude's `claudecode/toolUseId` (`mcp/calls.rs`), so
-Codex and OpenCode subagent calls are attributed to the parent session.
+Codex and OpenCode subagent calls are attributed to the parent session. The
+`ottam` route instead refuses a shared-token call whose `_meta` names a
+session not bound to the token, so an OpenCode subagent never acts as its
+parent conversation (decided 2026-12-20: Ottam's tools act as a conversation).
 Oh-My-Pi subagents get no MCP tools under ACP.
 
 Adapter quirks the proxy absorbs: MCP `2026-07-28` clients (Claude Code) have
@@ -242,12 +245,23 @@ An agent delegates work to another agent through Ottam's own MCP tools on the
 `ottam-protocol/src/delegation.rs`); each child is a separate Ottam
 conversation linked to its parent.
 
+Delegation is decided by orchestration commands, not by a transport
+(`ottam-core/src/orchestration.rs`, decided 2026-12-19 so an agent's tool
+call and a user's action follow one set of rules). The `ottam` route
+validates the token, names the calling session, and words outcomes for the
+agent; the JSONL handlers for Continue, Send to Parent, Stop and delete map
+their requests the same way. Role, ownership, approval and turn checks belong
+to the coordinator, and a caller's identity is only ever the validated
+session, never an argument.
+
 ### Tools And Roles
 
 Parent-only: `delegate`, `message_child`, `list_children`, `stop_child`,
-`remove_child_worktree` (`PARENT_ONLY`). Children get `message_parent`. Both get the history tools and
+`remove_child_worktree`. Children get `message_parent`. Both get the history
+tools and
 `get_conversation_info`. Delegation is one level deep; a call outside the
-caller's role is refused. Every tool returns at once and none waits on a
+caller's role, or naming a child that is not the caller's, is refused and
+changes nothing. Every tool returns at once and none waits on a
 child, so no harness MCP timeout applies. Tool text says children are
 unreachable through the agent's own agent tools (`NOT_PEERS`): Claude sessions
 sharing a config home see one another through `ListAgents`/`SendMessage`, and
@@ -259,7 +273,21 @@ must name one of the agent's choices, by id or display name, or the call fails
 and lists them. For an agent whose choices core has not seen, `delegate` probes
 it first (`CHOICES_WAIT`, skipped within the probe backoff); if the agent still
 lists none, the name is passed as given and a refusal fails the child instead.
-A child is started only while the turn that called `delegate` runs. A parent has at
+A `delegate` or `message_child` made in a turn core tracks is decided at one
+commit point, its last check before it writes anything: it is refused if that
+turn has stopped or ended by then, and goes through otherwise, even if the turn
+ends normally while it writes. A `delegate` with `worktree` checks again after
+its checkout, which waits on git, and discards the checkout if the turn has
+stopped or ended (decided 2026-12-24: a stopped turn leaves no worktree
+behind). A call past that point when the user presses Stop can still start a
+child; Stop's cascade waits for the call and cancels that child's run, so no
+child keeps running after Stop. A normal turn end does
+not wait (decided 2026-12-20:
+turn end stays off the delegation lock). A call from work no run tracks, such
+as a background task or a continuation whose follow-up run has not opened, is
+not refused for that, because tool calls reach core apart from the ACP updates
+that open runs (decided 2026-12-19). A child records the caller's turn as the
+call arrived; a call no run tracks records none. A parent has at
 most `MAX_WORKING_CHILDREN` working children. `message_child` runs an idle
 child at once and a working child at its turn end. `stop_child` cancels the
 child with stop cause `parentAgent` and wakes no one.
@@ -281,8 +309,7 @@ tasks share (2026-12-13).
   through the dispatcher (`WorktreeCommand`), which owns the terminals and
   cached roots `worktree.remove` closes.
 - A child is linked to its parent in the transaction that creates it. If that
-  fails, or the parent's turn stops during the checkout, no child starts and
-  the checkout is discarded.
+  fails, no child starts and the checkout is discarded.
 - A child's report and `list_children` name its branch, folder, commits since
   the cut and uncommitted files, or say the state is unknown, so the parent
   can merge without guessing (2026-12-13).
@@ -295,6 +322,10 @@ tasks share (2026-12-13).
   agent's check is the only safeguard, and a file can be saved after it.
   The dispatcher checks the child is idle (user runs start there too) and
   reserves the worktree against runs, new conversations and other removals.
+  The removal holds the parent's delegation lock only while the agent's
+  check runs, and lets go before it waits on the dispatcher, where a delete
+  takes that lock; until the dispatcher answers, `message_child` to the
+  child is refused.
   Under the worktree's HEAD lock, held until the folder is gone, the parent's
   HEAD must still contain the branch tip and the worktree's HEAD, so a
   commit made after the agent's check refuses the removal. The parent's HEAD
@@ -326,13 +357,22 @@ arrives (notes go before its text), or the user presses Continue
 (`conversation.continueDelegation`). `message_parent` wakes an idle parent
 even while other children work. After `MAX_WAKE_UPS` automatic follow-ups in
 a row caused by one child since the user's last message, that child's notes
-wait for the user and the chat says so.
+wait for the user and the chat says so; the cap is checked again at delivery,
+so a note posted just before the count was reached waits too.
 
 The delivery is a core-written `session/prompt` marked as from Ottam; the
 agent sees a user turn that counts toward context and replays as user text.
 User messages are never altered. A note counts delivered (`note_delivered_at`)
-only once a run carrying it has started; after relaunch, waiting notes wait
-for Continue or the user. A reply that is only `::ottam-ack{}`
+once a run carrying it has started. A run that carried notes, a follow-up or a
+user's message, and is stopped or fails before its prompt reaches the agent
+puts them back to wait for the user; a deferred report stays deferred, so Send
+to Parent still sends it. Whether the prompt reached the agent is the
+harness's delivery outcome: `Refused` or `Unsupported` puts the notes back,
+`Delivered` or `Detached` keeps them delivered, and `Uncertain` puts them back
+held, never redelivered automatically, so the user may see one twice rather
+than lose it (decided 2026-12-22). After relaunch,
+waiting notes wait for Continue or the user. A reply that is only
+`::ottam-ack{}`
 (`DELEGATION_ACK_DIRECTIVE`) shows nothing and the history tools omit it.
 
 ### Deferred Reports
@@ -346,10 +386,13 @@ wake count, and a working parent refuses with `conversationBusy`.
 
 ### Stopping, Approvals And Modes
 
-Stop on a parent's turn cancels its children's running runs; a turn that
-simply ends stops none. At quit, children's interrupted turns are not resumed
-and their notes wait for the user. `ConversationDeleteParams.children` is
-`keep` (default; children become top-level) or `delete`.
+Stop on a parent's turn cancels its children's running runs, and the
+messages it queued for them wait for the user; a turn that simply ends stops
+none. At quit, children's interrupted turns are not resumed and their notes
+wait for the user. `ConversationDeleteParams.children` is `keep` (default;
+children become top-level) or `delete`; a delete waits for a `delegate` in
+flight, so that child is kept or deleted with the rest, and a command that
+waited behind the delete reaches none of them.
 
 At creation a child copies the parent's auto-approval; afterwards the setting
 is the child's own, and core never changes a child's mode. A child created in

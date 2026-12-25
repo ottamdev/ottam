@@ -17,9 +17,9 @@ Say what you did not run, so a maintainer can.
 <!--
 Required when the change alters what the user sees or how the app behaves:
 before and after screenshots you inspected, or a short recording where motion
-or timing matters. Attach them to the pull request; never commit them to the
-repository. If nothing visible or interactive changed, write exactly N/A and
-one line saying why.
+or timing matters. Attach them to the pull request (`gh pr create --attach`
+works); never commit them to the repository. If nothing visible or interactive
+changed, write exactly N/A and one line saying why.
 -->
 
 ## Notes for the reviewer

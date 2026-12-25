@@ -444,6 +444,13 @@ async fn an_opencode_token_speaks_for_its_directory_sessions_until_the_last_ends
     adapter.set_session("s1", HarnessSessionState::Dead);
     let caller = tokens.resolve(&token).expect("still live");
     assert_eq!(caller.workspace_id, WorkspaceID("other-workspace".into()));
+    assert!(!caller.names_unbound_session(None));
+    assert!(!caller.names_unbound_session(Some(&meta)));
+    assert!(
+        caller.names_unbound_session(Some(&foreign)),
+        "Ottam's tools refuse a session the token does not hold, though \
+         attribution falls back to the only live one"
+    );
     assert_eq!(
         caller.attributed(None).session_id,
         Some(HarnessSessionId::new("s2")),
@@ -1757,24 +1764,44 @@ mod proxied {
         }
     }
 
-    /// Ottam's tools as a test sets them: whether every caller is a
-    /// delegated child.
+    /// Orchestration as a test sets it: whether every caller is a
+    /// delegated child, refused a parent's commands as the coordinator
+    /// refuses them. Outcomes echo the command, so a test sees what the
+    /// path passed on.
     struct StubOttamTools {
         child: bool,
     }
 
-    impl crate::mcp::OttamTools for StubOttamTools {
-        fn is_child(
-            &self,
-            _caller: &crate::mcp::McpCaller,
-        ) -> futures::future::BoxFuture<'_, bool> {
-            Box::pin(async move { self.child })
+    use crate::orchestration::{
+        AgentCaller, ChildListing, ChildName, ChildStop, Delegate, DelegateTarget,
+        DelegationTargets, Delivery, Orchestrator, ReadHistory, ReadToolCall, Refusal,
+        RemovedWorktree, Role,
+    };
+    use futures::future::BoxFuture;
+
+    impl StubOttamTools {
+        fn parent_only(&self) -> Result<(), Refusal> {
+            if self.child {
+                Err(Refusal::child_cannot_delegate())
+            } else {
+                Ok(())
+            }
         }
-        fn delegation_targets(
-            &self,
-        ) -> futures::future::BoxFuture<'_, crate::mcp::DelegationTargets> {
+    }
+
+    impl Orchestrator for StubOttamTools {
+        fn role(&self, _caller: &AgentCaller) -> BoxFuture<'_, Role> {
+            Box::pin(async move {
+                if self.child {
+                    Role::Child
+                } else {
+                    Role::Parent
+                }
+            })
+        }
+        fn delegation_targets(&self) -> BoxFuture<'_, DelegationTargets> {
             Box::pin(async {
-                crate::mcp::DelegationTargets {
+                DelegationTargets {
                     named: vec!["review-bot".to_owned()],
                     installed: vec![("codex".to_owned(), "Codex".to_owned())],
                 }
@@ -1782,79 +1809,124 @@ mod proxied {
         }
         fn delegate(
             &self,
-            caller: crate::mcp::McpCaller,
-            request: crate::mcp::DelegateRequest,
-        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
+            caller: AgentCaller,
+            command: Delegate,
+        ) -> BoxFuture<'_, Result<ChildName, Refusal>> {
             Box::pin(async move {
-                let agent = request
-                    .agent
-                    .or(request.engine)
-                    .unwrap_or_else(|| "own".to_owned());
-                let place = if request.worktree { " in a worktree" } else { "" };
-                Ok(format!(
-                    "{agent}{place} from {}: {}",
-                    caller.conversation_id.0, request.prompt
-                ))
+                self.parent_only()?;
+                let agent = match command.target {
+                    DelegateTarget::Named(agent) => agent,
+                    DelegateTarget::Agent { engine, .. } => {
+                        engine.unwrap_or_else(|| "own".to_owned())
+                    }
+                };
+                let place = if command.worktree { " in a worktree" } else { "" };
+                Ok(ChildName {
+                    name: format!("{agent}{place} from {}", caller.conversation_id.0),
+                    conversation_id: ottam_protocol::ConversationID(command.prompt),
+                })
             })
         }
         fn list_children(
             &self,
-            _caller: crate::mcp::McpCaller,
-        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
-            Box::pin(async { Ok("none".to_owned()) })
+            _caller: AgentCaller,
+        ) -> BoxFuture<'_, Result<Vec<ChildListing>, Refusal>> {
+            Box::pin(async move {
+                self.parent_only()?;
+                Ok(Vec::new())
+            })
         }
-        fn conversation_info(
-            &self,
-            caller: crate::mcp::McpCaller,
-        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
+        fn conversation_info(&self, caller: AgentCaller) -> BoxFuture<'_, Result<String, Refusal>> {
             Box::pin(async move { Ok(format!("Conversation: {}", caller.conversation_id.0)) })
         }
         fn message_child(
             &self,
-            _caller: crate::mcp::McpCaller,
+            _caller: AgentCaller,
             child: String,
             message: String,
-        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
-            Box::pin(async move { Ok(format!("to {child}: {message}")) })
+        ) -> BoxFuture<'_, Result<(ChildName, Delivery), Refusal>> {
+            Box::pin(async move {
+                self.parent_only()?;
+                let child = ChildName {
+                    name: child,
+                    conversation_id: ottam_protocol::ConversationID(message),
+                };
+                Ok((child, Delivery::Now))
+            })
         }
         fn stop_child(
             &self,
-            _caller: crate::mcp::McpCaller,
+            _caller: AgentCaller,
             child: String,
-        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
-            Box::pin(async move { Ok(format!("stopped {child}")) })
+        ) -> BoxFuture<'_, Result<(ChildName, ChildStop), Refusal>> {
+            Box::pin(async move {
+                self.parent_only()?;
+                let child = ChildName {
+                    name: child,
+                    conversation_id: ottam_protocol::ConversationID("child-1".into()),
+                };
+                Ok((child, ChildStop::Stopped))
+            })
         }
         fn remove_child_worktree(
             &self,
-            _caller: crate::mcp::McpCaller,
+            _caller: AgentCaller,
             child: String,
-        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
-            Box::pin(async move { Ok(format!("removed {child}'s worktree")) })
+        ) -> BoxFuture<'_, Result<RemovedWorktree, Refusal>> {
+            Box::pin(async move {
+                self.parent_only()?;
+                Ok(RemovedWorktree {
+                    path: format!("/tmp/{child}"),
+                    branch: format!("ottam/{child}"),
+                    child: ChildName {
+                        name: child,
+                        conversation_id: ottam_protocol::ConversationID("child-1".into()),
+                    },
+                    branch_kept: true,
+                    note: None,
+                })
+            })
         }
         fn message_parent(
             &self,
-            _caller: crate::mcp::McpCaller,
-            message: String,
-        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
-            Box::pin(async move { Ok(format!("to parent: {message}")) })
+            _caller: AgentCaller,
+            _message: String,
+        ) -> BoxFuture<'_, Result<Delivery, Refusal>> {
+            Box::pin(async move {
+                if self.child {
+                    Ok(Delivery::Now)
+                } else {
+                    Err(Refusal::not_delegated())
+                }
+            })
         }
-        fn session_messages(
+        fn read_history(
             &self,
-            _caller: crate::mcp::McpCaller,
-            conversation: Option<String>,
-            before: Option<u64>,
-            limit: Option<u64>,
-        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
-            Box::pin(async move { Ok(format!("{conversation:?} {before:?} {limit:?}")) })
+            _caller: AgentCaller,
+            command: ReadHistory,
+        ) -> BoxFuture<'_, Result<String, Refusal>> {
+            Box::pin(async move {
+                let ReadHistory {
+                    conversation,
+                    before,
+                    limit,
+                } = command;
+                Ok(format!("{conversation:?} {before:?} {limit:?}"))
+            })
         }
-        fn toolcall_output(
+        fn read_tool_call(
             &self,
-            _caller: crate::mcp::McpCaller,
-            conversation: Option<String>,
-            tool_call_id: String,
-            offset: Option<u64>,
-        ) -> futures::future::BoxFuture<'_, Result<String, String>> {
-            Box::pin(async move { Ok(format!("{conversation:?} {tool_call_id} {offset:?}")) })
+            _caller: AgentCaller,
+            command: ReadToolCall,
+        ) -> BoxFuture<'_, Result<String, Refusal>> {
+            Box::pin(async move {
+                let ReadToolCall {
+                    conversation,
+                    tool_call_id,
+                    offset,
+                } = command;
+                Ok(format!("{conversation:?} {tool_call_id} {offset:?}"))
+            })
         }
     }
 
@@ -2461,12 +2533,11 @@ mod proxied {
                         .expect("completes"),
                     "Conversation: conversation-session-1"
                 );
-                assert_eq!(
-                    chat.call("message_parent", json!({"message": "Blocked on X"}))
-                        .await
-                        .expect("completes"),
-                    "to parent: Blocked on X"
-                );
+                assert!(chat
+                    .call("message_parent", json!({"message": "Blocked on X"}))
+                    .await
+                    .expect("completes")
+                    .starts_with("Your parent is reading your message now."));
                 // A child reads its parent's history by default; numbers
                 // may come as strings.
                 assert_eq!(
@@ -2496,7 +2567,43 @@ mod proxied {
                     .expect("completes"),
                     "A delegated agent cannot delegate; report back to your parent instead"
                 );
+                // A malformed call is refused for the role all the same.
+                for (tool, arguments) in [
+                    (
+                        "delegate",
+                        json!({"agent": "review-bot", "engine": "codex"}),
+                    ),
+                    (
+                        "delegate",
+                        json!({"prompt": "Review it", "worktree": "yes"}),
+                    ),
+                    ("message_child", json!({"child": "review-bot"})),
+                    ("stop_child", json!({})),
+                    ("remove_child_worktree", json!({})),
+                ] {
+                    assert_eq!(
+                        chat.call(tool, arguments).await.expect("completes"),
+                        "A delegated agent cannot delegate; report back to your parent instead",
+                        "{tool}"
+                    );
+                }
             } else {
+                assert_eq!(
+                    chat.call("message_parent", json!({}))
+                        .await
+                        .expect("completes"),
+                    "This conversation was not delegated, so it has no parent to message."
+                );
+                // A missing prompt is named before a conflicting target.
+                assert_eq!(
+                    chat.call(
+                        "delegate",
+                        json!({"agent": "review-bot", "engine": "codex"})
+                    )
+                    .await
+                    .expect("completes"),
+                    chat.call("delegate", json!({})).await.expect("completes"),
+                );
                 let mut expected = PARENT_TOOLS.to_vec();
                 expected.sort();
                 assert_eq!(names, expected);
@@ -2523,7 +2630,9 @@ mod proxied {
                     )
                     .await
                     .expect("completes"),
-                    "to review-bot: Which check?"
+                    "review-bot (Which check?) is reading your message now. Its reply \
+                     arrives in this conversation as a new message when it finishes, so do \
+                     not wait or poll for it."
                 );
                 assert_eq!(
                     chat.call(
@@ -2541,38 +2650,39 @@ mod proxied {
                     )
                     .await
                     .expect("completes"),
-                    "review-bot from conversation-session-1: Review it"
+                    "Delegated to review-bot from conversation-session-1 in conversation \
+                     Review it. It is working now. Its report will arrive in this \
+                     conversation as a new message when it finishes, so do not wait or poll \
+                     for it: continue with other work, or end your turn."
                 );
                 // Without a named agent, an installed agent or the
                 // caller's own runs the task; a named agent takes no engine.
-                assert_eq!(
-                    chat.call(
+                assert!(chat
+                    .call(
                         "delegate",
                         json!({"engine": "codex", "prompt": "Review it"})
                     )
                     .await
-                    .expect("completes"),
-                    "codex from conversation-session-1: Review it"
-                );
-                assert_eq!(
-                    chat.call("delegate", json!({"prompt": "Review it"}))
-                        .await
-                        .expect("completes"),
-                    "own from conversation-session-1: Review it"
-                );
+                    .expect("completes")
+                    .starts_with("Delegated to codex from conversation-session-1 in"));
+                assert!(chat
+                    .call("delegate", json!({"prompt": "Review it"}))
+                    .await
+                    .expect("completes")
+                    .starts_with("Delegated to own from conversation-session-1 in"));
                 // `worktree` may come as a string, and is only a flag.
-                assert_eq!(
-                    chat.call("delegate", json!({"prompt": "Review it", "worktree": "true"}))
-                        .await
-                        .expect("completes"),
-                    "own in a worktree from conversation-session-1: Review it"
-                );
-                assert_eq!(
-                    chat.call("delegate", json!({"prompt": "Review it", "worktree": false}))
-                        .await
-                        .expect("completes"),
-                    "own from conversation-session-1: Review it"
-                );
+                let in_worktree = chat
+                    .call("delegate", json!({"prompt": "Review it", "worktree": "true"}))
+                    .await
+                    .expect("completes");
+                assert!(in_worktree
+                    .starts_with("Delegated to own in a worktree from conversation-session-1 in"));
+                assert!(in_worktree.contains("It works in its own worktree"));
+                assert!(chat
+                    .call("delegate", json!({"prompt": "Review it", "worktree": false}))
+                    .await
+                    .expect("completes")
+                    .starts_with("Delegated to own from conversation-session-1 in"));
                 assert_eq!(
                     chat.call("delegate", json!({"prompt": "Review it", "worktree": "yes"}))
                         .await
@@ -2583,7 +2693,9 @@ mod proxied {
                     chat.call("remove_child_worktree", json!({"child": "review-bot"}))
                         .await
                         .expect("completes"),
-                    "removed review-bot's worktree"
+                    "Removed review-bot (child-1)'s worktree at /tmp/review-bot. Its branch \
+                     ottam/review-bot is kept. Its conversation stays readable with \
+                     get_session_messages, but it cannot work again."
                 );
                 assert!(chat
                     .call(

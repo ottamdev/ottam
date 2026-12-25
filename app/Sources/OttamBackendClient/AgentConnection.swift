@@ -419,6 +419,13 @@ public final class OttamCoreProcessClient: @unchecked Sendable {
         try await connection.prepareEngine(engineID: engineID)
     }
 
+    /// Re-probes `engineID`'s models whatever the catalog's freshness and
+    /// returns once the probe settles; throws when it failed, leaving the
+    /// cached models. A changed list lands as `engine.changed`.
+    public func refreshEngineModels(engineID: EngineID) async throws {
+        try await connection.refreshEngineModels(engineID: engineID)
+    }
+
     public func createConversation(
         workspaceID: WorkspaceID,
         workingRoot: WorkingRootSelection,
@@ -1006,6 +1013,13 @@ public extension AgentConnection {
         let _: EnginePrepareResult = try await request(
             method: "engine.prepare",
             params: EnginePrepareParams(engineID: engineID)
+        )
+    }
+
+    func refreshEngineModels(engineID: EngineID) async throws {
+        let _: EngineRefreshModelsResult = try await request(
+            method: "engine.refreshModels",
+            params: EngineRefreshModelsParams(engineID: engineID)
         )
     }
 

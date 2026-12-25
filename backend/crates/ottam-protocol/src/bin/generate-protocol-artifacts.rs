@@ -70,6 +70,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         engine_changed_notification_fixture,
         engine_prepare_request_fixture,
         engine_prepare_response_fixture,
+        engine_refresh_models_request_fixture,
+        engine_refresh_models_response_fixture,
         agent_list_request_fixture,
         storage_status_request_fixture,
         storage_update_request_fixture,

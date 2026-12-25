@@ -96,6 +96,22 @@ impl McpCaller {
         self
     }
 
+    /// Whether a shared token's call names, in `_meta`, a session that is
+    /// not bound to the token, such as an OpenCode subagent's. Attribution
+    /// still falls back to the only bound session for such a call.
+    pub(crate) fn names_unbound_session(&self, meta: Option<&Map<String, Value>>) -> bool {
+        self.shared
+            && meta
+                .and_then(|meta| meta.get(OPENCODE_SESSION_ID))
+                .and_then(Value::as_str)
+                .is_some_and(|named| {
+                    !self
+                        .sessions
+                        .iter()
+                        .any(|session| session.session_id.0 == named)
+                })
+    }
+
     /// Whether the token's entries name `server_id`.
     pub(crate) fn reaches(&self, server_id: &McpServerID) -> bool {
         self.servers.contains(server_id)

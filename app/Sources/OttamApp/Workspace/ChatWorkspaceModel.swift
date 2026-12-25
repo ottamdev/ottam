@@ -1486,6 +1486,55 @@ final class ChatWorkspaceModel {
         return engine.models.first { $0.modelID == defaultID }?.displayName ?? defaultID
     }
 
+    /// Engines whose Model page refresh is running. Held here, not by the
+    /// popover, so closing and reopening it mid-refresh still shows the
+    /// refresh and nothing is left spinning once it lands.
+    private(set) var refreshingModelEngineIDs: Set<EngineID> = []
+    /// Why an engine's last Model page refresh failed; the next one clears it.
+    private(set) var modelRefreshErrors: [EngineID: String] = [:]
+
+    var isRefreshingModels: Bool {
+        selectedEngine.map { refreshingModelEngineIDs.contains($0.engineID) } ?? false
+    }
+
+    var modelRefreshError: String? {
+        selectedEngine.flatMap { modelRefreshErrors[$0.engineID] }
+    }
+
+    func refreshModels(backend: DiffReviewModel) async {
+        await refreshModels { engineID in
+            try await backend.refreshEngineModels(engineID: engineID)
+        } relist: {
+            await self.refreshEngines(backend: backend)
+        }
+    }
+
+    /// Asks core to probe the selected engine's models again and re-lists
+    /// once it has. State is per engine, so an answer that lands after the
+    /// user switched engines updates the engine it was for, not the one on
+    /// screen. A failure keeps the listed models and says why.
+    func refreshModels(
+        send: (EngineID) async throws -> Void,
+        relist: () async -> Void
+    ) async {
+        guard let engineID = selectedEngine?.engineID,
+              !refreshingModelEngineIDs.contains(engineID) else { return }
+        refreshingModelEngineIDs.insert(engineID)
+        modelRefreshErrors[engineID] = nil
+        defer { refreshingModelEngineIDs.remove(engineID) }
+        do {
+            try await send(engineID)
+        } catch is CancellationError {
+            return
+        } catch {
+            modelRefreshErrors[engineID] = error.localizedDescription
+            return
+        }
+        // `engine.changed` re-lists only when the catalog changed; this
+        // re-list also ends the refresh on the list core now holds.
+        await relist()
+    }
+
     /// The selected engine's commands: the selected conversation's session
     /// when it runs on that engine, else the last the engine reported; nil
     /// until it has reported any.

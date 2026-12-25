@@ -210,6 +210,24 @@ fn generated_engine_prepare_fixtures_match_types() {
 }
 
 #[test]
+fn generated_engine_refresh_models_fixtures_match_types() {
+    assert_fixture_matches(
+        "fixtures/engine-refresh-models-request.json",
+        &engine_refresh_models_request_fixture(),
+    );
+    assert_fixture_matches(
+        "fixtures/engine-refresh-models-response.json",
+        &engine_refresh_models_response_fixture(),
+    );
+    let request: EngineRefreshModelsRequest =
+        read_fixture("fixtures/engine-refresh-models-request.json");
+    let response: EngineRefreshModelsResponse =
+        read_fixture("fixtures/engine-refresh-models-response.json");
+    assert_eq!(request.method, "engine.refreshModels");
+    assert!(response.result.is_some());
+}
+
+#[test]
 fn generated_attention_fixtures_match_types() {
     assert_fixture_matches(
         "fixtures/attention-list-request.json",
