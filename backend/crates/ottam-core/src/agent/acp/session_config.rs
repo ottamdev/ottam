@@ -1042,7 +1042,7 @@ mod tests {
             .unwrap();
         assert_eq!(haiku_45.recommended_thought_level_id, None, "no _meta, no recommendation");
 
-        let codex = recorded_models(include_str!("../fixtures/codex-acp-2.16.1.json"));
+        let codex = recorded_models(include_str!("../fixtures/codex-acp-2.18.0.json"));
         assert!(
             codex.iter().all(|model| model.recommended_thought_level_id.is_some()),
             "{codex:?}"
