@@ -113,6 +113,26 @@ struct ChatSelectorWorkspaceTests {
         #expect(model.selectedModelName == "Opus 5.5", "the confirmed alias reads as its model")
     }
 
+    @Test("A model with no recommendation sends the Medium it checks, not a confirmed default level")
+    func agentDefaultLevelWithoutRecommendation() {
+        var engine = claude()
+        engine.models.append(.init(modelID: "haiku", displayName: "Haiku 4.5"))
+        let model = makeModel(engine)
+        openChat(model, engine: EngineID("claude"), modelID: "haiku", level: "default")
+        #expect(model.effortPage.checkedID == "medium")
+        #expect(model.effortPage.defaultID == nil)
+        #expect(model.effectiveThoughtLevelID == "medium", "sending default would run what the CLI picks")
+    }
+
+    @Test("A chat whose model the agent no longer lists names that model, with nothing checked")
+    func existingChatOnUnlistedModel() {
+        let model = makeModel(claude())
+        openChat(model, engine: EngineID("claude"), modelID: "claude-opus-4", level: nil)
+        #expect(model.modelPage.checkedID == nil)
+        #expect(model.selectedModelName == "claude-opus-4")
+        #expect(model.modelID(for: chat) == "claude-opus-4")
+    }
+
     @Test("Codex captions the level it reported, and sends an unobserved model's recommendation")
     func codexLevels() {
         var engine = codex()

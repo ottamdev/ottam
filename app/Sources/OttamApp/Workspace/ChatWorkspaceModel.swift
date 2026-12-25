@@ -827,15 +827,19 @@ final class ChatWorkspaceModel {
     /// decides it: the checked level must be the one that runs. Nil leaves the
     /// level to the agent. An unlisted engine cannot prove a pick unoffered.
     ///
-    /// The agent's own "default" level is sent as picked: in an existing chat
-    /// nil keeps what the session confirmed, so going back to the agent's
-    /// default has to name it.
+    /// The agent's own "default" level is sent as picked while the page
+    /// captions the level it runs: in an existing chat nil keeps what the
+    /// session confirmed, so going back to the agent's default has to name
+    /// it. Otherwise the page checks the level Ottam sends, and so must this.
     private static func sentLevel(_ pick: String?, engine: EngineSummary?, modelID: String?) -> String? {
         guard let engine else { return pick }
-        if let pick, engine.thoughtLevelSelect(forModel: modelID).levels.contains(where: { $0.id == pick }) {
+        let effort = engine.effort(forModel: modelID)
+        if let pick,
+           let level = engine.thoughtLevelSelect(forModel: modelID).levels.first(where: { $0.id == pick }),
+           effort.isAgentDefault || !ChatSelectorDefaultRow.isAgentDefaultLevel(.init(id: level.id, label: level.displayName)) {
             return pick
         }
-        return engine.effort(forModel: modelID).sentWithoutPick
+        return effort.sentWithoutPick
     }
 
     /// The new-chat defaults saved for `engineID`. The draft engine's are

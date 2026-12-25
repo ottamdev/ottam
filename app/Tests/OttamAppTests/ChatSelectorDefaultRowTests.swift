@@ -62,6 +62,13 @@ struct ChatSelectorDefaultRowTests {
         #expect(page.defaultID == nil)
     }
 
+    @Test("A pick the agent no longer lists checks nothing rather than the default")
+    func unlistedPick() {
+        let page = ChatSelectorDefaultRow.page(options: claudeModels, defaultID: "default", selectedID: "retired")
+        #expect(page.checkedID == nil, "the retired pick is still what gets sent")
+        #expect(page.defaultID == "opus")
+    }
+
     @Test("Rule 1: a concrete level the agent reported is captioned, and nothing is sent")
     func reportedLevelIsTheAgentsDefault() {
         let effort = ChatSelectorDefaultRow.effort(

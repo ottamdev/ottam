@@ -50,7 +50,8 @@ enum ChatSelectorDefaultRow {
 
     /// A page for `options` with aliases hidden, a value naming an alias read
     /// as the option it stands for. `defaultID` is what the agent runs without
-    /// a pick, `selectedID` the pick.
+    /// a pick, `selectedID` the pick. A pick the list lacks checks nothing: it
+    /// is still what gets sent, so checking the default would misstate it.
     static func page(options: [Option], defaultID: String?, selectedID: String?) -> Page {
         let aliases = aliases(options)
         let visible = options.filter { aliases[$0.id] == nil }
@@ -60,7 +61,8 @@ enum ChatSelectorDefaultRow {
             return visible.contains { $0.id == resolved } ? resolved : nil
         }
         let defaultOption = shown(defaultID)
-        return Page(options: visible, checkedID: shown(selectedID) ?? defaultOption, defaultID: defaultOption)
+        let checkedID = selectedID == nil ? defaultOption : shown(selectedID)
+        return Page(options: visible, checkedID: checkedID, defaultID: defaultOption)
     }
 
     /// Whether the default option's row carries the "Default" caption: not when

@@ -108,8 +108,9 @@ there is no separate clear verb.
   engine's new-chat default. Model and level are one pair: a model pick
   keeps no level from the old model.
 - The Model, Effort and Mode pages list only the agent's real options, with
-  exactly one checked, and the checked one is what runs; there is no
-  "Default" row (`ChatSelectorDefaultRow`). The option the agent runs on its
+  one checked, and the checked one is what runs; there is no "Default" row
+  (`ChatSelectorDefaultRow`). A pick the agent no longer lists checks none,
+  and the chip names it by id, since it is still what gets sent. The option the agent runs on its
   own is captioned "Default", and choosing it clears the pick so a later
   change to the agent's default is followed; in an existing chat it sends
   the agent's own default id, since nil means "keep what the session
