@@ -196,8 +196,9 @@ pub enum AcpFeature {
     /// makes `claude-agent-acp` attach an explicit login command.
     #[serde(rename = "auth.terminal")]
     AuthTerminal,
-    /// `_meta.terminal_output: true` on `initialize`, read by both adapters
-    /// to stream tool-terminal output on tool-call updates.
+    /// `_meta.terminal_output: true` on `initialize`, read by the ACP
+    /// adapters and Oh-My-Pi to stream tool-terminal output on tool-call
+    /// updates.
     #[serde(rename = "terminal_output")]
     TerminalOutputMeta,
     #[serde(rename = "_auth/status_update")]
@@ -539,12 +540,13 @@ impl AcpFeature {
                 feature: "unstable_session_rewind",
                 enabled: false,
             },
-            Self::TerminalOutputMeta
-            | Self::AuthStatusUpdate
-            | Self::SessionSteering
-            | Self::TerminalMeta => Extension {
+            Self::AuthStatusUpdate | Self::SessionSteering => Extension {
                 vendor: "adapter",
                 adapters: ACP_ADAPTERS,
+            },
+            Self::TerminalOutputMeta | Self::TerminalMeta => Extension {
+                vendor: "adapter",
+                adapters: TERMINAL_ADAPTERS,
             },
             Self::AirSessionFailure
             | Self::AirAsyncTasks
@@ -755,6 +757,10 @@ pub struct FeatureCompatibility {
 
 /// The adapter packages whose shared `_meta` conventions core implements.
 const ACP_ADAPTERS: &[&str] = &["claude-agent-acp", "codex-acp"];
+
+/// The adapters that stream tool-terminal output through `_meta.terminal_*`:
+/// the ACP adapters, and Oh-My-Pi for its bash tool.
+const TERMINAL_ADAPTERS: &[&str] = &["claude-agent-acp", "codex-acp", "omp"];
 
 /// Join the table with what one agent advertised. `None` for `advertised`
 /// means the agent was never probed, so every row's agent side is `None`.
@@ -1023,6 +1029,9 @@ mod tests {
             !has(&unprobed, AcpFeature::AirPhase),
             "codex-only rows mean nothing to claude"
         );
+        let omp = compatibility(None, Some("omp"));
+        assert!(has(&omp, AcpFeature::TerminalMeta));
+        assert!(!has(&omp, AcpFeature::SessionSteering));
 
         // No adapter package: only the shared and AIR extension rows stay,
         // and nothing outside the Extension group is ever dropped.

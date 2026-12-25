@@ -145,6 +145,28 @@ async fn payload_terminal_chunks_append_and_survive_local_reload() {
     );
 }
 
+/// codex-acp's recovery when its streamed chunks fall short of a command's
+/// output: the completion carries the whole output as a text block and no
+/// terminal chunk. It replaces the partial chunks rather than adding to them.
+#[tokio::test]
+async fn payload_codex_recovered_output_replaces_short_terminal_chunks() {
+    let (_home, chat, conversation, run) = fixture().await;
+    update(&chat, &conversation, &run, json!({"toolCallId":"shell","kind":"execute","status":"in_progress","_meta":{"terminal_output":{"terminal_id":"shell","data":"line 1\n"}}})).await;
+    update(&chat, &conversation, &run, json!({"toolCallId":"shell","status":"completed","content":[{"type":"content","content":{"type":"text","text":"line 1\nline 2\n"}}],"_meta":{"terminal_exit":{"terminal_id":"shell","exit_code":0,"signal":null}}})).await;
+    chat.transcript_coordinator.drain().await;
+    let saved = items(&chat, &conversation).await;
+    let tool = saved.iter().find_map(|i| i.tool.as_ref()).unwrap();
+    assert_eq!(tool.exit_code, Some(0));
+    assert_eq!(tool.payloads.len(), 1);
+    let response = read(&chat, &conversation, &tool.payloads[0], 0).await;
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(response.data)
+            .unwrap(),
+        b"line 1\nline 2\n"
+    );
+}
+
 /// Both pinned adapters' recorded tool calls, decoded by the SDK as core
 /// receives them. AIR sends each fact once: the command's bytes only as a
 /// terminal chunk, and Claude's edit only as a diff block.
