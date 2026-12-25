@@ -39,7 +39,7 @@ async fn retire(
     let registry = bridge.registry();
     let catalog = bridge.model_catalog();
     let candidates = database
-        .run("agent.seeds.list", AgentInstanceRepository::unreferenced_seeds)
+        .run("agent.seeds.list", super::instance_records::unreferenced_seeds)
         .await?;
     let mut undetermined = false;
     for seed in candidates {

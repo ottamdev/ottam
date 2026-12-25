@@ -1,6 +1,6 @@
 use crate::support::{assert_success_response, CoreProcess, FakeAcpRuntime, GitRepoFixture};
-use ottam_core::storage::schema::conversation_run_sources;
-use ottam_core::storage::Database;
+use ottam_storage::schema::conversation_run_sources;
+use ottam_storage::Database;
 use diesel::prelude::*;
 use serde_json::json;
 use std::collections::HashSet;

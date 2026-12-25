@@ -65,6 +65,16 @@ class Workflows(unittest.TestCase):
             "build --quiet -p ottam-test-acp",
             "test --quiet -p ottam-core --test jsonl_protocol agent -- --test-threads=4"])
         calls.unlink()
+        # An integration test outside Core runs in the crate that holds it.
+        (self.root / "backend/crates/ottam-storage/tests").mkdir(parents=True)
+        self.write("backend/crates/ottam-storage/tests/chat_storage.rs", "")
+        result = self.run_cmd("scripts/test-rust-core.sh", "--test", "chat_storage")
+        self.assertEqual(calls.read_text().splitlines(), [
+            "build --quiet -p ottam-test-mcp",
+            "build --quiet -p ottam-test-acp",
+            "test --quiet -p ottam-storage --test chat_storage --"])
+        self.assertIn("PASS  ottam-storage / chat_storage", result)
+        calls.unlink()
         self.env["OTTAM_TEST_VERBOSE"] = "1"
         self.env["FAKE_STATUS"] = "17"
         self.run_cmd("scripts/test-rust-core.sh", "--lib", status=17)
@@ -275,7 +285,7 @@ class Workflows(unittest.TestCase):
         self.run_cmd("git", "config", "commit.gpgsign", "false")
         self.run_cmd("git", "commit", "-q", "--allow-empty", "-m", "base")
         self.run_cmd("scripts/install-git-hooks.sh")
-        migrations = self.root / "backend/crates/ottam-core/migrations"
+        migrations = self.root / "backend/crates/ottam-storage/migrations"
         first = migrations / "00000000000001_first"
         first.mkdir(parents=True)
         (first / "up.sql").write_text("CREATE TABLE a (id TEXT);\n")
@@ -288,7 +298,7 @@ class Workflows(unittest.TestCase):
         (first / "down.sql").unlink()
         (first / "up.sql").write_text("CREATE TABLE a (id TEXT, b TEXT);\n")
         self.run_cmd("git", "add", "-A", str(migrations))
-        self.assertIn("M backend/crates/ottam-core/migrations/00000000000001_first/up.sql",
+        self.assertIn("M backend/crates/ottam-storage/migrations/00000000000001_first/up.sql",
                       self.run_cmd("git", "commit", "-qm", "edit", status=1))
         self.env["OTTAM_ALLOW_MIGRATION_EDIT"] = "1"
         self.run_cmd("git", "commit", "-qm", "approved reset")
@@ -301,7 +311,7 @@ class Workflows(unittest.TestCase):
         # CI compares the range with its base: a hook bypass that edits a
         # migration the base has is caught, while a migration the range adds
         # may change within it.
-        self.assertIn("M backend/crates/ottam-core/migrations/00000000000001_first/up.sql",
+        self.assertIn("M backend/crates/ottam-storage/migrations/00000000000001_first/up.sql",
                       self.run_cmd("scripts/check-migrations.sh", "HEAD~2", "HEAD", status=1))
         self.run_cmd("scripts/check-migrations.sh", "HEAD~3", "HEAD")
         self.run_cmd("scripts/check-migrations.sh", "HEAD~1", "HEAD")

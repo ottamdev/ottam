@@ -51,7 +51,11 @@ reject "prompt-text-controlled test agent behavior" \
 require "repository-owned startup recovery" 'RunRepository::recover_on_startup' \
   "$CORE/src/server/mod.rs"
 reject "bootstrap-owned run recovery SQL" 'UPDATE[[:space:]]+conversation_runs' \
-  "$CORE/src/storage/database.rs"
+  backend/crates/ottam-storage/src/database.rs
+# Storage owns persistence alone: it never depends on Core, the agent
+# runtime, ACP, MCP, or the wire protocol.
+reject "a storage dependency on Core, harnesses, or the protocol" \
+  '^(ottam-|agent-client-protocol|rmcp)' backend/crates/ottam-storage/Cargo.toml
 # One Core process serves every window; only the app runtime builds its client.
 reject "Core client construction outside OttamAppRuntime" \
   'OttamCoreProcessClient[[:space:]]*\(' app/Sources/OttamApp \

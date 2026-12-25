@@ -12,7 +12,7 @@ use crate::storage::repositories::{
     CoreSettingsRepository, ProjectRepository, WorkspaceRepository,
     ALWAYS_ALLOW_TOOL_ACTIONS_DEFAULT,
 };
-use crate::storage::WorkspaceRuntimeStore;
+use super::runtime_store::WorkspaceRuntimeStore;
 use ottam_protocol::*;
 use serde_json::Value;
 use std::path::Path;

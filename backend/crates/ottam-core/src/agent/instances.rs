@@ -33,6 +33,13 @@ pub(crate) struct ExistingSetup {
     /// The CLI's command.
     pub cli: &'static str,
     pub variables: &'static [&'static str],
+    /// Variables whose recorded value may be a relative path.
+    pub relative_variables: &'static [&'static str],
+    /// Whether the recorded environment chooses more than the home path does,
+    /// so two attachments at one path with different environments are
+    /// different setups. Otherwise an explicit override to the default home
+    /// and an unset one are the same setup.
+    pub environment_selects_home: bool,
     /// Whether detection may run the CLI for its `--version`.
     pub reads_version: bool,
 }
@@ -47,12 +54,19 @@ pub(crate) fn existing_setup(harness: &str) -> Option<ExistingSetup> {
             title: "Codex",
             cli: "codex",
             variables: &["CODEX_HOME"],
+            relative_variables: &[],
+            environment_selects_home: false,
             reads_version: true,
         },
         "claude" => ExistingSetup {
             title: "Claude Code",
             cli: "claude",
             variables: &["CLAUDE_CONFIG_DIR"],
+            relative_variables: &[],
+            // An unset override also selects `~/.claude.json` for global MCP
+            // metadata; an explicit default path selects metadata inside the
+            // directory instead.
+            environment_selects_home: true,
             reads_version: true,
         },
         // OpenCode keeps its database under the data home and its settings
@@ -68,6 +82,11 @@ pub(crate) fn existing_setup(harness: &str) -> Option<ExistingSetup> {
                 "OPENCODE_CONFIG_DIR",
                 "OPENCODE_CONFIG_CONTENT",
             ],
+            // OpenCode resolves a relative database against its data home.
+            relative_variables: &["OPENCODE_DB"],
+            // The path is only the database's directory: the variables pick
+            // the database file and the config directory.
+            environment_selects_home: true,
             reads_version: true,
         },
         // omp's agent directory holds credentials, settings, and sessions.
@@ -77,6 +96,8 @@ pub(crate) fn existing_setup(harness: &str) -> Option<ExistingSetup> {
             title: "Oh-My-Pi",
             cli: "omp",
             variables: &["PI_CODING_AGENT_DIR"],
+            relative_variables: &[],
+            environment_selects_home: false,
             reads_version: true,
         },
         // agy has no variable for its home, so its setup is always the
@@ -86,6 +107,8 @@ pub(crate) fn existing_setup(harness: &str) -> Option<ExistingSetup> {
             title: "Antigravity",
             cli: "agy",
             variables: &[],
+            relative_variables: &[],
+            environment_selects_home: false,
             reads_version: false,
         },
         _ => return None,

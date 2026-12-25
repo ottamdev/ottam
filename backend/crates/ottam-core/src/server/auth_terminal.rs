@@ -15,7 +15,8 @@ use crate::agent::{
     AuthTerminalSession,
 };
 use crate::core_error::CoreError;
-use crate::storage::{Database, WorkspaceRuntimeStore};
+use super::runtime_store::WorkspaceRuntimeStore;
+use crate::storage::Database;
 use crate::terminal::{TerminalSpawnSpec, TerminalSpawner, TerminalWorkspaceIdentity};
 
 /// A login terminal nobody has looked at yet has no size worth honouring. This

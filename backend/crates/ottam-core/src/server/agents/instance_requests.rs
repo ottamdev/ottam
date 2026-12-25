@@ -6,6 +6,7 @@ use crate::server::{
     responses::{error_response, success_response},
     AgentServer,
 };
+use super::instance_records;
 use crate::storage::{repositories::AgentInstanceRepository, Database};
 use ottam_protocol::*;
 use serde_json::Value;
@@ -144,7 +145,7 @@ impl AgentServer {
                         let _changes = registry.instance_changes.lock().await;
                         let result = database
                             .run("agent.create.managed", move |connection| {
-                                AgentInstanceRepository::create_managed(
+                                instance_records::create_managed(
                                     connection,
                                     &params.harness_id,
                                     &label,
@@ -198,7 +199,7 @@ impl AgentServer {
                     let _changes = registry.instance_changes.lock().await;
                     match database
                         .run("agent.rename", move |connection| {
-                            AgentInstanceRepository::rename(
+                            instance_records::rename(
                                 connection,
                                 &params.agent_id.0,
                                 &params.label,
@@ -378,7 +379,7 @@ async fn add_cli_setup(
     }
     let result = database
         .run("agent.create.existing", move |connection| {
-            AgentInstanceRepository::add_existing(
+            instance_records::add_existing(
                 connection,
                 &harness,
                 &format!("{title} — Your setup"),

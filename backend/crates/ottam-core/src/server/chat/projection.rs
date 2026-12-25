@@ -61,7 +61,7 @@ pub(super) fn project_working_root(root: ResolvedWorkingRoot<'_>) -> WorkingRoot
                 } else {
                     WorkingRootAvailability::Detached
                 },
-                worktree: source.and_then(crate::storage::worktree_summary),
+                worktree: source.and_then(crate::server::runtime_store::worktree_summary),
             }
         }
     }

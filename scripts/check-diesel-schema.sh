@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CORE_DIR="$ROOT_DIR/backend/crates/ottam-core"
+STORAGE_DIR="$ROOT_DIR/backend/crates/ottam-storage"
 TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ottam-diesel-schema.XXXXXX")"
 trap 'rm -rf "$TEMP_DIR"' EXIT
 
@@ -14,14 +14,14 @@ fi
 
 export DATABASE_URL="$TEMP_DIR/ottam.sqlite"
 "$ROOT_DIR/scripts/diesel-cli.sh" migration run \
-  --migration-dir "$CORE_DIR/migrations" \
+  --migration-dir "$STORAGE_DIR/migrations" \
   --database-url "$DATABASE_URL" >/dev/null
 "$ROOT_DIR/scripts/diesel-cli.sh" print-schema \
   --database-url "$DATABASE_URL" > "$TEMP_DIR/schema.rs"
 
-if ! diff -u "$CORE_DIR/src/storage/schema.rs" "$TEMP_DIR/schema.rs"; then
+if ! diff -u "$STORAGE_DIR/src/schema.rs" "$TEMP_DIR/schema.rs"; then
   echo "Checked-in Diesel schema is stale. Regenerate with:" >&2
-  echo "  DATABASE_URL=<migrated-temp-db> ./scripts/diesel-cli.sh print-schema > $CORE_DIR/src/storage/schema.rs" >&2
+  echo "  DATABASE_URL=<migrated-temp-db> ./scripts/diesel-cli.sh print-schema > $STORAGE_DIR/src/schema.rs" >&2
   exit 1
 fi
 
@@ -50,13 +50,13 @@ fi
 
 payload_url="$TEMP_DIR/payloads.sqlite"
 "$ROOT_DIR/scripts/diesel-cli.sh" migration run \
-  --migration-dir "$CORE_DIR/src/storage/payload/migrations" \
+  --migration-dir "$STORAGE_DIR/src/payload/migrations" \
   --database-url "$payload_url" >/dev/null
 "$ROOT_DIR/scripts/diesel-cli.sh" print-schema \
   --sqlite-integer-primary-key-is-bigint \
   --database-url "$payload_url" > "$TEMP_DIR/payload-schema.rs"
-if ! diff -u "$CORE_DIR/src/storage/payload/schema.rs" "$TEMP_DIR/payload-schema.rs"; then
-  echo "Payload Diesel schema is stale. Regenerate from src/storage/payload/migrations with print-schema --sqlite-integer-primary-key-is-bigint." >&2
+if ! diff -u "$STORAGE_DIR/src/payload/schema.rs" "$TEMP_DIR/payload-schema.rs"; then
+  echo "Payload Diesel schema is stale. Regenerate from src/payload/migrations with print-schema --sqlite-integer-primary-key-is-bigint." >&2
   exit 1
 fi
 payload_expected=$'__diesel_schema_migrations\npayload_cache\npayload_cache_settings\npayload_chunks\npayload_parts\npayload_revisions\npayload_usage'
@@ -72,10 +72,10 @@ if [[ "$("$SQLITE3" "$payload_url" 'PRAGMA integrity_check;')" != "ok" ]] \
   exit 1
 fi
 "$ROOT_DIR/scripts/diesel-cli.sh" migration redo \
-  --migration-dir "$CORE_DIR/src/storage/payload/migrations" --database-url "$payload_url" >/dev/null
+  --migration-dir "$STORAGE_DIR/src/payload/migrations" --database-url "$payload_url" >/dev/null
 "$ROOT_DIR/scripts/diesel-cli.sh" print-schema \
   --sqlite-integer-primary-key-is-bigint \
   --database-url "$payload_url" > "$TEMP_DIR/payload-schema-redo.rs"
-diff -u "$CORE_DIR/src/storage/payload/schema.rs" "$TEMP_DIR/payload-schema-redo.rs"
+diff -u "$STORAGE_DIR/src/payload/schema.rs" "$TEMP_DIR/payload-schema-redo.rs"
 
 echo "Main and payload Diesel schema gates passed"

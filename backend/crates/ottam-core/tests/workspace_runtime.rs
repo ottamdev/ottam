@@ -501,8 +501,8 @@ fn assert_working_root_parity(case: WorkingRootParityCase) {
         WorkingRootParityCase::WorkspaceFiles | WorkingRootParityCase::AvailableProject => {}
         WorkingRootParityCase::NoPrimaryLink => {
             diesel::delete(
-                ottam_core::storage::schema::conversation_projects::table.filter(
-                    ottam_core::storage::schema::conversation_projects::conversation_id
+                ottam_storage::schema::conversation_projects::table.filter(
+                    ottam_storage::schema::conversation_projects::conversation_id
                         .eq(&conversation_id),
                 ),
             )
@@ -510,39 +510,39 @@ fn assert_working_root_parity(case: WorkingRootParityCase) {
             .expect("removes primary link");
         }
         WorkingRootParityCase::MissingProject => {
-            diesel::delete(ottam_core::storage::schema::projects::table.find(&project_id))
+            diesel::delete(ottam_storage::schema::projects::table.find(&project_id))
                 .execute(&mut connection)
                 .expect("removes Project fixture row");
         }
         WorkingRootParityCase::MissingSource => {
             diesel::delete(
-                ottam_core::storage::schema::project_sources::table.find(&source_id),
+                ottam_storage::schema::project_sources::table.find(&source_id),
             )
             .execute(&mut connection)
             .expect("removes ProjectSource fixture row");
         }
         WorkingRootParityCase::RemovedMembership => {
             diesel::update(
-                ottam_core::storage::schema::workspace_projects::table
+                ottam_storage::schema::workspace_projects::table
                     .find((&workspace_id, &project_id)),
             )
-            .set(ottam_core::storage::schema::workspace_projects::removed_at.eq(Some(90_i64)))
+            .set(ottam_storage::schema::workspace_projects::removed_at.eq(Some(90_i64)))
             .execute(&mut connection)
             .expect("removes Workspace membership");
         }
         WorkingRootParityCase::ArchivedSource => {
             diesel::update(
-                ottam_core::storage::schema::project_sources::table.find(&source_id),
+                ottam_storage::schema::project_sources::table.find(&source_id),
             )
-            .set(ottam_core::storage::schema::project_sources::archived_at.eq(Some(90_i64)))
+            .set(ottam_storage::schema::project_sources::archived_at.eq(Some(90_i64)))
             .execute(&mut connection)
             .expect("archives ProjectSource");
         }
         WorkingRootParityCase::CorruptSource => {
             diesel::update(
-                ottam_core::storage::schema::project_sources::table.find(&source_id),
+                ottam_storage::schema::project_sources::table.find(&source_id),
             )
-            .set(ottam_core::storage::schema::project_sources::last_seen_at.eq(i64::MAX))
+            .set(ottam_storage::schema::project_sources::last_seen_at.eq(i64::MAX))
             .execute(&mut connection)
             .expect("corrupts ProjectSource timestamp");
         }

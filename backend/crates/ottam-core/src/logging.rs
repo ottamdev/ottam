@@ -162,15 +162,8 @@ fn resolve_log_dir() -> Result<PathBuf, String> {
     if let Some(configured) = non_empty_env("OTTAM_LOG_DIR") {
         return Ok(PathBuf::from(configured));
     }
-    Ok(ottam_home()?.join("logs"))
-}
-
-fn ottam_home() -> Result<PathBuf, String> {
-    if let Some(configured) = non_empty_env("OTTAM_HOME") {
-        return Ok(PathBuf::from(configured));
-    }
-    let home = env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
-    Ok(PathBuf::from(home).join(".ottam"))
+    let home = crate::home::ottam_home().map_err(|_| crate::home::HomeUnset::MESSAGE.to_string())?;
+    Ok(home.join("logs"))
 }
 
 fn non_empty_env(name: &str) -> Option<String> {

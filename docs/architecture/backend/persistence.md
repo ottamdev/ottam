@@ -6,7 +6,7 @@ status: active
 # Ottam Persistence
 
 Decisions, deliberate absences and ownership for Ottam's durable storage;
-the code under `ottam-core/src/storage/` and `server/chat/` shows the rest.
+the `ottam-storage` crate and Core's `server/chat/` show the rest.
 Terminals are process-lifetime objects and are **not** persisted
 ([Terminal Architecture](../terminal/README.md)).
 
@@ -39,13 +39,23 @@ protocol modules or handlers; no SQL in handlers; no protocol types in Diesel
 models; no generic repository abstraction; no `rusqlite`. Domain, Diesel row
 and protocol models are three separate types; storage never returns Diesel
 errors or rows across its boundary. Every multi-row invariant is one
-repository transaction; `RunRepository` (`storage/repositories/runs.rs`)
+repository transaction; `RunRepository` (`ottam-storage/src/repositories/runs.rs`)
 keeps run creation, delivery, interrupt/follow-up, finalization and recovery
 together. Diesel's SQLite connection is synchronous: `Database`
-(`storage/database.rs`) runs queries through a bounded `spawn_blocking`
+(`ottam-storage/src/database.rs`) runs queries through a bounded `spawn_blocking`
 gateway and nothing holds a connection, row or transaction across `.await`.
 Do not add `diesel-async`: it hides that boundary. Bundled SQLite must be at
 least 3.51.3 (WAL reset fix).
+
+Decided 2026-12-25: `ottam-storage` is its own crate and depends on no other
+Ottam crate, harness, ACP or MCP code, so database tests build and run alone
+(`scripts/check-architecture-rules.sh` guards the manifest). Storage owns its
+records, such as `AgentInstanceRecord`, and Core converts them to runtime and
+wire types (`server/agents/instance_records.rs`). Core resolves `OTTAM_HOME`
+once at startup (`home.rs`) and passes it to `Database::open` and the agent
+runtime; storage never reads the environment. Harness setup policy reaches
+repositories as an injected `ExistingSetups`, which runs inside their
+transactions and so must be pure data. There is no shared domain crate.
 
 An unknown wire enum value never becomes a persisted value. JSON columns hold
 open-ended external metadata only, never relationships, status or ordering.
@@ -73,7 +83,7 @@ conversation's own ID and workspace.
   One exception, approved 2026-11-10 before the first public release: the
   baseline dropped two never-read columns, and startup drops them from homes
   that ran the earlier baseline (`drop_columns_removed_from_baseline` in
-  `storage/database.rs`), because Diesel won't rerun that version.
+  `ottam-storage/src/database.rs`), because Diesel won't rerun that version.
 - The former storage-generation check (a marker that forced a development
   home reset on schema change) was removed on purpose; append-only
   migrations with upgrade tests replace it. Do not reintroduce it.
@@ -82,7 +92,8 @@ conversation's own ID and workspace.
   (`storageMigrationFailed`, never a downgrade), checks both before either
   migrates, and takes one verified coordinated backup before any pending
   migration on an existing schema (`prepare_upgrade` in
-  `storage/database.rs`).
+  `ottam-storage/src/database.rs`). Migration versions are directory names,
+  so moving the directories between crates changes nothing a home records.
 - A failed migration or corrupt database refuses database-backed methods
   with a typed startup error (never SQL values or user content) and is never
   silently replaced; reset is a user action and restore is manual.

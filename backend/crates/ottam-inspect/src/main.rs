@@ -470,7 +470,7 @@ fn pretty(value: &Value) -> String {
 }
 
 /// `--home` > `$OTTAM_HOME` > `~/.ottam` — mirrors the core's own
-/// resolution (`storage::ottam_home`).
+/// resolution (`ottam_core::home`).
 fn resolve_home(flag: Option<&Path>) -> PathBuf {
     if let Some(path) = flag {
         return path.to_path_buf();

@@ -16,8 +16,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 DIRECTORIES=(
-  backend/crates/ottam-core/migrations
-  backend/crates/ottam-core/src/storage/payload/migrations
+  backend/crates/ottam-storage/migrations
+  backend/crates/ottam-storage/src/payload/migrations
 )
 
 usage() {

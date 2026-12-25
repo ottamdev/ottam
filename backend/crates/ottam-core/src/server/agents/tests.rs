@@ -6152,6 +6152,7 @@ async fn deferred_agent_requests_are_bounded() {
         ClientLink::new(outbound_tx),
         1,
         Arc::new(ModelCatalogService::load(None)),
+        None,
     );
 
     bridge.spawn_response(
@@ -6185,6 +6186,7 @@ async fn a_catalog_change_is_broadcast_as_engine_changed() {
         ClientLink::new(outbound_tx),
         1,
         Arc::clone(&catalog),
+        None,
     );
 
     catalog.record(
@@ -6216,6 +6218,7 @@ async fn rejected_followup_launch_closes_the_pending_steer_input() {
         ClientLink::new(outbound_tx),
         1,
         Arc::new(ModelCatalogService::load(None)),
+        None,
     );
     let held_permit = bridge
         .regular_lane
@@ -6295,7 +6298,11 @@ async fn attached_initialize_leaves_permission_support_untouched() {
     let (sink, mut outbound_rx) = crate::server::outbound::test_sink();
     let client_link = ClientLink::new(sink.clone());
     server.client_link = Some(client_link.clone());
-    server.agent_bridge = Some(AgentRuntimeBridge::new(sink, client_link));
+    server.agent_bridge = Some(AgentRuntimeBridge::new(
+        sink,
+        client_link,
+        home.path(),
+    ));
 
     let initialize = |methods: Vec<&str>| {
         ProtocolRequest::new(
