@@ -170,7 +170,7 @@ struct WorktreeTextTests {
         #expect(
             WorktreeText.delegatedDeletion(children, worktrees: worktrees)
                 == "It has 3 delegated conversations. Delete All removes them too, with 3 worktrees and "
-                + "5 uncommitted changes. 2 branches with commits are kept. "
+                + "5 uncommitted changes. 2 branches are kept. "
                 + "1 commit that no branch holds is kept under refs/ottam/removed. "
                 + "If you keep them, any running work stops and they move to the top level of the sidebar."
         )

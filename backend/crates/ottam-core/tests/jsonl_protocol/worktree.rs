@@ -1018,12 +1018,16 @@ fn stopping_a_turn_mid_checkout_discards_the_delegated_worktree() {
     let release = signals.path().join("release");
     let hook = repo.path().join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    // The hook also gives up once `signals` is gone, so a test that fails
+    // before the release leaves no hook behind: Core's drop does not reach
+    // git or the hook it runs.
     std::fs::write(
         &hook,
         format!(
-            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ] && [ -d '{}' ]; do sleep 0.05; done\n",
             started.display(),
-            release.display()
+            release.display(),
+            signals.path().display()
         ),
     )
     .unwrap();

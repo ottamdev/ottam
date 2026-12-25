@@ -115,8 +115,9 @@ public enum WorktreeText {
         }
         let branches = switch statuses.filter(\.branchKept).count {
         case 0: ""
-        case 1: one ? " " + branchFate(statuses[0]) : " 1 branch with commits is kept."
-        case let count: " \(count) branches with commits are kept."
+        // Kept means moved off its start, which may be back, with no commits.
+        case 1: one ? " " + branchFate(statuses[0]) : " 1 branch is kept."
+        case let count: " \(count) branches are kept."
         }
         let unbranched = switch statuses.map(\.unbranchedCommits).reduce(0, +) {
         case 0: ""
