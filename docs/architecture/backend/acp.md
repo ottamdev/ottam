@@ -32,8 +32,11 @@ named with an observation is where it was taken, not rechecked at the pin.
 
 ### Token And Plan Usage
 
-`PromptResponse.usage` needs the SDK's `unstable_end_turn_token_usage`
-feature. What a turn's usage counts differs per adapter
+Turn usage comes from `usage` on the `session/prompt` answer. Schema 1.26
+dropped that field for `token_usage` updates, but the adapters still send it,
+so core decodes the answer with its own type (`agent/acp/prompt.rs`). Core
+doesn't advertise `session.tokenUsage`: codex-acp would then move its
+counts to the new updates. What a turn's usage counts differs per adapter
 (`AgentDefinition::turn_usage_scope`): Claude and OpenCode count the main
 agent without subagents, Codex only the turn's last model request, others the
 whole turn. `cost` is not surfaced. Plan usage is account-wide
