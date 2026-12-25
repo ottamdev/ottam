@@ -111,8 +111,10 @@ pub(super) fn extract(payload: &mut Value) -> Vec<Update> {
     if let Some(code) = payload.pointer("/_meta/terminal_exit/exit_code").cloned() {
         payload["exitCode"] = code;
     }
-    // Both pinned adapters define these metadata values as delivered bytes:
-    // command output arrives once, in these chunks, never also as a snapshot.
+    // The adapters define these metadata values as delivered bytes: command
+    // output arrives once, in these chunks. The one snapshot is codex-acp's
+    // recovery (2.18+): when its chunks fell short of the output, a `content`
+    // text block carries all of it, and the branch below replaces them.
     let terminal = payload
         .pointer_mut("/_meta/terminal_output/data")
         .map(Value::take);

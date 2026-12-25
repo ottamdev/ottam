@@ -2687,7 +2687,7 @@ pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
             sign_in_proof: SignInProof::Session,
             terminal_login_args: None,
             mcp_connections: McpConnections::PerSession,
-            // At 2.16.1 the rollout file is written with the first prompt, so
+            // At 2.18.0 the rollout file is written with the first prompt, so
             // a bare `session/new` stores no thread.
             catalog_probe: ProbeCleanup::Nothing,
         },
@@ -2956,7 +2956,7 @@ fn opencode_definition() -> AgentDefinition {
         sign_in_proof: SignInProof::Session,
         terminal_login_args: None,
         mcp_connections: McpConnections::PerDirectory,
-        // At 2.6.4 every `session/new` stores a session row, and
+        // At 2.6.7 every `session/new` stores a session row, and
         // `session/delete` removes it.
         catalog_probe: ProbeCleanup::DeleteSession,
     }
@@ -3051,7 +3051,7 @@ fn omp_definition() -> AgentDefinition {
         // stores the one picked, and exits.
         terminal_login_args: Some(&["login"]),
         mcp_connections: McpConnections::PerSession,
-        // At 19.8.4 every `session/new` writes a `.jsonl` under the session
+        // At 19.8.14 every `session/new` writes a `.jsonl` under the session
         // directory (removed on `session/close` only while still empty,
         // leaving an empty project subdir). omp has no `session/delete`,
         // ignores `--no-session` in ACP, and records a handle in
@@ -3145,7 +3145,7 @@ fn agy_definition() -> AgentDefinition {
         // command, so it carries the home argument.
         terminal_login_args: None,
         mcp_connections: McpConnections::PerSession,
-        // At 1.6.1 every `session/new` writes `conversations/<id>.db` and
+        // At 1.6.4 every `session/new` writes `conversations/<id>.db` and
         // there is no `session/delete`. The Keychain sign-in makes a scratch
         // home list the same models.
         catalog_probe: ProbeCleanup::ScratchSessionDir("--gemini-dir"),
