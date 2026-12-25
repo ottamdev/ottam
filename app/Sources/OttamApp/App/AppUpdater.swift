@@ -123,7 +123,7 @@ final class UpdateReminderDelegate: NSObject, SPUStandardUserDriverDelegate {
         _ update: SUAppcastItem,
         andInImmediateFocus immediateFocus: Bool
     ) -> Bool {
-        let canRemind = MainActor.assumeIsolated { canRemind() }
+        let canRemind = MainActor.assumeIsolated { self.canRemind() }
         return !Self.reminds(critical: update.isCriticalUpdate, canRemind: canRemind)
     }
 

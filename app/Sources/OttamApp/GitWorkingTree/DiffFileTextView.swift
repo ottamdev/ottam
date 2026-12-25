@@ -280,6 +280,8 @@ final class DiffTextView: NSTextView {
         scrollView.keepingSidewaysOffset { super.viewDidEndLiveResize() }
     }
 
+    #if compiler(>=6.4)
+    // Xcode 26's AppKit SDK does not expose this NSTextView override.
     /// Where the visible text last began, once some has been visible.
     private var visibleTop: CGFloat?
 
@@ -299,6 +301,7 @@ final class DiffTextView: NSTextView {
         bounds.size.height = height
         return bounds
     }
+    #endif
 
     /// A file leaving the window, collapsed or dropped by the lazy list, may
     /// be freed next, and the finder does not retain its client.
