@@ -20,7 +20,8 @@ permissions:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ${{ matrix.language == 'swift' && 'xcode-27' || 'ubuntu-24.04' }}
+    # CodeQL cannot trace Swift builds on macOS 27 or Xcode 27.
+    runs-on: ${{ matrix.language == 'swift' && 'macos-26' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
