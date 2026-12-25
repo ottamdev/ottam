@@ -1,0 +1,7 @@
+{
+  "id": 42,
+  "method": "engine.refreshModels",
+  "params": {
+    "engineID": "codex"
+  }
+}

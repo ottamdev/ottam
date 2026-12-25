@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub const METHOD_ENGINE_LIST: &str = "engine.list";
 pub const METHOD_ENGINE_CHANGED: &str = "engine.changed";
 pub const METHOD_ENGINE_PREPARE: &str = "engine.prepare";
+pub const METHOD_ENGINE_REFRESH_MODELS: &str = "engine.refreshModels";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -195,6 +196,23 @@ pub struct EnginePrepareParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EnginePrepareResult {}
+
+/// The user asked for this engine's models again (the composer's Model page
+/// refresh). Core re-probes it now, whatever the catalog's freshness, and
+/// answers once the probe settles; a failure is an error and leaves the
+/// cached models in place. A changed catalog still arrives as
+/// `engine.changed`. Refused without probing when the adapter is not
+/// installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EngineRefreshModelsParams {
+    #[serde(rename = "engineID")]
+    pub engine_id: EngineID,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineRefreshModelsResult {}
 
 /// One engine's cached facts changed behind the client's back — a background
 /// model-catalog probe landing, a live adapter advertising a model list the

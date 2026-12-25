@@ -1577,6 +1577,50 @@ private struct ChatSessionSelector: View {
         }
     }
 
+    /// Why the Model page's last refresh failed. The list above stays what
+    /// it was.
+    @ViewBuilder private var modelRefreshNote: some View {
+        if let error = model.modelRefreshError {
+            Text("Couldn't refresh models: \(error)")
+                .font(.caption)
+                .foregroundStyle(.red)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(error)
+                .padding(.horizontal, 8)
+                .padding(.top, 6)
+                .accessibilityIdentifier(AccessibilityID.chatModelRefreshError)
+        }
+    }
+
+    /// The Model page's refresh, across from `< Model`. One fixed slot, so
+    /// the header doesn't shift between button and spinner.
+    private var modelRefreshControl: some View {
+        ZStack {
+            if model.isRefreshingModels {
+                ProgressView()
+                    .controlSize(.mini)
+                    .help("Refreshing Models")
+                    .accessibilityLabel("Refreshing Models")
+                    .accessibilityIdentifier(AccessibilityID.chatModelRefresh)
+            } else {
+                Button {
+                    // Unstructured, so closing the popover never cancels it.
+                    Task { await model.refreshModels(backend: backend) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Refresh Models")
+                .accessibilityLabel("Refresh Models")
+                .accessibilityIdentifier(AccessibilityID.chatModelRefresh)
+            }
+        }
+        .frame(width: 16, height: 16)
+    }
+
     /// The Mode page's caption: why the last change failed, else when the
     /// picked mode takes effect.
     private var modeNote: String? {
@@ -1595,12 +1639,14 @@ private struct ChatSessionSelector: View {
                 VStack(alignment: .leading, spacing: 0) {
                     optionPage(
                         title: "Model",
+                        refreshesModels: true,
                         defaultID: model.selectedEngine?.defaultModelID,
                         defaultName: model.defaultModelDisplayName,
                         options: model.availableModels.map { ($0.modelID, $0.displayName) },
                         selectedID: model.selectedModelID
                     ) { model.selectModel($0) }
                     pendingModelNote
+                    modelRefreshNote
                 }
             case .effort:
                 VStack(alignment: .leading, spacing: 0) {
@@ -1778,6 +1824,7 @@ private struct ChatSessionSelector: View {
     /// for the same id; `ChatSelectorDefaultRow` owns that rule.
     private func optionPage(
         title: String,
+        refreshesModels: Bool = false,
         defaultID: String?,
         defaultName: String?,
         options: [(String, String)],
@@ -1794,7 +1841,15 @@ private struct ChatSessionSelector: View {
             ? ChatSelectorOptionSearch.matches(options, query: optionQuery, id: \.0, label: \.1)
             : options
         return VStack(alignment: .leading, spacing: 1) {
-            backHeader(title)
+            HStack(spacing: 4) {
+                backHeader(title)
+                Spacer(minLength: 0)
+                if refreshesModels {
+                    modelRefreshControl
+                        .padding(.trailing, 4)
+                        .padding(.bottom, 2)
+                }
+            }
             if searchable {
                 TextField("Search", text: $optionQuery)
                     .textFieldStyle(.roundedBorder)

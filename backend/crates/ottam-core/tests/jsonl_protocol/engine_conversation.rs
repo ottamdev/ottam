@@ -101,6 +101,23 @@ fn engine_prepare_answers_at_once_and_refuses_an_unknown_engine() {
     core.shutdown();
 }
 
+/// The Model page's refresh waits for its probe, so a refusal is an error the
+/// client can show, with the kind it can act on.
+#[test]
+fn engine_refresh_models_refuses_an_unknown_engine() {
+    let mut core = CoreProcess::new();
+    core.initialize();
+
+    let unknown = core.send(json!({
+        "id": 53,
+        "method": "engine.refreshModels",
+        "params": {"engineID": "no-such-engine"},
+    }));
+    assert_eq!(unknown["error"]["data"]["kind"], "agentNotFound", "{unknown}");
+
+    core.shutdown();
+}
+
 /// The launchd-PATH case: the app is started by Launch Services, so it never
 /// sees the PATH a terminal has. `OTTAM_NODE` has to be enough on its own,
 /// because for most users nothing else on the impoverished PATH is.

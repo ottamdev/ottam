@@ -2802,6 +2802,19 @@ public struct EnginePrepareResult: Codable, Equatable, Sendable {
     public init() {}
 }
 
+public struct EngineRefreshModelsParams: Codable, Equatable, Sendable {
+    public var engineID: EngineID
+
+    public init(engineID: EngineID) {
+        self.engineID = engineID
+    }
+}
+
+public struct EngineRefreshModelsResult: Codable, Equatable, Sendable {
+
+    public init() {}
+}
+
 public struct AgentListParams: Codable, Equatable, Sendable {
     /// Invalidate the cached Node runtime resolution before probing, so a just-installed toolchain is noticed. Mirrors `EngineListParams`.
     public var refreshRuntime: Bool?
