@@ -600,7 +600,7 @@ pub(in crate::server) enum WorktreeCommand {
         removal: WorktreeRemoval,
         settled: bool,
         /// [`SoleRemoval::mark`], dropped once this is settled.
-        mark: Box<dyn Send>,
+        mark: Box<dyn RemovalMark>,
         reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
     },
 }
@@ -616,7 +616,15 @@ pub(in crate::server) struct SoleRemoval {
     /// delegation's folder mark: dropped once the removal is settled, or
     /// refused or abandoned before Git starts, whether or not the caller
     /// still waits.
-    pub mark: Box<dyn Send>,
+    pub mark: Box<dyn RemovalMark>,
+}
+
+/// Delegation's folder mark, carried with a parent's removal
+/// ([`SoleRemoval::mark`]).
+pub(in crate::server) trait RemovalMark: Send {
+    /// Git removed the folder; called before the mark drops, so it can tell
+    /// a removal that kept the folder from one that did not.
+    fn folder_removed(&mut self);
 }
 
 /// Worktrees for work that runs beside the dispatcher, as delegation does.
@@ -968,9 +976,12 @@ impl AgentServer {
                 released,
                 removal,
                 settled,
-                mark,
+                mut mark,
                 reply,
             } => {
+                if removal.removed {
+                    mark.folder_removed();
+                }
                 let result = self
                     .finish_sole_removal(&workspace_id, *released, removal, settled)
                     .await;

@@ -29,7 +29,7 @@ use crate::server::chat::{
 };
 use crate::server::chat::NewWorktreeSource;
 use crate::server::text::excerpt;
-use crate::server::worktrees::{HeldCheckout, SoleRemoval, WorktreeHost};
+use crate::server::worktrees::{HeldCheckout, RemovalMark, SoleRemoval, WorktreeHost};
 use crate::storage::models::{ConversationId, ProjectId, ProjectSourceId, WorkspaceId};
 use crate::storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
 use crate::storage::Database;
@@ -466,6 +466,9 @@ async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> Strin
 struct WorktreeGate {
     removing: HashSet<PathBuf>,
     starting: HashMap<PathBuf, usize>,
+    /// Conversations whose automatic delivery a marked folder refused, by
+    /// folder: the mark tries them again if it clears with the folder kept.
+    refused_wakes: HashMap<PathBuf, Vec<(ConversationID, ChatService)>>,
 }
 
 impl WorktreeGate {
@@ -490,10 +493,15 @@ enum MarkRefused {
 struct RemovingWorktree {
     gate: Arc<StdMutex<WorktreeGate>>,
     folder: PathBuf,
+    /// Git removed the folder, so no run can start there again.
+    removed: bool,
+    /// Delivers again what the mark refused, once it is gone.
+    redeliver: Weak<ConversationRunCoordinator>,
 }
 
 impl RemovingWorktree {
-    fn mark(delegation: &Delegation, folder: PathBuf) -> Result<Self, MarkRefused> {
+    fn mark(coordinator: &ConversationRunCoordinator, folder: PathBuf) -> Result<Self, MarkRefused> {
+        let delegation = &coordinator.delegation;
         let mut gate = delegation.worktree_gate();
         if gate.starting.contains_key(&folder) {
             return Err(MarkRefused::Starting);
@@ -504,17 +512,61 @@ impl RemovingWorktree {
         Ok(Self {
             gate: Arc::clone(&delegation.worktree_gate),
             folder,
+            removed: false,
+            redeliver: coordinator.this.clone(),
         })
     }
 }
 
+impl ConversationRunCoordinator {
+    /// How many automatic deliveries marked folders have refused and hold.
+    #[cfg(test)]
+    pub(in crate::server::agents) fn refused_wakes(&self) -> usize {
+        self.delegation
+            .worktree_gate()
+            .refused_wakes
+            .values()
+            .map(Vec::len)
+            .sum()
+    }
+}
+
+impl RemovalMark for RemovingWorktree {
+    fn folder_removed(&mut self) {
+        self.removed = true;
+    }
+}
+
 impl Drop for RemovingWorktree {
+    /// Clears the folder. A removal that kept it, refused or abandoned,
+    /// delivers again the waiting notes whose automatic delivery the mark
+    /// refused, as they would have gone without it.
     fn drop(&mut self) {
-        self.gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .removing
-            .remove(&self.folder);
+        let refused = {
+            let mut gate = self
+                .gate
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            gate.removing.remove(&self.folder);
+            gate.refused_wakes.remove(&self.folder).unwrap_or_default()
+        };
+        if self.removed || refused.is_empty() || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let Some(coordinator) = self.redeliver.upgrade() else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        let refused: Vec<_> = refused
+            .into_iter()
+            .filter(|(conversation, _)| seen.insert(conversation.clone()))
+            .collect();
+        let delivering = Arc::clone(&coordinator);
+        coordinator.spawn_worker(async move {
+            for (conversation, chat) in refused {
+                delivering.deliver_if_idle(&chat, &conversation).await;
+            }
+        });
     }
 }
 
@@ -528,8 +580,25 @@ struct StartingRun<'a> {
 impl<'a> StartingRun<'a> {
     /// Refused while `folder`, the run's working root, is being removed.
     fn begin(delegation: &'a Delegation, folder: &std::path::Path) -> Result<Self, CoreError> {
+        Self::begin_wake(delegation, folder, None)
+    }
+
+    /// [`Self::begin`] for an automatic delivery to `wake`'s conversation,
+    /// which, refused, is recorded under the same lock for the mark to try
+    /// again when it clears.
+    fn begin_wake(
+        delegation: &'a Delegation,
+        folder: &std::path::Path,
+        wake: Option<(&ConversationID, &ChatService)>,
+    ) -> Result<Self, CoreError> {
         let mut gate = delegation.worktree_gate();
         if gate.removing(folder) {
+            if let Some((conversation, chat)) = wake {
+                gate.refused_wakes
+                    .entry(folder.to_owned())
+                    .or_default()
+                    .push((conversation.clone(), chat.clone()));
+            }
             return Err(worktree_removing());
         }
         *gate.starting.entry(folder.to_owned()).or_default() += 1;
@@ -1767,7 +1836,7 @@ impl ConversationRunCoordinator {
         // Marked before the lock goes, so `message_child` refuses this child
         // until the removal answers.
         let folder = PathBuf::from(&root.canonical_path);
-        let removing = match RemovingWorktree::mark(&self.delegation, folder) {
+        let removing = match RemovingWorktree::mark(self, folder) {
             Ok(removing) => removing,
             Err(MarkRefused::Removing) => {
                 return Err(kept(format!(
@@ -2785,8 +2854,13 @@ impl ConversationRunCoordinator {
         let (root, project_id) = Self::run_root(chat, parent).await?;
         // Held from before the delivery is posted until its run is
         // registered, so a removal cannot mark the folder in between: a
-        // refused delivery posts nothing.
-        let _starting = StartingRun::begin(&self.delegation, &root)?;
+        // refused delivery posts nothing. An automatic one is tried again
+        // if the removal keeps the folder.
+        let _starting = StartingRun::begin_wake(
+            &self.delegation,
+            &root,
+            automatic.then_some((parent, chat)),
+        )?;
         let detail = chat.conversation_detail(parent).await?;
         let latest = detail
             .latest_run_page

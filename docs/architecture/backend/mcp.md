@@ -334,7 +334,10 @@ tasks share (2026-12-13).
   start that runs off the dispatcher (`delegate`, `message_child`,
   deliveries, Continue, Send to Parent) is refused in a marked folder, and a
   removal is refused while such a start is under way there; the mark and the
-  starts share one lock (`WorktreeGate`). A user's
+  starts share one lock (`WorktreeGate`). An automatic delivery the mark
+  refuses is recorded with it, and a mark that clears with the folder kept
+  (refused or abandoned) delivers those conversations' waiting notes again,
+  so a removal the dispatcher refuses strands no wake. A user's
   own start runs on the dispatcher, which refuses the removal of a working
   child instead.
   Under the worktree's HEAD lock, held until the folder is gone, the parent's

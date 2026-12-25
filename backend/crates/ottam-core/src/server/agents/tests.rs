@@ -12695,6 +12695,106 @@ async fn a_dropped_removal_caller_keeps_the_folder_marked() {
     assert!(!refused(after.clone()), "{after:?}");
 }
 
+/// A report that reaches another chat in the folder while it is marked
+/// cannot wake that chat then. The removal, which the shared folder
+/// refuses, delivers it once the mark is gone.
+#[tokio::test]
+async fn a_kept_folder_delivers_the_wake_its_mark_refused() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, checkout) = removable_child(&fixture).await;
+    // A chat of the user's own in the child's worktree, which has run and
+    // has delegated a task that has not reported yet.
+    let root = fixture.root(&child).await;
+    let other = fixture
+        .harness
+        .env
+        .chat
+        .create_conversation(
+            WorkingRootSelection::Project {
+                project_id: root.project_id.clone().expect("a project"),
+                source_id: root.source_id.clone().expect("a source"),
+            },
+            Vec::new(),
+            None,
+            Some(ConversationInitialMessage {
+                body: "Look around".to_string(),
+                idempotency_key: format!("key-{}", uuid::Uuid::now_v7()),
+                attachment_ids: Vec::new(),
+            }),
+            None,
+            None,
+        )
+        .await
+        .expect("creates a chat in the worktree");
+    let input = other.initial_input.expect("its message").run_input_id;
+    let other = other.conversation.conversation.conversation_id;
+    let started = fixture
+        .harness
+        .bridge
+        .start_conversation_run(
+            fixture.harness.env.start_params(&other, "codex", None, &input),
+            fixture.harness.env.chat.clone(),
+            checkout,
+            None,
+        )
+        .await
+        .expect("the chat runs");
+    fixture
+        .harness
+        .env
+        .wait_for_terminal(&other, &started.run.run_id)
+        .await;
+    let tools = fixture.harness.bridge.ottam_tools();
+    tools
+        .delegate(
+            crate::orchestration::AgentCaller {
+                conversation_id: other.clone(),
+                session_id: Some(HarnessSessionId::new("other-session")),
+                ..fixture.harness.caller()
+            },
+            DelegateArgs {
+                agent: Some("review-bot".into()),
+                prompt: "pause, then report".into(),
+                ..Default::default()
+            }
+            .command(),
+        )
+        .await
+        .expect("the chat delegates");
+    let runs = fixture.harness.runs_of(&other).await.len();
+    let call = tools.remove_child_worktree(fixture.harness.caller(), child.0.clone());
+    tokio::pin!(call);
+    let queued = tokio::select! {
+        result = &mut call => panic!("the removal answered unhandled: {:?}", result.map(|_| ())),
+        Some(command) = fixture.commands.recv() => command,
+    };
+    // The grandchild reports while the folder is marked.
+    fixture.harness.adapter().pause_release.add_permits(1);
+    let coordinator = Arc::clone(&fixture.harness.bridge.conversation);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while coordinator.refused_wakes() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the mark refuses the chat's wake");
+    fixture.server.handle_worktree_command(queued).await;
+    let removed = call.await;
+    let woken = tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.harness.runs_of(&other).await.len() == runs {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    fixture.harness.bridge.shutdown().await;
+    assert!(
+        matches!(&removed, Err(refusal) if refusal.message.contains("Another conversation")),
+        "{:?}",
+        removed.map(|_| ())
+    );
+    assert!(woken.is_ok(), "the report was not delivered");
+}
+
 /// A removal waiting on the dispatcher holds no delegation lock: a delete
 /// on the dispatcher finishes, and `message_child` is refused rather than
 /// starting the child in a folder being removed.
