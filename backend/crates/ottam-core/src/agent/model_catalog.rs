@@ -177,6 +177,17 @@ pub struct ModelCatalogService {
     probe_slots: tokio::sync::Semaphore,
     harness_slots: Mutex<BTreeMap<String, Arc<tokio::sync::Semaphore>>>,
     deleting: Mutex<BTreeMap<String, usize>>,
+    /// A running adapter's model list that a Model page refresh replaced,
+    /// with that adapter's generation, keyed by agent id. In memory only: a
+    /// restarted Core has no running adapter left to repeat it.
+    superseded_live_models: Mutex<BTreeMap<String, (u64, Vec<AgentModelOption>)>>,
+}
+
+/// An entry's live provenance, held while a refresh's probe runs.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LiveProvenance {
+    models_at_unix: Option<u64>,
+    selects_at_unix: Option<u64>,
 }
 
 /// Each caller owns its fence, including cancellation while waiting for a probe.
@@ -262,6 +273,7 @@ impl ModelCatalogService {
             probe_slots: tokio::sync::Semaphore::new(2),
             harness_slots: Mutex::new(BTreeMap::new()),
             deleting: Mutex::new(BTreeMap::new()),
+            superseded_live_models: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -897,20 +909,93 @@ impl ModelCatalogService {
     /// before it would otherwise outrank the next probe for `CATALOG_TTL`, so
     /// drop the live provenance and let that probe's answer stand.
     pub(crate) fn forget_live_observations(&self, agent_id: &AgentId) {
+        self.take_live_observations(agent_id);
+    }
+
+    /// Drop the live provenance and return it, for a probe that may fail and
+    /// put it back (`restore_live_observations`).
+    fn take_live_observations(&self, agent_id: &AgentId) -> LiveProvenance {
+        let taken = {
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            entries
+                .get_mut(&agent_id.0)
+                .map(|entry| LiveProvenance {
+                    models_at_unix: entry.live_models_at_unix.take(),
+                    selects_at_unix: entry.live_selects_at_unix.take(),
+                })
+                .unwrap_or_default()
+        };
+        if taken != LiveProvenance::default() {
+            self.persist();
+        }
+        taken
+    }
+
+    /// Put back provenance a failed probe took, where nothing live has been
+    /// recorded since: the cached list it kept is still the live one.
+    fn restore_live_observations(&self, agent_id: &AgentId, taken: LiveProvenance) {
         let changed = {
             let mut entries = self
                 .entries
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             entries.get_mut(&agent_id.0).is_some_and(|entry| {
-                let models = entry.live_models_at_unix.take().is_some();
-                let selects = entry.live_selects_at_unix.take().is_some();
-                models || selects
+                let mut changed = false;
+                if entry.live_models_at_unix.is_none() && taken.models_at_unix.is_some() {
+                    entry.live_models_at_unix = taken.models_at_unix;
+                    changed = true;
+                }
+                if entry.live_selects_at_unix.is_none() && taken.selects_at_unix.is_some() {
+                    entry.live_selects_at_unix = taken.selects_at_unix;
+                    changed = true;
+                }
+                changed
             })
         };
         if changed {
             self.persist();
         }
+    }
+
+    /// Mark the running adapter's model list as replaced by a refresh, so
+    /// `engine.list` stops folding it back over the refreshed catalog. Only
+    /// this adapter generation's list: a later session's is news.
+    fn supersede_live_models(&self, agent_id: &AgentId, running: &AdapterStatus) {
+        if running.models.is_empty() || self.models_for(agent_id) == running.models {
+            return;
+        }
+        self.superseded_live_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                agent_id.0.clone(),
+                (running.generation, running.models.clone()),
+            );
+    }
+
+    /// `status` without a model list a refresh has since replaced, so neither
+    /// `record_live` nor the engine summary prefers it over the catalog.
+    pub(crate) fn without_superseded_models(
+        &self,
+        agent_id: &AgentId,
+        mut status: AdapterStatus,
+    ) -> AdapterStatus {
+        let superseded = self
+            .superseded_live_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&agent_id.0)
+            .is_some_and(|(generation, models)| {
+                *generation == status.generation && *models == status.models
+            });
+        if superseded {
+            status.models.clear();
+            status.default_model_id = None;
+        }
+        status
     }
 
     /// Whether any probe ever recorded the agent signed in, whatever adapter
@@ -1131,8 +1216,26 @@ impl ModelCatalogService {
                 )
             })?,
         }
-        self.forget_live_observations(agent_id);
-        self.probe_settled(registry, agent_id).await
+        // The running adapter's list, which the probe's answer is about to
+        // replace.
+        let running = registry
+            .cached_status(agent_id)
+            .await
+            .ok()
+            .filter(|status| status.lifecycle == AdapterLifecycleState::Ready);
+        let provenance = self.take_live_observations(agent_id);
+        let outcome = self.probe_settled(registry, agent_id).await;
+        match &outcome {
+            Ok(None) => {
+                if let Some(running) = running {
+                    self.supersede_live_models(agent_id, &running);
+                }
+            }
+            // No new list was recorded, so what the probe kept is still the
+            // live answer and keeps its standing.
+            Ok(Some(_)) | Err(_) => self.restore_live_observations(agent_id, provenance),
+        }
+        outcome
     }
 
     fn recorded_auth_state(&self, agent_id: &AgentId) -> Option<HarnessAuthState> {
@@ -3100,6 +3203,70 @@ mod tests {
                 catalog.models_for(&id),
                 vec![option("sonnet"), option("opus")]
             );
+        }
+
+        /// A refresh that fails keeps the cached list's live standing, so a
+        /// later probe cannot replace it inside its TTL.
+        #[tokio::test]
+        async fn a_failed_refresh_keeps_live_provenance() {
+            let mut factory = FakeProbeFactory::with_models(vec![option("opus")]);
+            factory.fail_start = true;
+            let registry = registry(Arc::new(factory));
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            let definition = definition();
+            let id = definition.agent_id.clone();
+            catalog.record_live(&definition, &live_status(vec![option("sonnet")]));
+            let live_at = |catalog: &ModelCatalogService| {
+                catalog.entries.lock().unwrap()[&id.0].live_models_at_unix
+            };
+            let before = live_at(&catalog);
+            assert!(before.is_some());
+
+            catalog
+                .refresh_now(&registry, &id)
+                .await
+                .expect_err("the probe fails to start");
+
+            assert_eq!(live_at(&catalog), before);
+            assert_eq!(catalog.models_for(&id), vec![option("sonnet")]);
+        }
+
+        /// The running adapter's list that a refresh replaced is not folded
+        /// back by `engine.list`; a later generation's list is.
+        #[tokio::test]
+        async fn a_refreshed_list_outranks_the_running_adapter_it_replaced() {
+            let factory = Arc::new(FakeProbeFactory::with_models(vec![
+                option("sonnet"),
+                option("opus"),
+            ]));
+            let registry = registry(Arc::clone(&factory));
+            let catalog = Arc::new(ModelCatalogService::load(None));
+            let definition = definition();
+            let id = definition.agent_id.clone();
+            let running = live_status(vec![option("sonnet")]);
+            catalog.record_live(&definition, &running);
+
+            catalog
+                .refresh_now(&registry, &id)
+                .await
+                .expect("the refresh succeeds");
+            // What `reprobe` does with the adapter running at refresh time.
+            catalog.supersede_live_models(&id, &running);
+
+            let listed = catalog.without_superseded_models(&id, running.clone());
+            assert!(listed.models.is_empty());
+            catalog.record_live(&definition, &listed);
+            assert_eq!(
+                catalog.models_for(&id),
+                vec![option("sonnet"), option("opus")]
+            );
+
+            let mut restarted = running.clone();
+            restarted.generation += 1;
+            let listed = catalog.without_superseded_models(&id, restarted);
+            assert_eq!(listed.models, vec![option("sonnet")]);
+            catalog.record_live(&definition, &listed);
+            assert_eq!(catalog.models_for(&id), vec![option("sonnet")]);
         }
 
         /// Refresh never reaches the network for an adapter that is not

@@ -304,7 +304,10 @@ a `session/new` in the same adapter generation, keeping that one's thought
 defaults. Probes follow use, never a sweep of registered homes: a sign-in,
 Recheck, install verification, the Model page's refresh
 (`engine.refreshModels`, which ignores freshness and drops live provenance
-like Recheck, but never probes an adapter not yet installed), or
+like Recheck, but never probes an adapter not yet installed; a probe that
+records no list puts the provenance back, and one that does outranks the
+list the running adapter generation advertised, which `engine.list` stops
+folding back), or
 `engine.prepare` for the engine the composer will send to (picked or
 defaulted), so an agent adopted from a CLI setup knows its models and image
 support before its first message.
