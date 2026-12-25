@@ -331,8 +331,8 @@ stopped while the home's sign-in refresh lock is held, and counts as a live
 child for Quit; one per home waits at a time. Recheck on a CLI setup re-probes
 whatever the catalog's age, since one already signed in never signs in
 through Ottam and its own terminal can change what it offers.
-ACP's unstable `session/options` replaces the probe for an agent that
-advertises `sessionCapabilities.options`.
+Core doesn't use ACP's `session/options` yet (stable since schema 1.26), so
+the probe runs even for an agent that advertises `sessionCapabilities.options`.
 
 ## Runtime Probe Budget
 

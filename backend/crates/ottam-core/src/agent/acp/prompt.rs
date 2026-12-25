@@ -8,7 +8,7 @@
 //! sends the prompt through these types and reads `usage` itself.
 
 use agent_client_protocol::v1::schema::{PromptRequest, StopReason};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize, agent_client_protocol::JsonRpcRequest)]
@@ -43,19 +43,24 @@ impl PromptAnswer {
 }
 
 /// The answer's `usage`, in the shape schema 1.25 defined it: input and output
-/// are required, and their sum need not equal the total.
+/// are required, and their sum need not equal the total. As there, a malformed
+/// optional count is dropped rather than failing the whole object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AnswerUsage {
     pub(super) total_tokens: u64,
     pub(super) input_tokens: u64,
     pub(super) output_tokens: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count_or_none")]
     pub(super) thought_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count_or_none")]
     pub(super) cached_read_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count_or_none")]
     pub(super) cached_write_tokens: Option<u64>,
+}
+
+fn count_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|value| value.as_u64()))
 }
 
 #[cfg(test)]
@@ -84,5 +89,31 @@ mod tests {
         .unwrap();
         assert_eq!(answer.stop_reason, StopReason::EndTurn);
         assert_eq!(answer.usage(), None);
+    }
+
+    #[test]
+    fn a_malformed_optional_count_keeps_the_rest_of_the_usage() {
+        let answer: PromptAnswer = serde_json::from_value(serde_json::json!({
+            "stopReason": "end_turn",
+            "usage": {
+                "totalTokens": 1_500,
+                "inputTokens": 1_200,
+                "outputTokens": 300,
+                "thoughtTokens": "n/a",
+                "cachedReadTokens": 40,
+            },
+        }))
+        .unwrap();
+        assert_eq!(
+            answer.usage(),
+            Some(AnswerUsage {
+                total_tokens: 1_500,
+                input_tokens: 1_200,
+                output_tokens: 300,
+                thought_tokens: None,
+                cached_read_tokens: Some(40),
+                cached_write_tokens: None,
+            })
+        );
     }
 }

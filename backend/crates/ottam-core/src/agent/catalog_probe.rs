@@ -19,9 +19,9 @@
 //! user's credentials, so it is never stopped while that home's sign-in
 //! refresh is held; and it runs the user's own settings and hooks.
 //!
-//! ACP's unstable `session/options` answers the same question without a
-//! session. Once an agent advertises `sessionCapabilities.options`, it should
-//! replace this probe for that agent.
+//! ACP's `session/options` (stable since schema 1.26) answers the same
+//! question without a session. Core doesn't use it yet, so the probe runs even
+//! for an agent that advertises `sessionCapabilities.options`.
 
 use super::registry::AgentRegistry;
 use super::ProviderFeatures;

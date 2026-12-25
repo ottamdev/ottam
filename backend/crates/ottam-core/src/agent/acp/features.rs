@@ -533,6 +533,8 @@ impl AcpFeature {
                 feature: "unstable_session_cursors",
                 enabled: false,
             },
+            // v2 only since schema 1.26: the feature adds nothing to the v1
+            // client core runs, so turning it on cannot support this row.
             Self::SessionRewind => Unstable {
                 feature: "unstable_session_rewind",
                 enabled: false,
@@ -984,6 +986,9 @@ mod tests {
         assert!(capabilities.pointer("/session/promptSuggestions").is_none());
         assert!(capabilities.pointer("/session/cursors").is_none());
         assert!(capabilities.pointer("/session/rewind").is_none());
+        // codex-acp drops the prompt answer's `usage`, which turn usage reads
+        // (`prompt.rs`), for a client that advertises this.
+        assert!(capabilities.pointer("/session/tokenUsage").is_none());
         // Opt-in update families the adapters gate on these flags: absent,
         // so both keep their pre-RFD text fallbacks.
         assert!(capabilities.pointer("/session/compaction").is_none());
