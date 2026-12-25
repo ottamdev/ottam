@@ -231,5 +231,5 @@ log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
   `docs/architecture/backend/acp.md`); find it with
   `rg 'Unhandled agent traffic' .build/run-app/*/logs ~/.ottam/logs`. To see
   the raw ACP wire for a bounded local session, run
-  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
+  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,ottam_git=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
   then delete those logs.

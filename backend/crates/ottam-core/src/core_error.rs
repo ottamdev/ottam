@@ -60,8 +60,8 @@ impl fmt::Display for CoreError {
     }
 }
 
-/// Git failures keep the kinds clients already match on; every one is
-/// recoverable, since none changes the repository.
+/// Git failures keep the kinds clients already match on, and every one stays
+/// `recoverable: true`, as clients have always seen it.
 impl From<ottam_git::GitError> for CoreError {
     fn from(error: ottam_git::GitError) -> Self {
         use ottam_git::GitErrorKind as Kind;

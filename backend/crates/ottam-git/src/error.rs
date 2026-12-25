@@ -1,8 +1,8 @@
 use std::fmt;
 
-/// Why a Git operation failed. Every failure leaves the repository as it was,
-/// so a caller may retry or report it; the caller names each kind on its own
-/// boundary.
+/// Why a Git operation failed. A failure does not promise the repository is
+/// as it was: a failing hook can leave a checkout registered, which the caller
+/// cleans up. The caller names each kind on its own boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitErrorKind {
     /// `git` could not be started, waited for, or its output collected.
