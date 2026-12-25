@@ -931,12 +931,13 @@ mod tests {
         let fixtures: Vec<Value> =
             serde_json::from_str(include_str!("../fixtures/session-signals.json")).unwrap();
         let failure = crate::agent::metadata::session_signal(&fixtures[5]);
-        let response: agent_client_protocol::v1::schema::PromptResponse = serde_json::from_value(
+        // Decoded as `observed_prompt` decodes a real answer.
+        let answer: super::super::prompt::PromptAnswer = serde_json::from_value(
             serde_json::json!({"stopReason":"end_turn","_meta":fixtures[5]["_meta"]}),
         )
         .unwrap();
         assert_eq!(
-            crate::agent::metadata::session_signal(&to_json(&response)),
+            crate::agent::metadata::session_signal(&serde_json::json!({"_meta": answer.meta})),
             failure
         );
         let error = map_observed_prompt((StopReason::EndTurn, failure.clone())).unwrap_err();
