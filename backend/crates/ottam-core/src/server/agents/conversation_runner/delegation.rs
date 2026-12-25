@@ -2277,12 +2277,33 @@ impl ConversationRunCoordinator {
         } else {
             Vec::new()
         };
-        let prefix = (!notes.is_empty()).then(|| {
+        // A retried delivery's text has the notes it carried already; the
+        // retry carries them again, but writes only the others ahead of it.
+        // Matched by the ids the delivery recorded, never by text: a new
+        // note can read like part of an old one.
+        let delivered = if notes.is_empty() {
+            None
+        } else {
+            chat.note_delivery_carried(&conversation, &params.run_input_id)
+                .await
+                .ok()
+                .flatten()
+        };
+        let unwritten = notes
+            .iter()
+            .filter(|waiting| {
+                delivered
+                    .as_ref()
+                    .is_none_or(|carried| !carried.contains(&waiting.message_id))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let prefix = (!unwritten.is_empty()).then(|| {
             format!(
                 "[Ottam] {}, since your last turn:\n\n{}\n\n\
                  [End of those. The user's message follows.]\n\n",
-                Self::notes_heading(&notes),
-                Self::reports(&notes)
+                Self::notes_heading(&unwritten),
+                Self::reports(&unwritten)
             )
         });
         // A child's turn that carries its parent's message answers the
@@ -2756,7 +2777,7 @@ impl ConversationRunCoordinator {
             Self::reports(&notes),
             self.status_block(chat, parent).await
         );
-        let input = chat.post_note_delivery(parent, body).await?;
+        let input = chat.post_note_delivery(parent, body, &notes).await?;
         let carried = self.carry_notes(chat, &input.run_input_id, &notes).await;
         let started = self
             .start_run(

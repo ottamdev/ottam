@@ -9936,6 +9936,196 @@ async fn an_uncertain_send_holds_a_deferred_report_too() {
     assert!(waiting[0].note.waits_for_user, "{waiting:#?}");
 }
 
+/// A retry of a refused delivery sends its text again, so it writes no
+/// second copy of the notes that text already holds.
+#[tokio::test]
+async fn a_retried_delivery_sends_each_note_once() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    assert!(harness.wait_for_notes(1).await[0].waits_for_user);
+
+    harness
+        .adapter()
+        .refresh_busy_prompts
+        .store(1, Ordering::Relaxed);
+    let refused = harness
+        .bridge
+        .continue_delegation(&harness.env.chat, &parent)
+        .await
+        .expect("continues")
+        .run
+        .expect("delivers");
+    let refused = harness
+        .env
+        .wait_for_terminal(&parent, &refused.run_id)
+        .await;
+    assert_eq!(refused.status, ConversationRunStatus::Failed);
+    let failed = harness
+        .env
+        .chat
+        .list_run_inputs(&parent, Some(100), None)
+        .await
+        .expect("reads inputs")
+        .run_inputs
+        .into_iter()
+        .find(|input| input.status == RunInputStatus::Failed)
+        .expect("the delivery's input")
+        .run_input_id;
+    assert_eq!(harness.wait_for_notes(1).await.len(), 1);
+
+    let (_, retry) = harness
+        .env
+        .chat
+        .resolve_run_input_delivery(
+            &parent,
+            &failed,
+            ottam_protocol::RunInputDeliveryResolution::Retry {
+                idempotency_key: "retry-delivery".into(),
+            },
+        )
+        .await
+        .expect("retries");
+    let retry = retry.expect("a retry input");
+    let started = harness
+        .bridge
+        .start_conversation_run(
+            harness
+                .env
+                .start_params(&parent, "codex", None, &retry.run_input_id),
+            harness.env.chat.clone(),
+            harness.root.clone(),
+            None,
+        )
+        .await
+        .expect("the retry starts");
+    harness
+        .env
+        .wait_for_terminal(&parent, &started.run.run_id)
+        .await;
+    let prompts = harness.adapter().recorded_prompts();
+    harness.bridge.shutdown().await;
+    let heading = format!("(conversation {})", child.0);
+    let copies = |prompt: &String| prompt.matches(&heading).count();
+    let (sent, earlier) = prompts.split_last().expect("the retry's prompt");
+    let first = earlier
+        .iter()
+        .rfind(|prompt| prompt.contains(&heading))
+        .expect("the refused prompt");
+    assert_eq!(copies(sent), copies(first), "{sent}");
+}
+
+/// A retried delivery knows its notes by id, not by text: a note that came
+/// after it and reads like part of one it holds is still written.
+#[tokio::test]
+async fn a_retried_delivery_writes_a_later_note_that_reads_like_one_it_holds() {
+    let harness = delegation_harness().await;
+    let parent = harness.conversation_id.clone();
+    harness.delegate("hold").await.expect("delegates");
+    let child = harness.child_ids().await.remove(0);
+    harness
+        .bridge
+        .conversation
+        .stop_children(&harness.env.chat, &parent)
+        .await;
+    harness.wait_for_notes(1).await;
+    let message = |text: &str| ottam_protocol::DelegationNote {
+        child_conversation_id: child.clone(),
+        child_name: "review-bot".into(),
+        kind: ottam_protocol::DelegationNoteKind::ChildMessage,
+        state: ottam_protocol::DelegationNoteState::Completed,
+        excerpt: text.into(),
+        waits_for_user: true,
+        deferred: false,
+        run_id: None,
+        stop_cause: None,
+    };
+    let post = |text: &'static str| {
+        let note = message(text);
+        let chat = harness.env.chat.clone();
+        let parent = parent.clone();
+        async move {
+            chat.post_note(&parent, &note, text.into(), false)
+                .await
+                .expect("posts");
+        }
+    };
+    post("Do not deploy until QA signs off.").await;
+
+    harness
+        .adapter()
+        .refresh_busy_prompts
+        .store(1, Ordering::Relaxed);
+    let refused = harness
+        .bridge
+        .continue_delegation(&harness.env.chat, &parent)
+        .await
+        .expect("continues")
+        .run
+        .expect("delivers");
+    harness
+        .env
+        .wait_for_terminal(&parent, &refused.run_id)
+        .await;
+    let failed = harness
+        .env
+        .chat
+        .list_run_inputs(&parent, Some(100), None)
+        .await
+        .expect("reads inputs")
+        .run_inputs
+        .into_iter()
+        .find(|input| input.status == RunInputStatus::Failed)
+        .expect("the delivery's input")
+        .run_input_id;
+    post("Do not deploy").await;
+
+    let (_, retry) = harness
+        .env
+        .chat
+        .resolve_run_input_delivery(
+            &parent,
+            &failed,
+            ottam_protocol::RunInputDeliveryResolution::Retry {
+                idempotency_key: "retry-delivery".into(),
+            },
+        )
+        .await
+        .expect("retries");
+    let retry = retry.expect("a retry input");
+    let started = harness
+        .bridge
+        .start_conversation_run(
+            harness
+                .env
+                .start_params(&parent, "codex", None, &retry.run_input_id),
+            harness.env.chat.clone(),
+            harness.root.clone(),
+            None,
+        )
+        .await
+        .expect("the retry starts");
+    harness
+        .env
+        .wait_for_terminal(&parent, &started.run.run_id)
+        .await;
+    let sent = harness
+        .adapter()
+        .recorded_prompts()
+        .last()
+        .cloned()
+        .expect("the retry's prompt");
+    harness.bridge.shutdown().await;
+    // Once in the delivery's text, once for the later note.
+    assert_eq!(sent.matches("Do not deploy").count(), 2, "{sent}");
+}
+
 /// A repeat start of a running input carries nothing: a report that
 /// arrived during the first run still reaches a prompt, even when the first
 /// run ends while the repeat is starting.

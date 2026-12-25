@@ -2,19 +2,19 @@
 //! starts a child, and the notes children leave in their parent. The run
 //! side lives in `server/agents/delegation.rs`.
 
-use super::ids::{parse_conversation_id, parse_run_id};
+use super::ids::{parse_conversation_id, parse_input_id, parse_run_id};
 use super::ChatService;
 use crate::core_error::CoreError;
 use crate::storage::error::StorageError;
-use crate::storage::models::{ConversationId, ConversationMessageId, MessageRole};
+use crate::storage::models::{ConversationId, ConversationMessageId, MessageRole, MessageSource};
 use crate::storage::repositories::{ConversationRepository, DelegationLink};
 use chrono::Utc;
 use diesel::sqlite::SqliteConnection;
 use ottam_protocol::{
     ConversationID, ConversationListTranscriptParams, ConversationMessageID,
     ConversationReadTranscriptBodyParams, ConversationRunID, ConversationRunInput,
-    ConversationRunStatus, ConversationTranscriptItem, DelegationActivity, DelegationNote,
-    DelegationTask, TranscriptItemKind,
+    ConversationRunInputID, ConversationRunStatus, ConversationTranscriptItem, DelegationActivity,
+    DelegationNote, DelegationTask, TranscriptItemKind,
 };
 
 /// A delegated child, as its parent lists it.
@@ -65,6 +65,14 @@ pub(in crate::server) enum PutBack {
     /// Its prompt may have been taken: every note waits for the user,
     /// deferred reports too, so no wake carries one again on its own.
     AllHeld,
+}
+
+/// A note delivery's delegation record, in its message's `note_json`: the
+/// notes its text holds.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CarriedNotes {
+    carried_notes: Vec<ConversationMessageID>,
 }
 
 /// A note no prompt has carried yet.
@@ -236,16 +244,25 @@ impl ChatService {
     }
 
     /// The prompt that delivers waiting notes, as a pending input of a
-    /// message the transcript does not show.
+    /// message the transcript does not show. It records which notes its
+    /// text holds, `carried`, for a retry of it.
     pub(in crate::server) async fn post_note_delivery(
         &self,
         parent: &ConversationID,
         body: String,
+        carried: &[WaitingNote],
     ) -> Result<ConversationRunInput, CoreError> {
         let publish = parent.clone();
         let workspace_id = self.workspace()?;
         let conversation_id = parse_conversation_id(parent)?;
         let idempotency_key = uuid::Uuid::now_v7().to_string();
+        let carried_json = serde_json::to_string(&CarriedNotes {
+            carried_notes: carried
+                .iter()
+                .map(|waiting| waiting.message_id.clone())
+                .collect(),
+        })
+        .map_err(|error| CoreError::new("noteDeliveryRecord", error.to_string()))?;
         let record = self
             .database
             .run_transcript(
@@ -258,6 +275,7 @@ impl ChatService {
                         &workspace_id,
                         &conversation_id,
                         &body,
+                        &carried_json,
                         &idempotency_key,
                         position,
                         Utc::now(),
@@ -269,6 +287,35 @@ impl ChatService {
             .admitted(&publish, record.message.position)?;
         self.publish_transcript_boundary(&publish).await;
         Ok(super::wire::input_to_wire(record.input))
+    }
+
+    /// The notes `input`'s message holds when it is a note delivery, as a
+    /// retry of one is, by their message ids. `None` for any other message,
+    /// and for a delivery with no readable record.
+    pub(in crate::server) async fn note_delivery_carried(
+        &self,
+        conversation: &ConversationID,
+        input: &ConversationRunInputID,
+    ) -> Result<Option<Vec<ConversationMessageID>>, CoreError> {
+        let conversation_id = parse_conversation_id(conversation)?;
+        let input_id = parse_input_id(input)?;
+        self.database
+            .run("conversation.noteDeliveryCarried", move |connection| {
+                let input =
+                    ConversationRepository::get_input(connection, &conversation_id, &input_id)?;
+                let message = ConversationRepository::get_message(
+                    connection,
+                    &conversation_id,
+                    &input.message_id,
+                )?;
+                Ok((message.source == MessageSource::NoteDelivery)
+                    .then_some(message.note_json.as_deref())
+                    .flatten()
+                    .and_then(|json| serde_json::from_str::<CarriedNotes>(json).ok())
+                    .map(|record| record.carried_notes))
+            })
+            .await
+            .map_err(CoreError::from)
     }
 
     pub(in crate::server) async fn waiting_notes(

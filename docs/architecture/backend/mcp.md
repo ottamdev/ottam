@@ -375,7 +375,11 @@ to Parent still sends it. Whether the prompt reached the agent is the
 harness's delivery outcome: `Refused` or `Unsupported` puts the notes back,
 `Delivered` or `Detached` keeps them delivered, and `Uncertain` puts them all
 back held, a deferred report too, so no wake carries one again on its own;
-the user may see one twice rather than lose it (decided 2026-12-22). After relaunch,
+the user may see one twice rather than lose it (decided 2026-12-22). A retry
+of a delivery resends its text, so it carries the notes that text holds
+without writing them ahead of it again. It knows them by the note ids the
+delivery message records (its `note_json`), never by matching text, since
+a later note can read like part of an earlier one. After relaunch,
 waiting notes wait for Continue or the user. A reply that is only
 `::ottam-ack{}`
 (`DELEGATION_ACK_DIRECTIVE`) shows nothing and the history tools omit it.
