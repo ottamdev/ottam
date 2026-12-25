@@ -1048,7 +1048,7 @@ mod tests {
             "{codex:?}"
         );
 
-        let opencode = recorded_models(include_str!("../fixtures/opencode-2.6.4.json"));
+        let opencode = recorded_models(include_str!("../fixtures/opencode-2.6.7.json"));
         assert!(
             opencode.iter().all(|model| model.recommended_thought_level_id.is_none()),
             "{opencode:?}"

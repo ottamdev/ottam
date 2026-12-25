@@ -2817,17 +2817,17 @@ fn test_binary_definition() -> Option<AgentDefinition> {
 /// OpenCode v2 ships as Bun-compiled executables inside npm platform
 /// tarballs; there are no GitHub release assets for v2. The digests are
 /// sha256 of each tarball, cross-checked against npm's sha512 integrity.
-const OPENCODE_VERSION: &str = "2.6.4";
+const OPENCODE_VERSION: &str = "2.6.7";
 const OPENCODE_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
         "aarch64",
-        "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.6.4.tgz",
-        "7845b16c3d3803c6146ca16eaf0b09c1d01f4bb31b777c36647c9fee169df61e",
+        "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.6.7.tgz",
+        "bf2b1383856fdc248da80b46602680db66fd9f6dc65dc72b74f397792b5daddd",
     ),
     (
         "x86_64",
-        "https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.6.4.tgz",
-        "4478ca6a079745916060d53c2c24ea04d13fea49317fb49ad38df76682f04684",
+        "https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.6.7.tgz",
+        "4e0bee2af3853ca4541ec154398deb5174846bde99f14c5359fe73430ddbeb32",
     ),
 ];
 

@@ -769,15 +769,15 @@ mod tests {
     #[test]
     fn the_recorded_session_threads_each_child_and_its_resumed_run() {
         let frames: Vec<Value> =
-            serde_json::from_str(include_str!("../fixtures/opencode-2.6.4.json")).unwrap();
+            serde_json::from_str(include_str!("../fixtures/opencode-2.6.7.json")).unwrap();
         let children = ChildSessions::new(TAGS);
         let out = replay(&children, &frames);
-        let root = "ses_d7183bddeffeRXTtaiAT9tkUkW";
-        let a = "ses_d7183a15dffenJo6tRNxY2CeIA";
-        let b = "ses_d7183a15cffeQKbOvPY0nt7N3z";
+        let root = "ses_d5478bb40ffefdam29ZbdrFa16";
+        let a = "ses_d54789780ffetr3IwkBO4wpT1G";
+        let b = "ses_d54789780ffdLXpNj2HjBKgSyq";
         let b2 = format!("{b}:generation:2");
-        let story_root = "ses_d71812760ffeDWmkDCX3AW5wVH";
-        let story = "ses_d71810e2affd4YC4Ld3eomRwQp";
+        let story_root = "ses_d5476125cffez9sc2HrHPr3ljE";
+        let story = "ses_d5475f6fbffeCpQS4BiUeARjvV";
         let announced: Vec<_> = out
             .iter()
             .filter_map(|(session, update)| match update {
@@ -813,8 +813,8 @@ mod tests {
         assert_eq!(
             ended(&out),
             [
-                (b.to_owned(), SubagentThreadState::Completed),
                 (a.to_owned(), SubagentThreadState::Completed),
+                (b.to_owned(), SubagentThreadState::Completed),
                 (b2.clone(), SubagentThreadState::Completed),
                 (story.to_owned(), SubagentThreadState::Completed),
             ]
@@ -842,8 +842,8 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(calls(b), ["read", "shell"]);
-        assert_eq!(calls(&b2), ["shell"]);
+        assert_eq!(calls(b), ["glob", "glob", "read"]);
+        assert_eq!(calls(&b2), ["shell", "shell"]);
         // The parent's own text stays on the root.
         assert!(out.iter().any(|(session, update)| session.0 == root
             && matches!(update, HarnessUpdateKind::AgentMessageChunk(..))));
