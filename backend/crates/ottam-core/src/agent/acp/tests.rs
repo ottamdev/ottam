@@ -1,4 +1,3 @@
-use super::super::types::*;
 use super::actor::{
     map_and_record_auth_error, run_command_loop, send_ready, AcpCommandConnection, AdapterBackend,
     AdapterCommand, BackendContext, BackendReady, CommandNewSessionResponse, SharedState,
@@ -8,6 +7,7 @@ use super::adapter::AcpHarnessAdapter;
 use super::features::AcpFeature;
 use super::session_config::SessionConfigSetter;
 use super::steering::{steering_capability, SteerOutcome, SteerResponse};
+use crate::agent::*;
 use agent_client_protocol::v1::schema::{
     ContentBlock, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
     SetSessionConfigOptionRequest, StopReason,
@@ -1563,12 +1563,16 @@ fn cancellation_only_notifies_for_a_live_prompting_session() {
     shared.begin_prompt(&session_id).expect("begin prompt");
     assert!(shared.is_prompting(&session_id).expect("prompting session"));
     shared.mark_sessions_dead("adapter exited");
+    let dead = shared.is_prompting(&session_id).expect_err("dead session");
+    assert_eq!(dead.kind, HarnessErrorKind::AdapterDead);
+    // A local check: nothing went on the wire.
+    assert_eq!(dead.delivery, crate::agent::Delivery::Refused);
     assert_eq!(
         shared
-            .is_prompting(&session_id)
+            .begin_prompt(&session_id)
             .expect_err("dead session")
-            .kind,
-        HarnessErrorKind::AdapterDead
+            .delivery,
+        crate::agent::Delivery::Refused
     );
     assert_eq!(
         shared
@@ -2087,7 +2091,7 @@ fn background_children_shared() -> Arc<SharedState> {
         update_sequences: Mutex::new(BTreeMap::new()),
         announced_commands: Mutex::new(BTreeMap::new()),
         child_sessions: Some(super::child_sessions::ChildSessions::new(
-            super::super::types::ChildSessionTags {
+            crate::agent::ChildSessionTags {
                 meta_key: "opencode/child-session",
                 control_tool: "subagent",
                 name: "description",
@@ -2885,10 +2889,12 @@ async fn unexpected_backend_exit_fails_prompt_and_marks_sessions_dead() {
         .await
         .expect("new session");
     let error = adapter
-        .prompt(session_id, HarnessPrompt::text("exit_clean"))
+        .prompt(session_id.clone(), HarnessPrompt::text("exit_clean"))
         .await
         .expect_err("prompt should fail when backend exits");
     assert_eq!(error.kind, HarnessErrorKind::AdapterExited);
+    // The prompt was on the wire when the agent went away.
+    assert_eq!(error.delivery, crate::agent::Delivery::Uncertain);
 
     let mut status = adapter.status();
     while status.borrow().lifecycle != AdapterLifecycleState::Dead {
@@ -2898,6 +2904,13 @@ async fn unexpected_backend_exit_fails_prompt_and_marks_sessions_dead() {
         .sessions()
         .iter()
         .all(|session| session.state == HarnessSessionState::Dead));
+    // A prompt for the dead adapter is never queued, so it is refused.
+    let late = adapter
+        .prompt(session_id, HarnessPrompt::text("late"))
+        .await
+        .expect_err("dead adapter");
+    assert_eq!(late.kind, HarnessErrorKind::AdapterDead);
+    assert_eq!(late.delivery, crate::agent::Delivery::Refused);
 }
 
 #[tokio::test]
@@ -3034,8 +3047,8 @@ async fn shutdown_forcibly_closes_a_backend_that_acks_but_does_not_exit() {
 fn test_definition() -> AgentDefinition {
     let definition = AgentDefinition::for_test("fake");
     AgentDefinition {
-        terminal_login_reveal: super::super::types::TerminalLoginReveal::WhenStuck,
-        launch: super::super::types::AgentLaunchSpec {
+        terminal_login_reveal: crate::agent::TerminalLoginReveal::WhenStuck,
+        launch: crate::agent::AgentLaunchSpec {
             command: "fake".to_string(),
             ..definition.launch.clone()
         },
@@ -4109,8 +4122,8 @@ async fn an_agent_that_advertised_steering_it_lacks_is_demoted_once() {
             .status()
             .capabilities
             .agent_advertises
-            .get(&AcpFeature::SessionSteering),
-        Some(&false)
+            .get(&AcpFeature::SessionSteering.wire_name()),
+        Some(false)
     );
 
     connection.prompt_release.notify_one();

@@ -33,7 +33,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::registry::AgentRegistry;
-use super::types::{
+use crate::agent::{
     AgentDefinition, HarnessAdapter, HarnessAuthMethod, HarnessAuthMethodKind, HarnessError,
     HarnessErrorKind, SignInProof, SignInScope, TerminalLoginReveal,
 };
@@ -253,7 +253,7 @@ impl AgentSignInService {
             return Ok(existing);
         }
 
-        let agent_id = super::types::AgentId(params.agent_id.0.clone());
+        let agent_id = crate::agent::AgentId(params.agent_id.0.clone());
         // Validate before retaining a lock entry, so invalid wire ids cannot
         // grow the per-agent lock table. An existing CLI home signs in too: the
         // login is the CLI's own, run with that home's variables, so it writes
@@ -410,7 +410,7 @@ impl AgentSignInService {
     /// back to the app home, which is only ever a working directory.
     fn terminal_root(
         &self,
-        agent_id: &super::types::AgentId,
+        agent_id: &crate::agent::AgentId,
         workspace_id: Option<WorkspaceID>,
     ) -> AuthTerminalRoot {
         match workspace_id {
@@ -864,7 +864,7 @@ async fn supervise_terminal_login(
         // next prompt fails exactly as before.
         TerminalOutcome::Exited(Some(0)) | TerminalOutcome::Finished => {
             terminals.close(&session.session_id);
-            let agent = super::types::AgentId(agent_id.0.clone());
+            let agent = crate::agent::AgentId(agent_id.0.clone());
             match registry.restart(&agent).await {
                 Ok(_) => {
                     registry.note_signed_in(&agent);
@@ -1491,7 +1491,12 @@ mod tests {
     }
 
     impl AdapterFactory for FakeAuthFactory {
-        fn create(&self, definition: AgentDefinition, generation: u64) -> Arc<dyn HarnessAdapter> {
+        fn create(
+            &self,
+            definition: AgentDefinition,
+            generation: u64,
+            _services: crate::agent::AdapterServices,
+        ) -> Arc<dyn HarnessAdapter> {
             let adapter = Arc::new(FakeAuthAdapter::new(
                 definition,
                 generation,

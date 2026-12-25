@@ -548,11 +548,13 @@ impl ConversationRunCoordinator {
                 .await
                 {
                     Ok(Ok(())) => {}
-                    // Nothing left to stop.
+                    // Nothing left to stop, or a harness that does no work
+                    // outside a turn.
                     Ok(Err(error))
                         if matches!(
                             error.kind,
-                            HarnessErrorKind::SessionNotFound
+                            HarnessErrorKind::Unsupported
+                                | HarnessErrorKind::SessionNotFound
                                 | HarnessErrorKind::AdapterDead
                                 | HarnessErrorKind::AdapterExited
                                 | HarnessErrorKind::NotRunning

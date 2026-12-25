@@ -8,6 +8,7 @@ pub mod git;
 pub mod logging;
 mod mcp;
 pub mod net;
+mod orchestration;
 pub mod server;
 pub mod storage;
 pub mod terminal;

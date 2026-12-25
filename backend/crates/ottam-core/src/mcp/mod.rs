@@ -27,13 +27,15 @@ pub(crate) use computer::{
 };
 pub(crate) use computer_use_target::{app_for_pid, Targets as ComputerTargets};
 pub(crate) use config::McpServers;
-pub(crate) use ottam::{OttamTools, DelegateRequest, DelegationTargets};
+#[cfg(test)]
+pub(crate) use ottam::agent_caller;
 pub(crate) use oauth::redirect_port;
 pub(crate) use proxy::{McpProxy, McpSessions};
 pub(crate) use runtime::{McpNotice, McpNoticeSink, McpRuntime};
 pub(crate) use secrets::default_secret_store;
 pub(crate) use service::{McpService, SessionGrant};
-pub(crate) use tokens::McpCaller;
+#[cfg(test)]
+pub(crate) use tokens::{BoundSession, McpCaller};
 pub(crate) use tokens::{McpGrant, McpTokens};
 
 use crate::agent::{HarnessAdapter, McpServerEntry};

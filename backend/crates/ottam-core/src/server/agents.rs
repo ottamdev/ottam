@@ -2,9 +2,10 @@ use super::client_link::ClientLink;
 use super::deferred::{DeferredLane, DeferredResponseTasks};
 use super::outbound::{ConnectionId, OutboundSink};
 use crate::agent::{
-    AgentDefinition, AgentId, AgentInstallService, AgentRegistry, AgentSignInService,
-    AuthEventSink, AuthTerminalHost, HarnessAuthState, HarnessError, HarnessErrorKind,
-    HarnessPermissionBroker, ModelCatalogService, RuntimeInstallService, SignedInSink,
+    AdapterServices, AgentDefinition, AgentId, AgentInstallService, AgentRegistry,
+    AgentSignInService, AuthEventSink, AuthTerminalHost, CoreAdapterFactory, HarnessAuthState,
+    HarnessError, HarnessErrorKind, HarnessPermissionBroker, ModelCatalogService,
+    RuntimeInstallService, SignedInSink,
 };
 use crate::core_error::CoreError;
 
@@ -82,7 +83,13 @@ impl AgentRuntimeBridge {
         ));
         let permission_control = permission_broker.clone();
         let broker: Arc<dyn HarnessPermissionBroker> = permission_broker.clone();
-        let registry = Arc::new(AgentRegistry::built_in_with_permission_broker(broker));
+        // Core chooses the harness providers; the registry only sees the factory.
+        let registry = Arc::new(AgentRegistry::built_in(
+            Arc::new(CoreAdapterFactory),
+            AdapterServices {
+                permission_broker: broker,
+            },
+        ));
         let regular_lane = DeferredLane::new(regular_limit);
         let conversation: Arc<ConversationRunCoordinator> = Arc::new_cyclic(
             |conversation: &std::sync::Weak<ConversationRunCoordinator>| {
@@ -278,7 +285,7 @@ impl AgentRuntimeBridge {
     }
 
     /// What the proxy's `ottam` path answers with.
-    pub(super) fn ottam_tools(&self) -> Arc<dyn crate::mcp::OttamTools> {
+    pub(super) fn ottam_tools(&self) -> Arc<dyn crate::orchestration::Orchestrator> {
         self.conversation.ottam_tools()
     }
 
@@ -288,9 +295,11 @@ impl AgentRuntimeBridge {
         chat: &ChatService,
         conversation_id: &ConversationID,
     ) -> Result<ottam_protocol::ConversationContinueDelegationResult, CoreError> {
-        self.conversation
+        let delivered = self
+            .conversation
             .continue_delegation(chat, conversation_id)
-            .await
+            .await?;
+        Ok(ottam_protocol::ConversationContinueDelegationResult { run: delivered.run })
     }
 
     /// Send to Parent in a child: its deferred reports wake its parent.
@@ -300,9 +309,11 @@ impl AgentRuntimeBridge {
         workspace_id: &ottam_protocol::WorkspaceID,
         conversation_id: &ConversationID,
     ) -> Result<ottam_protocol::ConversationSendToParentResult, CoreError> {
-        self.conversation
+        let delivered = self
+            .conversation
             .send_to_parent(chat, workspace_id, conversation_id)
-            .await
+            .await?;
+        Ok(ottam_protocol::ConversationSendToParentResult { run: delivered.run })
     }
 
     /// Where MCP servers' questions go: the same question panel as agents'.
@@ -554,13 +565,15 @@ impl AgentRuntimeBridge {
 
     /// Deletes a conversation, and its delegated children if `children`
     /// says so; kept ones stop working. Also returns the worktrees released
-    /// with the last conversation working in them.
+    /// with the last conversation working in them. With `confirmed`, refuses
+    /// a delete that would release any other worktree.
     pub(super) async fn delete_conversation_with_children(
         &self,
         chat: &ChatService,
         workspace_id: &WorkspaceID,
         conversation_id: &ConversationID,
         children: ottam_protocol::ConversationDeleteChildren,
+        confirmed: Option<&[ottam_protocol::ProjectSourceID]>,
     ) -> Result<
         (
             ConversationDeleteResult,
@@ -568,8 +581,16 @@ impl AgentRuntimeBridge {
         ),
         CoreError,
     > {
+        let children = match children {
+            ottam_protocol::ConversationDeleteChildren::Keep => {
+                crate::orchestration::ChildrenOnDelete::Keep
+            }
+            ottam_protocol::ConversationDeleteChildren::Delete => {
+                crate::orchestration::ChildrenOnDelete::Delete
+            }
+        };
         self.conversation
-            .delete_with_children(chat, workspace_id, conversation_id, children)
+            .delete_with_children(chat, workspace_id, conversation_id, children, confirmed)
             .await
     }
 

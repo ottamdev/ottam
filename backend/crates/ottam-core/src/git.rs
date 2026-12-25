@@ -859,6 +859,30 @@ pub fn keep_unbranched_head(
     Ok((lock, Some(reference)))
 }
 
+/// Lock the worktree's HEAD, then say whether its HEAD and `branch`'s tip
+/// are both in `parent_path`'s HEAD. Hold the lock until the folder is
+/// gone, so no commit lands after the check. Writes nothing: whatever the
+/// worktree holds, the parent's HEAD holds too.
+pub fn lock_merged_head(
+    worktree_path: &str,
+    branch: &str,
+    parent_path: &str,
+) -> Result<(HeadLock, bool), CoreError> {
+    let lock = lock_head(worktree_path)?;
+    let Some(parent_head) = head_commit(parent_path)? else {
+        return Ok((lock, false));
+    };
+    for commit in [branch_commit(worktree_path, branch)?, head_commit(worktree_path)?]
+        .into_iter()
+        .flatten()
+    {
+        if !is_ancestor(parent_path, &commit, &parent_head)? {
+            return Ok((lock, false));
+        }
+    }
+    Ok((lock, true))
+}
+
 fn commit_count(repo_path: &str, revisions: &[&str]) -> Result<u32, CoreError> {
     let mut args = vec!["rev-list", "--count"];
     args.extend_from_slice(revisions);

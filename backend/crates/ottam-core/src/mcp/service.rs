@@ -9,7 +9,8 @@ use super::computer::{
     COMPUTER_ROUTE,
 };
 use super::config::McpServers;
-use super::ottam::{OttamEndpoint, OttamTools, OTTAM_ROUTE};
+use super::ottam::{OttamEndpoint, OTTAM_ROUTE};
+use crate::orchestration::Orchestrator;
 use super::entries;
 use super::import;
 use super::managed::ManagedEndpoint;
@@ -128,7 +129,7 @@ impl McpService {
 
     /// Serve Ottam's own tools on the reserved path, and give every
     /// session opened from now on its entry. Needs [`Self::attach_proxy`].
-    pub(crate) fn serve_ottam(&self, tools: Arc<dyn OttamTools>) {
+    pub(crate) fn serve_ottam(&self, tools: Arc<dyn Orchestrator>) {
         if let Some(proxy) = self.proxy.get() {
             proxy
                 .sessions

@@ -253,12 +253,14 @@ final class DiffReviewModel {
     func deleteConversation(
         workspaceID: WorkspaceID,
         conversationID: ConversationID,
-        children: ConversationDeleteChildren = .keep
+        children: ConversationDeleteChildren = .keep,
+        confirmedWorktrees: [ProjectSourceID]? = nil
     ) async throws -> ConversationDeleteResult {
         try await client.deleteConversation(
             workspaceID: workspaceID,
             conversationID: conversationID,
-            children: children
+            children: children,
+            confirmedWorktrees: confirmedWorktrees
         )
     }
 

@@ -15,7 +15,7 @@ use super::agent_install_service::{InstallOutcome, RecordedOutcome};
 use super::managed_node::{InstallError, InstallProgress, ManagedNode};
 use super::node_resolver::{NodeResolution, NodeSource};
 use super::registry::AgentRegistry;
-use super::types::{HarnessError, HarnessErrorKind};
+use crate::agent::{HarnessError, HarnessErrorKind};
 use crate::net::{DownloadProgress, HttpClient};
 
 pub(crate) type RuntimeInstallEventSink =

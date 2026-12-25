@@ -24,14 +24,13 @@
 //! replace this probe for that agent.
 
 use super::registry::AgentRegistry;
-use super::types::{
-    AdapterStatus, AgentId, AgentModelOption, AgentSessionSelects,
-    HarnessAdapter, HarnessAuthMethod, HarnessAuthMethodKind, HarnessAuthState, HarnessError,
-    HarnessErrorKind, HarnessSessionId, RuntimeAvailability, SessionConfigRequest,
+use super::ProviderFeatures;
+use crate::agent::{
+    AdapterStatus, AgentId, AgentModelOption, AgentSessionSelects, HarnessAdapter,
+    HarnessAuthMethod, HarnessAuthMethodKind, HarnessAuthState, HarnessError, HarnessErrorKind,
+    HarnessSessionId, RuntimeAvailability, SessionConfigRequest,
 };
-use super::AcpFeature;
 use ottam_protocol::AgentAuthMethod;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -103,7 +102,7 @@ pub(super) struct CatalogProbe {
     /// `None` when the probe's `session/new` failed — nothing was observed.
     pub(super) session_selects: Option<AgentSessionSelects>,
     /// Everything `initialize` reported, keyed by ACP surface.
-    pub(super) agent_advertises: BTreeMap<AcpFeature, bool>,
+    pub(super) agent_advertises: ProviderFeatures,
     /// The sign-in verdict observed through session validation or an explicit
     /// auth-status notification. Claude session creation alone leaves Unknown.
     /// Persisted with the adapter pin and reported to the registry so a cold
@@ -393,7 +392,7 @@ fn wire_auth_method(method: &HarnessAuthMethod) -> AgentAuthMethod {
 mod tests {
     use super::*;
 
-    fn shipped_cleanups() -> BTreeMap<String, ProbeCleanup> {
+    fn shipped_cleanups() -> std::collections::BTreeMap<String, ProbeCleanup> {
         super::super::registry::built_in_definitions()
             .into_iter()
             .map(|definition| (definition.agent_id.0, definition.catalog_probe))

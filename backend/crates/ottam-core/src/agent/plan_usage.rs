@@ -826,7 +826,7 @@ mod tests {
         let sink: PlanUsageSink =
             Arc::new(move |change| sink_announced.lock().unwrap().push(change));
         (
-            PlanUsageService::new(Arc::new(AgentRegistry::built_in()), sink),
+            PlanUsageService::new(Arc::new(AgentRegistry::default()), sink),
             announced,
         )
     }

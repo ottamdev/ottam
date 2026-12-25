@@ -945,6 +945,49 @@ impl ConversationRepository {
     }
 }
 
+impl ConversationRepository {
+    /// The managed worktrees deleting `conversations` would release, as
+    /// `delete` decides: an active one no other conversation links to.
+    /// Returns each source with its branch.
+    pub fn worktrees_released_by(
+        connection: &mut SqliteConnection,
+        conversations: &[ConversationId],
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let deleted = conversations
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let linked = conversation_projects::table
+            .filter(conversation_projects::conversation_id.eq_any(&deleted))
+            .select(conversation_projects::source_id)
+            .distinct()
+            .load::<String>(connection)?;
+        let mut released = Vec::new();
+        for source_id in linked {
+            let branch = project_sources::table
+                .find(&source_id)
+                .filter(project_sources::archived_at.is_null())
+                .select(project_sources::worktree_branch)
+                .first::<Option<String>>(connection)
+                .optional()?
+                .flatten();
+            let Some(branch) = branch else { continue };
+            let kept = conversation_projects::table
+                .filter(conversation_projects::source_id.eq(&source_id))
+                .filter(diesel::dsl::not(
+                    conversation_projects::conversation_id.eq_any(&deleted),
+                ))
+                .count()
+                .get_result::<i64>(connection)?
+                > 0;
+            if !kept {
+                released.push((source_id, branch));
+            }
+        }
+        Ok(released)
+    }
+}
+
 /// What a committed delete leaves the caller to do outside the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationDeletion {
@@ -1165,6 +1208,25 @@ impl ConversationRepository {
                 .execute(connection)?;
         }
         Ok(())
+    }
+
+    /// Puts delivered notes back to waiting, rewritten, as when the run
+    /// carrying them was cancelled before its prompt was sent.
+    pub fn return_notes(
+        connection: &mut SqliteConnection,
+        notes: &[(ConversationMessageId, String)],
+    ) -> Result<(), StorageError> {
+        recorded_transaction(connection, "conversation.returnNotes", |connection| {
+            for (id, note_json) in notes {
+                diesel::update(conversation_messages::table.find(id.to_string()))
+                    .set((
+                        conversation_messages::note_json.eq(Some(note_json)),
+                        conversation_messages::note_delivered_at.eq(None::<i64>),
+                    ))
+                    .execute(connection)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn mark_notes_delivered(

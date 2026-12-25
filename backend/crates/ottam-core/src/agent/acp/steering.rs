@@ -12,7 +12,7 @@
 //!   settled turn it starts a detached turn of its own and answers
 //!   `startedNewTurn`. It is also the only one that answers `failed`.
 
-use super::super::types::{HarnessError, HarnessErrorKind, SteeringCapability};
+use crate::agent::{HarnessError, HarnessErrorKind, SteeringCapability};
 use agent_client_protocol::v1::schema::{ContentBlock, Meta};
 use agent_client_protocol::ErrorCode;
 use serde::{Deserialize, Serialize};
@@ -109,11 +109,14 @@ pub(super) fn steering_capability(meta: Option<&Meta>) -> SteeringCapability {
 /// or one behind a proxy that dropped it. Either way it cannot steer, and the
 /// caller should stop asking it to.
 pub(super) fn map_steer_error(error: &agent_client_protocol::Error) -> HarnessError {
-    if error.code == ErrorCode::METHOD_NOT_FOUND {
-        return HarnessError::new(
+    let mapped = if error.code == ErrorCode::METHOD_NOT_FOUND {
+        HarnessError::new(
             HarnessErrorKind::SteeringUnsupported,
             super::protocol::sanitize_error_message(&error.message),
-        );
-    }
-    super::protocol::map_acp_error(error)
+        )
+    } else {
+        super::protocol::map_acp_error(error)
+    };
+    let delivery = super::protocol::input_error_delivery(error, &mapped);
+    mapped.with_delivery(delivery)
 }

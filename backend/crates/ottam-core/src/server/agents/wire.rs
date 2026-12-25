@@ -1,9 +1,9 @@
 use crate::agent::{
-    compatibility, AccountKind, AcpFeature, AcpFeatureGroup, AdapterLifecycleState, AdapterSource,
+    compatibility, AccountKind, AcpFeatureGroup, AdapterLifecycleState, AdapterSource,
     AdapterStatus, AgentDefinition, AgentModelOption, AgentRuntimeStatus as HarnessRuntimeStatus,
     ClientSupport, FeatureCompatibility, HarnessAuthMethodKind, HarnessAuthState, HarnessError,
-    HarnessErrorKind, HarnessStopReason, HarnessUpdateKind, RuntimeAvailability, RuntimeSource,
-    SdkStatus, SignInScope, SteeringCapability as HarnessSteeringCapability,
+    HarnessErrorKind, HarnessStopReason, HarnessUpdateKind, ProviderFeatures, RuntimeAvailability,
+    RuntimeSource, SdkStatus, SignInScope, SteeringCapability as HarnessSteeringCapability,
 };
 use crate::core_error::CoreError;
 use ottam_protocol::{
@@ -16,7 +16,7 @@ use ottam_protocol::{
     ProtocolError, ProtocolResponse, RequestID, SteeringCapability,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub(super) fn core_error_from_harness(error: HarnessError) -> CoreError {
     let kind = harness_error_kind(error.kind);
@@ -36,6 +36,7 @@ pub(super) fn harness_error_kind(kind: HarnessErrorKind) -> &'static str {
         HarnessErrorKind::AdapterExited => "adapterExited",
         HarnessErrorKind::SessionNotFound => "sessionNotFound",
         HarnessErrorKind::SessionBusy | HarnessErrorKind::RemoteSessionBusy => "sessionBusy",
+        HarnessErrorKind::Unsupported => "unsupported",
         HarnessErrorKind::SteeringUnsupported => "steeringUnsupported",
         HarnessErrorKind::NoActivePrompt => "noActivePrompt",
         HarnessErrorKind::SelectionUnavailable => "selectionUnavailable",
@@ -190,7 +191,7 @@ pub(super) fn map_definition(
     runtime: Option<HarnessRuntimeStatus>,
     adapter: AdapterStatus,
     cached_auth_methods: Vec<AgentAuthMethod>,
-    cached_advertised: Option<BTreeMap<AcpFeature, bool>>,
+    cached_advertised: Option<ProviderFeatures>,
     cached_models: &[AgentModelOption],
     install_state: AgentAdapterInstallState,
 ) -> AgentSummary {
@@ -332,7 +333,7 @@ pub(super) fn map_adapter_status(
 /// can use is always present; only the agent column depends on whether the
 /// agent was ever probed.
 pub(super) fn map_compatibility(
-    advertised: Option<&BTreeMap<AcpFeature, bool>>,
+    advertised: Option<&ProviderFeatures>,
     adapter_slug: Option<&str>,
 ) -> Vec<AgentFeatureCompatibility> {
     compatibility(advertised, adapter_slug)
@@ -482,6 +483,7 @@ pub(super) fn agent_error_data(error: &HarnessError) -> Value {
             HarnessErrorKind::AdapterExited => "adapterExited",
             HarnessErrorKind::SessionNotFound => "sessionNotFound",
             HarnessErrorKind::SessionBusy | HarnessErrorKind::RemoteSessionBusy => "sessionBusy",
+            HarnessErrorKind::Unsupported => "unsupported",
             HarnessErrorKind::SteeringUnsupported => "steeringUnsupported",
             HarnessErrorKind::NoActivePrompt => "noActivePrompt",
             HarnessErrorKind::SelectionUnavailable => "selectionUnavailable",

@@ -1,4 +1,4 @@
-use super::types::{
+use crate::agent::{
     AdapterLifecycleState, AdapterStatus, AgentDefinition, HarnessAdapter, HarnessAuthState,
     HarnessCapabilities, HarnessError, HarnessErrorKind, HarnessFuture, HarnessPrompt,
     HarnessSessionId, HarnessSessionState, HarnessSessionSummary, HarnessStopReason, HarnessUpdate,

@@ -1,13 +1,3 @@
-use super::super::types::{
-    AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentModelOption, AgentModelSelects,
-    AgentSessionSelects, FormSkip, HarnessAuthMethod, HarnessAuthState, HarnessCapabilities,
-    HarnessError, HarnessErrorKind, HarnessPermissionBroker, HarnessPermissionOption,
-    HarnessPermissionOptionKind, HarnessPermissionRequest, HarnessPrompt, HarnessQuestionOutcome,
-    HarnessQuestionRequest, HarnessSessionId, HarnessSessionState, HarnessSessionSummary,
-    HarnessStopReason, HarnessTurnUsage, HarnessUpdate, HarnessUpdateKind, HarnessUpdateSender,
-    McpServerEntry, ModelSwitch, SessionConfigRequest, SignInProof, SteeringCapability,
-    OUT_OF_TURN_STOP_BUDGET,
-};
 use super::async_tasks::StopAsyncTaskRequest;
 use super::child_sessions::{ChildSessions, ChildUpdate};
 use super::elicitation;
@@ -24,6 +14,16 @@ use super::session_config::{
 };
 use super::steering::{map_steer_error, steering_capability, SteerOutcome, SteerRequest};
 use super::subagent_sessions::SubagentSessions;
+use crate::agent::{
+    AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentModelOption, AgentModelSelects,
+    AgentSessionSelects, Delivery, FormSkip, HarnessAuthMethod, HarnessAuthState,
+    HarnessCapabilities, HarnessError, HarnessErrorKind, HarnessPermissionBroker,
+    HarnessPermissionOption, HarnessPermissionOptionKind, HarnessPermissionRequest, HarnessPrompt,
+    HarnessQuestionOutcome, HarnessQuestionRequest, HarnessSessionId, HarnessSessionState,
+    HarnessSessionSummary, HarnessStopReason, HarnessTurnUsage, HarnessUpdate, HarnessUpdateKind,
+    HarnessUpdateSender, McpServerEntry, ModelSwitch, SessionConfigRequest, SignInProof,
+    SteeringCapability, OUT_OF_TURN_STOP_BUDGET,
+};
 use crate::diagnostics::{record_unhandled, shape};
 use agent_client_protocol::v1::schema::{
     AuthenticateRequest, CancelNotification, CloseSessionRequest, ContentBlock,
@@ -227,7 +227,7 @@ impl SharedState {
                 status
                     .capabilities
                     .agent_advertises
-                    .insert(AcpFeature::SessionSteering, false);
+                    .insert(AcpFeature::SessionSteering.wire_name(), false);
             }
         });
     }
@@ -496,10 +496,12 @@ impl SharedState {
                 HarnessErrorKind::SessionBusy,
                 format!("session {session_id} already has an active prompt"),
             )),
+            // Checked before anything goes on the wire.
             HarnessSessionState::Dead => Err(HarnessError::new(
                 HarnessErrorKind::AdapterDead,
                 format!("session {session_id} is dead"),
-            )),
+            )
+            .with_delivery(Delivery::Refused)),
         }
     }
 
@@ -551,10 +553,12 @@ impl SharedState {
         match sessions.get(session_id).map(|session| session.state) {
             Some(HarnessSessionState::Prompting) => Ok(true),
             Some(HarnessSessionState::Active) => Ok(false),
+            // Checked before anything goes on the wire.
             Some(HarnessSessionState::Dead) => Err(HarnessError::new(
                 HarnessErrorKind::AdapterDead,
                 format!("session {session_id} is dead"),
-            )),
+            )
+            .with_delivery(Delivery::Refused)),
             None => Err(HarnessError::new(
                 HarnessErrorKind::SessionNotFound,
                 format!("unknown session {session_id}"),
@@ -1032,7 +1036,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                         delete_session: advertised(AcpFeature::SessionDelete),
                         steering: steering_capability(initialization.meta.as_ref()),
                         prompt_image: advertised(AcpFeature::PromptImage),
-                        agent_advertises,
+                        agent_advertises: agent_advertises.into_iter().collect(),
                     }
                 },
             };
@@ -1326,6 +1330,14 @@ impl AcpCommandConnection for ConnectionTo<Agent> {
                                 ..turn_usage(usage)
                             })
                     });
+                    // claude-agent-acp reports all zeros for a turn whose
+                    // model never ran; no usage at all proves nothing.
+                    let model_ran = result.as_ref().map_or(true, |response| {
+                        response
+                            .usage
+                            .as_ref()
+                            .is_none_or(|usage| usage.total_tokens > 0)
+                    });
                     let observed = result.and_then(|response| {
                         let mut signal = crate::agent::metadata::session_signal(
                             &serde_json::json!({"_meta": response.meta}),
@@ -1337,6 +1349,7 @@ impl AcpCommandConnection for ConnectionTo<Agent> {
                         match super::protocol::refresh_lock_turn(
                             response.stop_reason,
                             signal.as_ref(),
+                            model_ran,
                         ) {
                             Some(error) => Err(error),
                             None => Ok((response.stop_reason, signal)),
@@ -1673,15 +1686,13 @@ impl ExtensionTasks {
                     // landed. Reporting this as never-sent would send it a
                     // second time, and a steer is exactly the kind of
                     // instruction that must not run twice.
-                    Err(HarnessError {
-                        detached_turn: true,
-                        ..HarnessError::new(
-                            HarnessErrorKind::PromptExecution,
-                            format!(
-                                "session {session_id} settled its turn and started a detached one for the steer"
-                            ),
-                        )
-                    })
+                    Err(HarnessError::new(
+                        HarnessErrorKind::PromptExecution,
+                        format!(
+                            "session {session_id} settled its turn and started a detached one for the steer"
+                        ),
+                    )
+                    .with_delivery(Delivery::Detached))
                 }
                 // codex-acp's `failed` is a catch-all around an unexpected
                 // throw part-way through delivering, so whether the message
@@ -1692,7 +1703,8 @@ impl ExtensionTasks {
                 Ok(SteerOutcome::Unrecognized(outcome)) => Err(HarnessError::new(
                     HarnessErrorKind::PromptExecution,
                     format!("the agent answered the steer with {outcome}"),
-                )),
+                )
+                .with_delivery(Delivery::Uncertain)),
                 Err(error) => {
                     if error.kind == HarnessErrorKind::SteeringUnsupported {
                         shared.demote_steering();
@@ -1965,8 +1977,7 @@ async fn close_held_session(
         .status()
         .capabilities
         .agent_advertises
-        .get(&AcpFeature::SessionClose)
-        .copied()
+        .get(&AcpFeature::SessionClose.wire_name())
         .unwrap_or(false);
     if !held || !can_close {
         return;
@@ -2015,8 +2026,7 @@ fn background_tree_to_close(
         .status()
         .capabilities
         .agent_advertises
-        .get(&AcpFeature::SessionClose)
-        .copied()
+        .get(&AcpFeature::SessionClose.wire_name())
         .unwrap_or(false);
     let had_children = children.has_children(root);
     (can_close && (had_children || always)).then_some(had_children)
