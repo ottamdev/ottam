@@ -20,6 +20,8 @@ use ottam_protocol::{
     ConversationSessionCommand, METHOD_AGENT_ASK_QUESTION, NOTIFICATION_CANCEL_REQUEST,
 };
 
+mod orchestration;
+
 /// The wire package mirrors the definition's pin; an agent without one
 /// (the in-process test engine) puts nothing on the wire.
 #[test]

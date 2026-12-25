@@ -95,6 +95,9 @@ pub(crate) enum MemoryCall {
 #[derive(Default)]
 pub(crate) struct MemoryHarnessFactory {
     pub script: MemoryScript,
+    /// Scripts for particular agents, by agent id, in place of `script`, so
+    /// one registry can hold providers that differ.
+    scripts: BTreeMap<String, MemoryScript>,
     created: Mutex<Vec<Arc<MemoryHarness>>>,
 }
 
@@ -102,8 +105,15 @@ impl MemoryHarnessFactory {
     pub fn new(script: MemoryScript) -> Self {
         Self {
             script,
+            scripts: BTreeMap::new(),
             created: Mutex::default(),
         }
+    }
+
+    /// Harnesses for `agent_id` follow `script` instead of the default.
+    pub fn with_agent_script(mut self, agent_id: &str, script: MemoryScript) -> Self {
+        self.scripts.insert(agent_id.to_owned(), script);
+        self
     }
 
     pub fn created(&self) -> Vec<Arc<MemoryHarness>> {
@@ -111,6 +121,14 @@ impl MemoryHarnessFactory {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// The latest harness built for `agent_id`, if any.
+    pub fn harness(&self, agent_id: &str) -> Option<Arc<MemoryHarness>> {
+        self.created()
+            .into_iter()
+            .rev()
+            .find(|harness| harness.definition.agent_id.0 == agent_id)
     }
 }
 
@@ -121,11 +139,12 @@ impl AdapterFactory for MemoryHarnessFactory {
         generation: u64,
         _services: AdapterServices,
     ) -> Arc<dyn HarnessAdapter> {
-        let harness = Arc::new(MemoryHarness::new(
-            definition,
-            generation,
-            self.script.clone(),
-        ));
+        let script = self
+            .scripts
+            .get(&definition.agent_id.0)
+            .unwrap_or(&self.script)
+            .clone();
+        let harness = Arc::new(MemoryHarness::new(definition, generation, script));
         self.created
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -190,6 +209,17 @@ impl MemoryHarness {
             .sessions
             .get(session_id)
             .is_some_and(|session| session.turn.is_some())
+    }
+
+    /// Sends `update` on the session, as the agent streams output into its
+    /// turn or after it. Answers whether the session exists.
+    pub fn send_update(&self, session_id: &HarnessSessionId, update: HarnessUpdateKind) -> bool {
+        let mut state = self.state();
+        if !state.sessions.contains_key(session_id) {
+            return false;
+        }
+        self.emit(&mut state, session_id, update);
+        true
     }
 
     /// Ends the session's running turn with `answer`, as the agent would.

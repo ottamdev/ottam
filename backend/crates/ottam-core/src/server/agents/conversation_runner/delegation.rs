@@ -696,6 +696,19 @@ impl ConversationRunCoordinator {
             .map_or(0, |lock| Arc::strong_count(lock) - 1)
     }
 
+    /// Whether a run's end is still being handled: its note written, or
+    /// its parent's delivery started.
+    #[cfg(test)]
+    pub(in crate::server::agents) fn run_ends_in_flight(&self) -> bool {
+        let mut run_ends = self
+            .delegation
+            .run_ends
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while run_ends.try_join_next().is_some() {}
+        !run_ends.is_empty()
+    }
+
     /// Delivers `conversation`'s waiting notes as a run's end or a posted
     /// note would, returning the run that carries them.
     #[cfg(test)]
