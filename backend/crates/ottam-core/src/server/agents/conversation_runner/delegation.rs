@@ -219,6 +219,10 @@ pub(in crate::server::agents) struct Delegation {
     /// The runs whose end has been handled, for tests to wait on.
     #[cfg(test)]
     run_ends_handled: tokio::sync::watch::Sender<HashSet<ConversationRunID>>,
+    /// Where the next delivery waits, once it has read the notes it
+    /// carries and before it posts them, for tests to order a race.
+    #[cfg(test)]
+    delivery_pause: StdMutex<Option<Arc<crate::agent::memory_harness::Gate>>>,
     /// The notes each delivering run's input carries, until the run sends
     /// its prompt or ends without sending it.
     carried: StdMutex<HashMap<ConversationRunInputID, Vec<WaitingNote>>>,
@@ -715,6 +719,29 @@ impl ConversationRunCoordinator {
         parent: &ConversationID,
     ) -> super::ConversationLockGuard<'_> {
         super::lock_conversation(&self.delegation.delivering, parent).await
+    }
+
+    /// The next delivery to any conversation waits at `gate` after it has
+    /// read the notes it carries and before it posts them.
+    #[cfg(test)]
+    pub(in crate::server::agents) fn pause_next_delivery(
+        &self,
+        gate: Arc<crate::agent::memory_harness::Gate>,
+    ) {
+        *self
+            .delegation
+            .delivery_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(gate);
+    }
+
+    #[cfg(test)]
+    fn take_delivery_pause(&self) -> Option<Arc<crate::agent::memory_harness::Gate>> {
+        self.delegation
+            .delivery_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     /// How many hold or wait on `parent`'s `delivering` lock.
@@ -2926,6 +2953,10 @@ impl ConversationRunCoordinator {
             Self::reports(&notes),
             self.status_block(chat, parent).await
         );
+        #[cfg(test)]
+        if let Some(pause) = self.take_delivery_pause() {
+            pause.pass().await;
+        }
         let input = chat.post_note_delivery(parent, body, &notes).await?;
         let carried = self.carry_notes(chat, &input.run_input_id, &notes).await;
         let started = self

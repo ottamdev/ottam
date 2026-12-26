@@ -13,7 +13,9 @@
 //! `tests/jsonl_protocol`.
 
 use super::*;
-use crate::agent::memory_harness::{MemoryCall, MemoryHarness, MemoryHarnessFactory, MemoryScript};
+use crate::agent::memory_harness::{
+    Gate, MemoryCall, MemoryHarness, MemoryHarnessFactory, MemoryScript,
+};
 use crate::agent::{
     Delivery, HarnessCapabilities, HarnessError, HarnessErrorKind, HarnessPermissionBroker,
     HarnessPermissionOption, HarnessPermissionOptionKind, HarnessPermissionOutcome,
@@ -583,7 +585,12 @@ impl Orchestra {
             })
             .await
             .expect("recovers on startup");
-        let factory = Arc::new(MemoryHarnessFactory::default());
+        // A restarted agent knows none of the old sessions, so none of its
+        // ids may match one Core stored.
+        let factory = Arc::new(MemoryHarnessFactory::new(MemoryScript {
+            session_ids: "restarted",
+            ..MemoryScript::default()
+        }));
         let (bridge, asks, answers) = memory_bridge(&self.env, Arc::clone(&factory));
         let restarted = Self {
             env: self.env,
@@ -829,9 +836,10 @@ async fn concurrent_children_on_both_providers_report_together_once() {
 }
 
 /// Two children on different providers end together and both try to wake
-/// their idle parent. The first wake is held before it reads the waiting
-/// notes while the second reaches the delivery lock too; one delivery then
-/// carries both reports, each written once, and the second wake starts
+/// their idle parent. The first wake reads the waiting notes and pauses
+/// before it posts the delivery that claims them, while the second waits
+/// on the delivery lock throughout; one delivery input and one prompt then
+/// carry both reports, each written once, and the second wake starts
 /// nothing.
 #[tokio::test]
 async fn reports_racing_to_wake_their_parent_go_out_once() {
@@ -852,6 +860,25 @@ async fn reports_racing_to_wake_their_parent_go_out_once() {
         orchestra.answer(&parent, "Both are delegated").await;
 
         let coordinator = &orchestra.bridge.conversation;
+        let inputs = || async {
+            orchestra
+                .env
+                .chat
+                .conversation_detail(&orchestra.parent)
+                .await
+                .expect("reads the parent")
+                .latest_run_input_page
+                .run_inputs
+                .len()
+        };
+        let to_parent = || {
+            orchestra
+                .sent()
+                .into_iter()
+                .filter(|(agent, session, _)| (agent.clone(), session.clone()) == parent.on())
+                .count()
+        };
+        assert_eq!((inputs().await, to_parent()), (1, 1));
         let held = coordinator.hold_deliveries(&orchestra.parent).await;
         orchestra.finish(&same_turn, "One test is flaky").await;
         orchestra.finish(&other_turn, "The docs are current").await;
@@ -862,12 +889,26 @@ async fn reports_racing_to_wake_their_parent_go_out_once() {
         // Both notes are written and neither is claimed yet.
         assert_eq!(orchestra.waiting(&orchestra.parent).await.len(), 2);
         assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 1);
+
+        // The first wake reads both notes, then waits before it posts the
+        // delivery that claims them; the second stays queued throughout.
+        let pause = Arc::new(Gate::default());
+        coordinator.pause_next_delivery(Arc::clone(&pause));
         drop(held);
+        tokio::time::timeout(WATCHDOG, pause.reached())
+            .await
+            .expect("the first wake reads the notes");
+        assert_eq!(coordinator.delivery_contenders(&orchestra.parent), 2);
+        assert_eq!(orchestra.waiting(&orchestra.parent).await.len(), 2);
+        assert_eq!((inputs().await, to_parent()), (1, 1));
+        pause.open();
         orchestra.handled(&same_turn.run).await;
         orchestra.handled(&other_turn.run).await;
 
         assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 2);
+        assert_eq!(inputs().await, 2, "one delivery input is stored");
         let delivery = orchestra.latest_turn(&orchestra.parent, parent_agent).await;
+        assert_eq!(to_parent(), 2, "one delivery prompt");
         let carried = orchestra.prompts_with("One test is flaky");
         assert_eq!(carried.len(), 1);
         assert!(
@@ -885,6 +926,7 @@ async fn reports_racing_to_wake_their_parent_go_out_once() {
         orchestra.answer(&delivery, "Thanks").await;
 
         assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 2);
+        assert_eq!((inputs().await, to_parent()), (2, 2));
         assert!(orchestra.waiting(&orchestra.parent).await.is_empty());
         let notes = orchestra.notes_in(&orchestra.parent).await;
         assert_eq!(notes.len(), 2);
@@ -1353,17 +1395,33 @@ async fn a_restart_sends_nothing_ambiguous_again() {
             let next = restarted
                 .turn(&parent_id, parent_agent, &started.run.run_id)
                 .await;
-            let prompt = restarted.prompt_of(&next);
-            assert!(prompt.contains("What did the audit find?"), "{prompt}");
             assert!(
-                !prompt.contains(&interrupted),
-                "crash: {crash}: the interrupted delivery is sent again: {prompt}"
+                next.session.0.starts_with("restarted-"),
+                "the restarted agent's own session: {}",
+                next.session
             );
-            let carried = if crash { Vec::new() } else { vec![next.on()] };
+            let prompt = restarted.prompt_of(&next);
+            // A new session gets the earlier turns as context after the
+            // request; the old report may be there, but only as history.
+            let (request, history) = prompt
+                .split_once("User request:\n")
+                .and_then(|(_, rest)| rest.split_once("Earlier in this conversation"))
+                .unwrap_or_else(|| panic!("crash: {crash}: no history was seeded: {prompt}"));
+            assert!(
+                history.contains("Waiting on the audit"),
+                "crash: {crash}: {history}"
+            );
+            assert!(request.contains("What did the audit find?"), "{request}");
+            assert!(
+                !request.contains(&interrupted),
+                "crash: {crash}: the interrupted delivery is sent again: {request}"
+            );
+            // Held for the user, the report rides along with their message
+            // once; cut off with its delivery, it is not sent again.
             assert_eq!(
-                restarted.reached_sessions("Two fixes are missing"),
-                carried,
-                "crash: {crash}"
+                request.matches("Two fixes are missing").count(),
+                usize::from(!crash),
+                "crash: {crash}: {request}"
             );
             restarted.answer(&next, "Two fixes").await;
             assert!(restarted.waiting(&parent_id).await.is_empty());

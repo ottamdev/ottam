@@ -26,6 +26,9 @@ pub(crate) struct MemoryScript {
     pub steers: VecDeque<Result<(), HarnessError>>,
     /// Hold every steer's answer until the test calls [`Gate::open`].
     pub steer_gate: Option<Arc<Gate>>,
+    /// What session ids start with, so a harness standing in for a
+    /// restarted agent names none of its predecessor's sessions.
+    pub session_ids: &'static str,
 }
 
 impl Default for MemoryScript {
@@ -41,6 +44,7 @@ impl Default for MemoryScript {
             settle_on_cancel: true,
             steers: VecDeque::new(),
             steer_gate: None,
+            session_ids: "memory",
         }
     }
 }
@@ -67,7 +71,8 @@ impl Gate {
         self.reached.notified().await;
     }
 
-    async fn pass(&self) {
+    /// Waits here until the gate opens, telling [`Gate::reached`] first.
+    pub async fn pass(&self) {
         self.reached.notify_one();
         loop {
             let opened = self.notify.notified();
@@ -345,7 +350,10 @@ impl HarnessAdapter for MemoryHarness {
     ) -> HarnessFuture<'_, HarnessSessionId> {
         let mut state = self.state();
         state.next_session += 1;
-        let session_id = HarnessSessionId::new(format!("memory-{}", state.next_session));
+        let session_id = HarnessSessionId::new(format!(
+            "{}-{}",
+            state.script.session_ids, state.next_session
+        ));
         state.sessions.insert(
             session_id.clone(),
             MemorySession {
