@@ -316,6 +316,40 @@ class Workflows(unittest.TestCase):
         self.run_cmd("scripts/check-migrations.sh", "HEAD~3", "HEAD")
         self.run_cmd("scripts/check-migrations.sh", "HEAD~1", "HEAD")
 
+    def test_migrations_move_between_roots_only_unchanged(self):
+        self.env.pop("DEVELOPER_DIR", None)
+        self.run_cmd("git", "init", "-q")
+        self.run_cmd("git", "config", "user.name", "Contract Test")
+        self.run_cmd("git", "config", "user.email", "test@example.invalid")
+        self.run_cmd("git", "config", "commit.gpgsign", "false")
+        self.run_cmd("git", "commit", "-q", "--allow-empty", "-m", "base")
+        self.run_cmd("scripts/install-git-hooks.sh")
+        old = "backend/crates/ottam-core/migrations"
+        new = "backend/crates/ottam-storage/migrations"
+        first = self.root / old / "00000000000001_first"
+        first.mkdir(parents=True)
+        (first / "up.sql").write_text("CREATE TABLE a (id TEXT);\n")
+        self.run_cmd("git", "add", "-A", old)
+        self.run_cmd("git", "commit", "-qm", "add first")
+        (self.root / new).parent.mkdir(parents=True)
+        # An exact move keeps every path below the root and every byte.
+        self.run_cmd("git", "mv", old, new)
+        self.run_cmd("git", "commit", "-qm", "move")
+        self.run_cmd("scripts/check-migrations.sh", "HEAD~1", "HEAD")
+        # A move that also edits a committed migration is refused by the hook
+        # and, when the hook is bypassed, by the range check.
+        self.run_cmd("git", "reset", "-q", "--hard", "HEAD~1")
+        (self.root / new).parent.mkdir(parents=True, exist_ok=True)
+        self.run_cmd("git", "mv", old, new)
+        (self.root / new / "00000000000001_first/up.sql").write_text(
+            "CREATE TABLE a (id TEXT, b TEXT);\n")
+        self.run_cmd("git", "add", "-A", new)
+        edited = f"A {new}/00000000000001_first/up.sql"
+        self.assertIn(edited, self.run_cmd("git", "commit", "-qm", "move and edit", status=1))
+        self.run_cmd("git", "commit", "-q", "--no-verify", "-m", "move and edit")
+        self.assertIn(edited, self.run_cmd("scripts/check-migrations.sh", "HEAD~1", "HEAD",
+                                           status=1))
+
     def test_secrets_are_refused(self):
         self.env.pop("DEVELOPER_DIR", None)
         self.run_cmd("git", "init", "-q")
