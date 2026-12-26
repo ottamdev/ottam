@@ -1,0 +1,88 @@
+name: Ottam
+
+options:
+  bundleIdPrefix: dev.ottam
+  createIntermediateGroups: true
+  # Folders sync with the disk, so adding a source file needs no regeneration.
+  defaultSourceDirectoryType: syncedFolder
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "27.0"
+
+settings:
+  base:
+    CLANG_ENABLE_MODULES: true
+    SWIFT_APPROACHABLE_CONCURRENCY: true
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_VERSION: "6.0"
+
+packages:
+  OttamShared:
+    path: ../shared
+
+targets:
+  Ottam:
+    type: application
+    platform: iOS
+    configFiles:
+      Debug: Configuration/Signing.xcconfig
+      Release: Configuration/Signing.xcconfig
+    sources:
+      - Sources
+      # Files outside ios/ name their group; without one, XcodeGen names it after
+      # the checkout's folder and every checkout generates a different project.
+      - path: ../assets/brand/Ottam.icon
+        type: file
+        group: Resources
+        buildPhase: resources
+      # Placeholder content: the same responses the Rust and Swift protocol
+      # tests decode.
+      - path: ../backend/crates/ottam-protocol/fixtures/attention-list-response.json
+        group: Fixtures
+        buildPhase: resources
+      - path: ../backend/crates/ottam-protocol/fixtures/conversation-get-response.json
+        group: Fixtures
+        buildPhase: resources
+      - path: ../backend/crates/ottam-protocol/fixtures/conversation-list-response.json
+        group: Fixtures
+        buildPhase: resources
+      - path: ../backend/crates/ottam-protocol/fixtures/conversation-list-transcript-response.json
+        group: Fixtures
+        buildPhase: resources
+    dependencies:
+      - package: OttamShared
+        product: OttamBackendClient
+      - package: OttamShared
+        product: OttamWorkspaceLogic
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: Ottam
+        CODE_SIGN_IDENTITY: Apple Development
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        MARKETING_VERSION: "0.1"
+        PRODUCT_NAME: Ottam
+        # The Mac app is its own product; do not offer this one there.
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
+        TARGETED_DEVICE_FAMILY: "1"
+      configs:
+        # A bundle id of its own, so a debug build installs beside a release.
+        Debug:
+          INFOPLIST_KEY_CFBundleDisplayName: Ottam Dev
+          PRODUCT_BUNDLE_IDENTIFIER: dev.ottam.Ottam.ios.debug
+        Release:
+          INFOPLIST_KEY_CFBundleDisplayName: Ottam
+          PRODUCT_BUNDLE_IDENTIFIER: dev.ottam.Ottam.ios
+
+schemes:
+  Ottam:
+    build:
+      targets:
+        Ottam: all
+    run:
+      config: Debug
+    archive:
+      config: Release

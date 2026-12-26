@@ -55,6 +55,9 @@ id_ed25519
 # Machine-local UI-test signing identity and development team.
 ui-testing/Configuration/CaptureSigning.local.xcconfig
 
+# Machine-local signing team for the iPhone app.
+ios/Configuration/Signing.local.xcconfig
+
 # GhosttyKit and terminal resources from scripts/fetch-ghosttykit.sh — no
 # trailing slash, so the setup-worktree.sh symlink is ignored too.
 app/Vendor/ottam-ghostty

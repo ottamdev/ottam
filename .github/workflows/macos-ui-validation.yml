@@ -46,13 +46,15 @@ jobs:
           ditto -x -k "$archive" "$install_root"
           echo "$install_root/xcodegen/bin" >> "$GITHUB_PATH"
           "$install_root/xcodegen/bin/xcodegen" version
-      - name: Verify generated UI-testing project
+      - name: Verify generated Xcode projects
         run: |
-          (
-            cd ui-testing
-            xcodegen generate --spec project.yml
-          )
-          git diff --exit-code -- ui-testing/OttamUITesting.xcodeproj
+          for project in ui-testing ios; do
+            (
+              cd "$project"
+              xcodegen generate --spec project.yml
+            )
+          done
+          git diff --exit-code -- ui-testing/OttamUITesting.xcodeproj ios/Ottam.xcodeproj
       - name: Test app presentation and state
         run: |
           ./scripts/test-app.sh

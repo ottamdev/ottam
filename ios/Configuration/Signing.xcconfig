@@ -1,0 +1,4 @@
+// Simulator builds need no team. To run on an iPhone, copy the adjacent example
+// to Signing.local.xcconfig, which keeps your team out of the repository.
+CODE_SIGN_STYLE = Automatic
+#include? "Signing.local.xcconfig"

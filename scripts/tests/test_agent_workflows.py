@@ -89,6 +89,7 @@ class Workflows(unittest.TestCase):
             (["rust-toolchain"], dict(rust=True, swift=True, docs=False)),
             (["ui-testing/project.yml"], dict(rust=False, swift=False, docs=False)),
             (["ui-testing/README.md"], dict(rust=False, swift=False, docs=True)),
+            (["ios/project.yml"], dict(rust=False, swift=False, docs=False)),
             ([], dict(rust=False, swift=False, docs=False)),
         ]
         for paths, expected in cases:
