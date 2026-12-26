@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/ottam-core",
+    "crates/ottam-git",
     "crates/ottam-inspect",
     "crates/ottam-protocol",
     "crates/ottam-test-acp",

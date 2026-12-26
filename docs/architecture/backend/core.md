@@ -64,6 +64,16 @@ override in the app are `#if DEBUG`, and a release app launches only the core
 in its own bundle. `scripts/check-release-seams.sh` proves the absence on a
 built bundle. `OTTAM_NODE` and `OTTAM_ATTACH` are user settings and stay.
 
+## Git
+
+Git, branch, checkout and diff primitives live in the `ottam-git` library
+(decided 2026-12-25), so they build and test without compiling Core. Core
+keeps worktree ownership and lifecycle: which branches are its own, where a
+removal keeps unbranched commits, when a worktree is made or removed, and
+the removal marks delegation holds. Core runs every call off the dispatcher
+and translates `GitError` into the error kinds clients match on
+(`backend/crates/ottam-core/src/core_error.rs`).
+
 ## Review Diffs
 
 `git.diffSnapshot` compares one target (2026-12-01): `workingTree` against
@@ -73,7 +83,7 @@ or one `commit` against its first parent. Which target Review shows is the
 app's, per conversation; Core keeps none. A ref from a client is accepted
 only as an exact `refs/heads/…` or `refs/remotes/…` ref and a commit only as
 hex digits, so neither reaches git as revision syntax or an option
-(`backend/crates/ottam-core/src/git.rs`).
+(`backend/crates/ottam-git/src/git.rs`).
 
 ## Request Handling
 

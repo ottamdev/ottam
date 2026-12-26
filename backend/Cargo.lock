@@ -1635,6 +1635,7 @@ dependencies = [
  "hex",
  "libc",
  "libsqlite3-sys",
+ "ottam-git",
  "ottam-protocol",
  "portable-pty",
  "reqwest 0.12.28",
@@ -1656,6 +1657,17 @@ dependencies = [
  "unicode-segmentation",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "ottam-git"
+version = "26.12.2"
+dependencies = [
+ "libc",
+ "ottam-protocol",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

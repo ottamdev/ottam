@@ -73,7 +73,7 @@ sequences, updates dropped before the transcript), relaunch with the ACP wire
 log, reproduce, read `.build/run-app/<instance>/logs`, then delete those logs:
 
 ```sh
-OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,acp.agent.wire=trace,warn ./scripts/run-app.sh
+OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,ottam_git=info,acp.agent.wire=trace,warn ./scripts/run-app.sh
 ```
 
 Method names and parameter shapes live in `backend/crates/ottam-protocol/src/`

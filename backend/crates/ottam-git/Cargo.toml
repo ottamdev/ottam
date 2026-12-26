@@ -1,0 +1,15 @@
+[package]
+name = "ottam-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2"
+ottam-protocol = { path = "../ottam-protocol" }
+tracing = "0.1"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

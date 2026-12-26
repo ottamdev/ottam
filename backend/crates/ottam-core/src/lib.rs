@@ -3,7 +3,6 @@
 pub mod agent;
 pub mod core_error;
 mod diagnostics;
-pub mod diff;
 pub mod git;
 pub mod logging;
 mod mcp;

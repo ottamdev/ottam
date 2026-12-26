@@ -38,7 +38,7 @@ extension ScenarioExecution {
             // path, which resolves through the fixture npx shim. A scenario
             // that wants the uninstalled state turns it back on below.
             "OTTAM_ADAPTER_INSTALLS": "off",
-            "OTTAM_LOG": "ottam_core=info,warn",
+            "OTTAM_LOG": "ottam_core=info,ottam_git=info,warn",
             "TMPDIR": paths.temporary.path + "/",
         ]
         for (key, value) in scenario.launchConfiguration.environment {
