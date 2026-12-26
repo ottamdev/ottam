@@ -26,6 +26,9 @@ pub(crate) struct MemoryScript {
     pub steers: VecDeque<Result<(), HarnessError>>,
     /// Hold every steer's answer until the test calls [`Gate::open`].
     pub steer_gate: Option<Arc<Gate>>,
+    /// What session ids start with, so a harness standing in for a
+    /// restarted agent names none of its predecessor's sessions.
+    pub session_ids: &'static str,
 }
 
 impl Default for MemoryScript {
@@ -41,6 +44,7 @@ impl Default for MemoryScript {
             settle_on_cancel: true,
             steers: VecDeque::new(),
             steer_gate: None,
+            session_ids: "memory",
         }
     }
 }
@@ -67,7 +71,8 @@ impl Gate {
         self.reached.notified().await;
     }
 
-    async fn pass(&self) {
+    /// Waits here until the gate opens, telling [`Gate::reached`] first.
+    pub async fn pass(&self) {
         self.reached.notify_one();
         loop {
             let opened = self.notify.notified();
@@ -95,6 +100,9 @@ pub(crate) enum MemoryCall {
 #[derive(Default)]
 pub(crate) struct MemoryHarnessFactory {
     pub script: MemoryScript,
+    /// Scripts for particular agents, by agent id, in place of `script`, so
+    /// one registry can hold providers that differ.
+    scripts: BTreeMap<String, MemoryScript>,
     created: Mutex<Vec<Arc<MemoryHarness>>>,
 }
 
@@ -102,8 +110,15 @@ impl MemoryHarnessFactory {
     pub fn new(script: MemoryScript) -> Self {
         Self {
             script,
+            scripts: BTreeMap::new(),
             created: Mutex::default(),
         }
+    }
+
+    /// Harnesses for `agent_id` follow `script` instead of the default.
+    pub fn with_agent_script(mut self, agent_id: &str, script: MemoryScript) -> Self {
+        self.scripts.insert(agent_id.to_owned(), script);
+        self
     }
 
     pub fn created(&self) -> Vec<Arc<MemoryHarness>> {
@@ -111,6 +126,14 @@ impl MemoryHarnessFactory {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// The latest harness built for `agent_id`, if any.
+    pub fn harness(&self, agent_id: &str) -> Option<Arc<MemoryHarness>> {
+        self.created()
+            .into_iter()
+            .rev()
+            .find(|harness| harness.definition.agent_id.0 == agent_id)
     }
 }
 
@@ -121,11 +144,12 @@ impl AdapterFactory for MemoryHarnessFactory {
         generation: u64,
         _services: AdapterServices,
     ) -> Arc<dyn HarnessAdapter> {
-        let harness = Arc::new(MemoryHarness::new(
-            definition,
-            generation,
-            self.script.clone(),
-        ));
+        let script = self
+            .scripts
+            .get(&definition.agent_id.0)
+            .unwrap_or(&self.script)
+            .clone();
+        let harness = Arc::new(MemoryHarness::new(definition, generation, script));
         self.created
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -149,6 +173,8 @@ struct MemoryState {
     sessions: BTreeMap<HarnessSessionId, MemorySession>,
     calls: Vec<MemoryCall>,
     next_session: u64,
+    /// What `new_session` asked for, kept after the session is deleted.
+    configs: BTreeMap<HarnessSessionId, SessionConfigRequest>,
 }
 
 struct MemorySession {
@@ -190,6 +216,23 @@ impl MemoryHarness {
             .sessions
             .get(session_id)
             .is_some_and(|session| session.turn.is_some())
+    }
+
+    /// The configuration the session was created with, as the agent
+    /// received it, even once the session is deleted.
+    pub fn session_config(&self, session_id: &HarnessSessionId) -> Option<SessionConfigRequest> {
+        self.state().configs.get(session_id).cloned()
+    }
+
+    /// Sends `update` on the session, as the agent streams output into its
+    /// turn or after it. Answers whether the session exists.
+    pub fn send_update(&self, session_id: &HarnessSessionId, update: HarnessUpdateKind) -> bool {
+        let mut state = self.state();
+        if !state.sessions.contains_key(session_id) {
+            return false;
+        }
+        self.emit(&mut state, session_id, update);
+        true
     }
 
     /// Ends the session's running turn with `answer`, as the agent would.
@@ -303,11 +346,14 @@ impl HarnessAdapter for MemoryHarness {
     fn new_session(
         &self,
         cwd: PathBuf,
-        _config: SessionConfigRequest,
+        config: SessionConfigRequest,
     ) -> HarnessFuture<'_, HarnessSessionId> {
         let mut state = self.state();
         state.next_session += 1;
-        let session_id = HarnessSessionId::new(format!("memory-{}", state.next_session));
+        let session_id = HarnessSessionId::new(format!(
+            "{}-{}",
+            state.script.session_ids, state.next_session
+        ));
         state.sessions.insert(
             session_id.clone(),
             MemorySession {
@@ -326,6 +372,7 @@ impl HarnessAdapter for MemoryHarness {
                 settled_at: None,
             },
         );
+        state.configs.insert(session_id.clone(), config);
         state.calls.push(MemoryCall::NewSession(session_id.clone()));
         Box::pin(async move { Ok(session_id) })
     }

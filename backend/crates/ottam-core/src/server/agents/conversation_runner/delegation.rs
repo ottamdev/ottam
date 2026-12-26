@@ -216,6 +216,13 @@ pub(in crate::server::agents) struct Delegation {
     /// Run ends being turned into notes. Shutdown lets them finish, so a
     /// child stopped by quitting still leaves its note.
     run_ends: StdMutex<tokio::task::JoinSet<()>>,
+    /// The runs whose end has been handled, for tests to wait on.
+    #[cfg(test)]
+    run_ends_handled: tokio::sync::watch::Sender<HashSet<ConversationRunID>>,
+    /// Where the next delivery waits, once it has read the notes it
+    /// carries and before it posts them, for tests to order a race.
+    #[cfg(test)]
+    delivery_pause: StdMutex<Option<Arc<crate::agent::memory_harness::Gate>>>,
     /// The notes each delivering run's input carries, until the run sends
     /// its prompt or ends without sending it.
     carried: StdMutex<HashMap<ConversationRunInputID, Vec<WaitingNote>>>,
@@ -690,6 +697,58 @@ impl ConversationRunCoordinator {
     ) -> usize {
         self.delegation
             .starting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(parent)
+            .map_or(0, |lock| Arc::strong_count(lock) - 1)
+    }
+
+    /// Waits until `run`'s end has been handled: its note written, and the
+    /// delivery it started, if any, registered as a run.
+    #[cfg(test)]
+    pub(in crate::server::agents) async fn run_end_handled(&self, run: &ConversationRunID) {
+        let mut handled = self.delegation.run_ends_handled.subscribe();
+        let _ = handled.wait_for(|runs| runs.contains(run)).await;
+    }
+
+    /// Holds `parent`'s `delivering` lock, pausing every delivery to it
+    /// before it reads the waiting notes.
+    #[cfg(test)]
+    pub(in crate::server::agents) async fn hold_deliveries(
+        &self,
+        parent: &ConversationID,
+    ) -> super::ConversationLockGuard<'_> {
+        super::lock_conversation(&self.delegation.delivering, parent).await
+    }
+
+    /// The next delivery to any conversation waits at `gate` after it has
+    /// read the notes it carries and before it posts them.
+    #[cfg(test)]
+    pub(in crate::server::agents) fn pause_next_delivery(
+        &self,
+        gate: Arc<crate::agent::memory_harness::Gate>,
+    ) {
+        *self
+            .delegation
+            .delivery_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(gate);
+    }
+
+    #[cfg(test)]
+    fn take_delivery_pause(&self) -> Option<Arc<crate::agent::memory_harness::Gate>> {
+        self.delegation
+            .delivery_pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    /// How many hold or wait on `parent`'s `delivering` lock.
+    #[cfg(test)]
+    pub(in crate::server::agents) fn delivery_contenders(&self, parent: &ConversationID) -> usize {
+        self.delegation
+            .delivering
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(parent)
@@ -2512,9 +2571,15 @@ impl ConversationRunCoordinator {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         while run_ends.try_join_next().is_some() {}
         run_ends.spawn(async move {
+            #[cfg(test)]
+            let handled = (Arc::clone(&coordinator), run_id.clone());
             coordinator
                 .handle_run_end(chat, workspace_id, conversation_id, run_id)
                 .await;
+            #[cfg(test)]
+            handled.0.delegation.run_ends_handled.send_modify(|runs| {
+                runs.insert(handled.1);
+            });
         });
     }
 
@@ -2888,6 +2953,10 @@ impl ConversationRunCoordinator {
             Self::reports(&notes),
             self.status_block(chat, parent).await
         );
+        #[cfg(test)]
+        if let Some(pause) = self.take_delivery_pause() {
+            pause.pass().await;
+        }
         let input = chat.post_note_delivery(parent, body, &notes).await?;
         let carried = self.carry_notes(chat, &input.run_input_id, &notes).await;
         let started = self
