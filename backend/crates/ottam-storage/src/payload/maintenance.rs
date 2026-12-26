@@ -99,7 +99,9 @@ impl Maintenance {
             }
         }
     }
-    pub fn open(home: &std::path::Path) -> Result<Self> {
+    /// A writer: it may migrate the payload database. Outside this crate it
+    /// is reached only through `Database::payload_maintenance`.
+    pub(crate) fn open(home: &std::path::Path) -> Result<Self> {
         Ok(Self(Repository::open(home)?, home.to_owned()))
     }
 
@@ -181,7 +183,7 @@ impl Maintenance {
 
 /// Run before opening the live writer, under Core ownership. A process restart
 /// abandons staging captures even if their chunks survived.
-pub fn reconcile_startup(home: &std::path::Path, main: &mut SqliteConnection) -> Result<()> {
+pub(crate) fn reconcile_startup(home: &std::path::Path, main: &mut SqliteConnection) -> Result<()> {
     let mut maintenance = Maintenance::open(home)?;
     let mut after = 0;
     loop {

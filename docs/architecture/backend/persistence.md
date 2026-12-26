@@ -144,7 +144,10 @@ output and file-change content use managed payload chunks and never enter
 raw event JSON; a descriptor separates upstream truncation from local
 capacity loss, and a requested file change does not imply it was applied.
 Payload bytes are immutable chunks in `payloads.sqlite`, written by one
-shared worker (`Database::payload_worker`).
+shared worker (`Database::payload_worker`). Every payload writer, including
+the cache and maintenance handles, comes from a `Database`, which holds the
+home's lock and has migrated both databases behind one backup; storage
+exposes no writer that opens a bare home path.
 
 - A duplicate chunk key is an error, never a content comparison or
   `INSERT OR REPLACE`. Only `staging` revisions accept chunks; `ready` means

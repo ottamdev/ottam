@@ -70,7 +70,9 @@ struct EvictionIndex {
 }
 
 impl Cache {
-    pub fn open(home: &std::path::Path) -> Result<Self> {
+    /// A writer: it may migrate the payload database. Outside this crate it
+    /// is reached only through `Database::payload_cache`.
+    pub(crate) fn open(home: &std::path::Path) -> Result<Self> {
         Ok(Self(Repository::open(home)?, home.to_owned()))
     }
 

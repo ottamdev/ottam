@@ -312,6 +312,20 @@ impl Database {
         &self.inner.home
     }
 
+    /// The payload cache in this database's home. Payload writers come only
+    /// from a `Database`: it holds the home's lock, and opening it already
+    /// migrated both databases behind one coordinated backup.
+    pub fn payload_cache(&self) -> super::payload::Result<super::payload::cache::Cache> {
+        super::payload::cache::Cache::open(self.home())
+    }
+
+    /// Payload maintenance in this database's home; see `payload_cache`.
+    pub fn payload_maintenance(
+        &self,
+    ) -> super::payload::Result<super::payload::maintenance::Maintenance> {
+        super::payload::maintenance::Maintenance::open(self.home())
+    }
+
     pub fn payload_worker(&self) -> &super::payload::worker::Worker {
         &self.inner.payload_worker
     }

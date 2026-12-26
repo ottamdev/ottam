@@ -117,10 +117,10 @@ impl super::super::ChatService {
                     StorageError::new("payloadReadFailed", "Cache read admission stopped")
                 })?;
         let restored = if !pending {
-            let home = home.clone();
+            let cache_database = self.database.clone();
             let lookup_key = key.clone();
             let recovery = tokio::task::spawn_blocking(move || {
-                crate::storage::payload::cache::Cache::open(&home)?.recovery(&lookup_key)
+                cache_database.payload_cache()?.recovery(&lookup_key)
             })
             .await
             .map_err(|_| StorageError::new("payloadReadFailed", "Cache lookup stopped"))?
@@ -179,8 +179,7 @@ impl super::super::ChatService {
         let attempted_recovery = restored.is_some();
         let read = tokio::task::spawn_blocking(move || {
             let _gate = database.payload_cache_gate().lock().unwrap();
-            let mut cache =
-                crate::storage::payload::cache::Cache::open(&home).map_err(read_error)?;
+            let mut cache = database.payload_cache().map_err(read_error)?;
             if let Some(bodies) = restored {
                 if cache.recovery(&key).map_err(read_error)?.is_some() {
                     database.payload_worker().check_storage_space(bodies.iter().map(|body| body.len() as u64).sum()).map_err(read_error)?;

@@ -194,7 +194,10 @@ impl Worker {
             .map(|e| e.key.clone())
             .collect()
     }
-    pub fn open_blocking(home: PathBuf) -> Result<Self> {
+    /// Only `Database::open` starts the live writer, under the home's lock
+    /// and after the coordinated migration; Core reaches it through
+    /// `Database::payload_worker`.
+    pub(crate) fn open_blocking(home: PathBuf) -> Result<Self> {
         Self::start(
             home,
             Clock {
@@ -224,8 +227,8 @@ impl Worker {
         *self.shared.gate.lock().unwrap() = Some((entered, blocked));
         (wait, release)
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn open(home: PathBuf) -> Result<Self> {
+    #[cfg(test)]
+    pub(crate) async fn open(home: PathBuf) -> Result<Self> {
         tokio::task::spawn_blocking(move || {
             Self::start(
                 home,
