@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import OttamBackendClient
 import OttamCore
+import OttamLocalCore
 import OSLog
 import SwiftUI
 

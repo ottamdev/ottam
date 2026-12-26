@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import OSLog
 import OttamBackendClient
+import OttamLocalCore
 
 let computerUseLogger = Logger(
     subsystem: Bundle.main.bundleIdentifier ?? "dev.ottam.Ottam",

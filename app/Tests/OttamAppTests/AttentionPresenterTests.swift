@@ -1,5 +1,6 @@
 import Foundation
 import OttamBackendClient
+import OttamLocalCore
 import Testing
 @preconcurrency import UserNotifications
 @testable import OttamApp

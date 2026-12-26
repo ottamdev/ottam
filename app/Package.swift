@@ -16,6 +16,7 @@ let package = Package(
         .library(name: "OttamCore", targets: ["OttamCore"]),
         .library(name: "OttamGhostty", targets: ["OttamGhostty"]),
         .library(name: "OttamInstrumentation", targets: ["OttamInstrumentation"]),
+        .library(name: "OttamLocalCore", targets: ["OttamLocalCore"]),
         .library(name: "OttamMarkdownEngine", targets: ["OttamMarkdownEngine"]),
         .library(name: "OttamPresentationLogic", targets: ["OttamPresentationLogic"]),
         .library(name: "OttamTranscriptFixtures", targets: ["OttamTranscriptFixtures"]),
@@ -39,6 +40,7 @@ let package = Package(
                 "OttamCore",
                 "OttamGhostty",
                 "OttamInstrumentation",
+                "OttamLocalCore",
                 "OttamMarkdownEngine",
                 "OttamPresentationLogic",
                 "OttamWorkspaceLogic",
@@ -58,6 +60,12 @@ let package = Package(
         .target(
             name: "OttamBackendClient",
             dependencies: ["OttamCore"]
+        ),
+        // Running Core on this Mac: the child process and its transport, home
+        // paths, and pasteboard image intake.
+        .target(
+            name: "OttamLocalCore",
+            dependencies: ["OttamBackendClient", "OttamCore"]
         ),
         .target(
             name: "OttamAccessibility"
@@ -116,8 +124,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "OttamBackendClientTests",
-            dependencies: ["OttamBackendClient"],
+            dependencies: ["OttamBackendClient", "OttamLocalCore"],
             path: "Tests/OttamBackendClientTests"
+        ),
+        .testTarget(
+            name: "OttamLocalCoreTests",
+            dependencies: ["OttamLocalCore"],
+            path: "Tests/OttamLocalCoreTests"
         ),
         .testTarget(
             name: "OttamBackendTransportTests",

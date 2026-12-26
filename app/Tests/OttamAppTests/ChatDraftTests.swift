@@ -1,6 +1,6 @@
 import AppKit
 import OttamBackendClient
-import OttamCore
+import OttamLocalCore
 import OttamPresentationLogic
 import SwiftUI
 import Testing

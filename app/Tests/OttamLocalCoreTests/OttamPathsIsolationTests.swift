@@ -1,5 +1,5 @@
 import Testing
-@testable import OttamBackendClient
+@testable import OttamLocalCore
 
 @Suite("Isolated dev home guard")
 struct OttamPathsIsolationTests {

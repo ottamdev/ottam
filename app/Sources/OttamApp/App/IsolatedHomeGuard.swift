@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import OttamBackendClient
+import OttamLocalCore
 import OSLog
 
 /// A `run-app.sh` isolated instance gets its home from the bundle's

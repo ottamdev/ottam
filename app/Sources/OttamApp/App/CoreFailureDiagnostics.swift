@@ -1,4 +1,5 @@
 import OttamBackendClient
+import OttamLocalCore
 import Foundation
 
 /// Snapshot of the most recent ottam-core launch logs, gathered when the

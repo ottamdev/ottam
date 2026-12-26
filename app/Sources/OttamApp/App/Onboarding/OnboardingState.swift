@@ -1,5 +1,6 @@
 import Foundation
 import OttamBackendClient
+import OttamLocalCore
 
 /// What first-launch onboarding has done in this home.
 struct OnboardingRecord: Codable, Equatable {

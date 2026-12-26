@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import OSLog
 import OttamBackendClient
-import OttamCore
+import OttamLocalCore
 import OttamPresentationLogic
 import OttamWorkspaceLogic
 

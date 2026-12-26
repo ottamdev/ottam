@@ -1,4 +1,5 @@
 import OttamBackendClient
+import OttamLocalCore
 import SwiftUI
 
 struct StorageSettingsView: View {

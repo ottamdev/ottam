@@ -1,7 +1,8 @@
 import Foundation
 import Darwin
 import Testing
-@testable import OttamBackendClient
+import OttamBackendClient
+@testable import OttamLocalCore
 
 @Suite("Process JSONL transport", .serialized, .timeLimit(.minutes(1)))
 struct ProcessJSONLTransportTests {
