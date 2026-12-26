@@ -24,6 +24,8 @@ Scan uncommitted changes, group them by unit of work, commit, and push the curre
    - `./scripts/test-rust-core.sh --lib --filter <pattern>`
    - `./scripts/test-rust-core.sh --test <target> [--filter <pattern>]`
    - `./scripts/test-app.sh --filter <pattern>`
+   - `./scripts/test-shared.sh` when `shared/` changed: pull request CI does not
+     run its iOS half
 
    Reuse passing results while relevant code is unchanged. Full suites
    (`./scripts/test-rust-core.sh` and `./scripts/test-app.sh`) belong in CI;

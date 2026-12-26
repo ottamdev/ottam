@@ -4,9 +4,7 @@ import Foundation
 import Observation
 import OSLog
 
-extension TerminalID: Identifiable {
-    public var id: String { rawValue }
-
+extension TerminalID {
     init() {
         self.init(UUID().uuidString.lowercased())
     }

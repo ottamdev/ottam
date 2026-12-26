@@ -124,10 +124,12 @@ jobs:
       - uses: actions/cache@v6
         if: needs.changes.outputs.swift == 'true'
         with:
-          path: .build/swift-tests
-          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('app/Package.swift', 'app/Package.resolved', 'scripts/fetch-ghosttykit.sh') }}-${{ github.sha }}
+          path: |
+            .build/swift-tests
+            .build/shared-tests
+          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('app/Package.swift', 'app/Package.resolved', 'shared/Package.swift', 'scripts/fetch-ghosttykit.sh') }}-${{ github.sha }}
           restore-keys: |
-            swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('app/Package.swift', 'app/Package.resolved', 'scripts/fetch-ghosttykit.sh') }}-
+            swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('app/Package.swift', 'app/Package.resolved', 'shared/Package.swift', 'scripts/fetch-ghosttykit.sh') }}-
       - name: Protocol alignment, app build, real-core integration, and Swift tests
         if: needs.changes.outputs.swift == 'true'
         run: ./scripts/check-protocol-alignment.sh --skip-protocol-tests
@@ -136,5 +138,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: swift-test-failure
-          path: .build/test-app-last.log
+          path: |
+            .build/test-app-last.log
+            .build/test-shared-last.log
           if-no-files-found: ignore

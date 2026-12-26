@@ -12,8 +12,8 @@ def surfaces(paths):
             continue
         shared = path.startswith(('.github/workflows/', '.githooks/', 'scripts/'))
         toolchain = path in ('rust-toolchain.toml', 'rust-toolchain')
-        rust |= path.startswith(('backend/', 'app/')) or shared or toolchain
-        swift |= path.startswith(('app/', 'backend/')) or shared or toolchain
+        rust |= path.startswith(('backend/', 'app/', 'shared/')) or shared or toolchain
+        swift |= path.startswith(('app/', 'backend/', 'shared/')) or shared or toolchain
     return {'rust': rust, 'swift': swift, 'docs': docs}
 
 

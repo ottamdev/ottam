@@ -669,7 +669,7 @@ fn generated_terminal_fixtures_match_types() {
 #[test]
 fn generated_swift_protocol_types_are_fresh() {
     let path = crate_root()
-        .join("../../../app/Sources/OttamBackendClient/ProtocolTypes.generated.swift");
+        .join("../../../shared/Sources/OttamBackendClient/ProtocolTypes.generated.swift");
     let committed = fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!("failed to read {}: {error}", path.display());
     });

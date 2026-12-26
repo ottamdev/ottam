@@ -262,6 +262,8 @@ build_isolated_source_app() {
         "$ROOT_DIR/app/Package.resolved" \
         "$ROOT_DIR/app/Sources" \
         "$ROOT_DIR/app/Resources" \
+        "$ROOT_DIR/shared/Package.swift" \
+        "$ROOT_DIR/shared/Sources" \
         "$ROOT_DIR/backend/Cargo.toml" \
         "$ROOT_DIR/backend/Cargo.lock" \
         "$ROOT_DIR/backend/crates" \

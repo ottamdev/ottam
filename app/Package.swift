@@ -11,18 +11,16 @@ let package = Package(
         .executable(name: "OttamApp", targets: ["OttamApp"]),
         .executable(name: "ottam", targets: ["OttamCLI"]),
         .executable(name: "OttamBackendClientTests", targets: ["OttamBackendClientTests"]),
-        .library(name: "OttamBackendClient", targets: ["OttamBackendClient"]),
         .library(name: "OttamAccessibility", targets: ["OttamAccessibility"]),
-        .library(name: "OttamCore", targets: ["OttamCore"]),
         .library(name: "OttamGhostty", targets: ["OttamGhostty"]),
         .library(name: "OttamInstrumentation", targets: ["OttamInstrumentation"]),
         .library(name: "OttamLocalCore", targets: ["OttamLocalCore"]),
         .library(name: "OttamMarkdownEngine", targets: ["OttamMarkdownEngine"]),
-        .library(name: "OttamPresentationLogic", targets: ["OttamPresentationLogic"]),
-        .library(name: "OttamTranscriptFixtures", targets: ["OttamTranscriptFixtures"]),
-        .library(name: "OttamWorkspaceLogic", targets: ["OttamWorkspaceLogic"])
+        .library(name: "OttamTranscriptFixtures", targets: ["OttamTranscriptFixtures"])
     ],
     dependencies: [
+        // Protocol types, client and pure logic that also build for iOS.
+        .package(path: "../shared"),
         // In-app updates. Exact pin: the release bundle embeds and signs this
         // framework's helpers, so a version bump is a reviewed change.
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1")
@@ -35,15 +33,15 @@ let package = Package(
         .executableTarget(
             name: "OttamApp",
             dependencies: [
-                "OttamBackendClient",
                 "OttamAccessibility",
-                "OttamCore",
                 "OttamGhostty",
                 "OttamInstrumentation",
                 "OttamLocalCore",
                 "OttamMarkdownEngine",
-                "OttamPresentationLogic",
-                "OttamWorkspaceLogic",
+                .product(name: "OttamBackendClient", package: "shared"),
+                .product(name: "OttamCore", package: "shared"),
+                .product(name: "OttamPresentationLogic", package: "shared"),
+                .product(name: "OttamWorkspaceLogic", package: "shared"),
                 .product(name: "Sparkle", package: "Sparkle")
             ],
             resources: [
@@ -57,15 +55,14 @@ let package = Package(
         .executableTarget(
             name: "OttamCLI"
         ),
-        .target(
-            name: "OttamBackendClient",
-            dependencies: ["OttamCore"]
-        ),
         // Running Core on this Mac: the child process and its transport, home
         // paths, and pasteboard image intake.
         .target(
             name: "OttamLocalCore",
-            dependencies: ["OttamBackendClient", "OttamCore"]
+            dependencies: [
+                .product(name: "OttamBackendClient", package: "shared"),
+                .product(name: "OttamCore", package: "shared")
+            ]
         ),
         .target(
             name: "OttamAccessibility"
@@ -86,29 +83,12 @@ let package = Package(
         .target(
             name: "OttamInstrumentation"
         ),
-        .target(
-            name: "OttamCore"
-        ),
-        // Pure, synchronous Workspace rules — sidebar grouping and working-root
-        // resolution. Kept out of the app target so it stays testable and free
-        // of SwiftUI; depends only on the generated protocol types.
-        .target(
-            name: "OttamWorkspaceLogic",
-            dependencies: ["OttamBackendClient"]
-        ),
         // Renderer-neutral Markdown parsing, styling, tokenization and image
         // loading. Ownership boundaries:
         // docs/architecture/app/chat/transcript/markdown-renderer.md.
         .target(
             name: "OttamMarkdownEngine",
             dependencies: ["OttamInstrumentation"]
-        ),
-        // Pure app-wide presentation decisions. Views consume these typed
-        // values; native tests own their full state matrices without mounting
-        // SwiftUI or launching Ottam.
-        .target(
-            name: "OttamPresentationLogic",
-            dependencies: ["OttamBackendClient", "OttamWorkspaceLogic"]
         ),
         .target(
             name: "OttamGhostty",
@@ -124,23 +104,17 @@ let package = Package(
         ),
         .executableTarget(
             name: "OttamBackendClientTests",
-            dependencies: ["OttamBackendClient", "OttamLocalCore"],
+            dependencies: [
+                "OttamLocalCore",
+                .product(name: "OttamBackendClient", package: "shared"),
+                .product(name: "OttamCore", package: "shared")
+            ],
             path: "Tests/OttamBackendClientTests"
         ),
         .testTarget(
             name: "OttamLocalCoreTests",
             dependencies: ["OttamLocalCore"],
             path: "Tests/OttamLocalCoreTests"
-        ),
-        .testTarget(
-            name: "OttamBackendTransportTests",
-            dependencies: ["OttamBackendClient"],
-            path: "Tests/OttamBackendTransportTests"
-        ),
-        .testTarget(
-            name: "OttamWorkspaceLogicTests",
-            dependencies: ["OttamWorkspaceLogic"],
-            path: "Tests/OttamWorkspaceLogicTests"
         ),
         .testTarget(
             name: "OttamMarkdownEngineTests",
@@ -155,11 +129,6 @@ let package = Package(
             name: "OttamAppTests",
             dependencies: ["OttamApp"],
             path: "Tests/OttamAppTests"
-        ),
-        .testTarget(
-            name: "OttamPresentationLogicTests",
-            dependencies: ["OttamPresentationLogic"],
-            path: "Tests/OttamPresentationLogicTests"
         )
     ],
     swiftLanguageModes: [.v5]

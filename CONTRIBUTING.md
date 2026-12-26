@@ -41,6 +41,10 @@ gates:
 ./scripts/test-app.sh
 ```
 
+```bash
+./scripts/test-shared.sh
+```
+
 - For docs and scripts, run `./scripts/check-docs.sh` and `git diff --check`.
 - For protocol changes, regenerate the Swift, schemas, and fixtures with the
   command in the Verification table. Never hand-edit them.

@@ -3,7 +3,7 @@
 //! The emitter consumes the same in-memory schema bundle the JSON artifacts are
 //! written from, so "schema artifacts fresh" transitively implies the generated
 //! Swift reflects the current Rust types. Output is committed at
-//! `app/Sources/OttamBackendClient/ProtocolTypes.generated.swift` and
+//! `shared/Sources/OttamBackendClient/ProtocolTypes.generated.swift` and
 //! byte-guarded by `tests/artifacts.rs`.
 
 mod model;

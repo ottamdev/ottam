@@ -56,6 +56,13 @@ reject "bootstrap-owned run recovery SQL" 'UPDATE[[:space:]]+conversation_runs' 
 reject "Core client construction outside OttamAppRuntime" \
   'OttamCoreProcessClient[[:space:]]*\(' app/Sources/OttamApp \
   --exclude=OttamAppRuntime.swift
+# shared/ compiles for iOS too, and pull request CI only builds it for macOS.
+reject "a UI framework in shared Swift" \
+  '^[[:space:]]*((@[[:alnum:]_]+(\([^)]*\))?|public|package|internal|private|fileprivate)[[:space:]]+)*import[[:space:]]+([a-z]+[[:space:]]+)?(AppKit|UIKit|SwiftUI|Cocoa)([^[:alnum:]_]|$)' \
+  shared/Package.swift shared/Sources
+reject "a child process or the Mac home folder in shared Swift" \
+  '(^|[^[:alnum:]_.])(Foundation\.)?Process[[:space:]]*[(.]|homeDirectoryForCurrentUser' \
+  shared/Package.swift shared/Sources
 # Every Workspace root is addressed.
 reject "an unaddressed Workspace root" 'WorkspaceRootView[[:space:]]*\([[:space:]]*\)' \
   app/Sources/OttamApp

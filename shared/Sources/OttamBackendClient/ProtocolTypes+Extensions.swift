@@ -73,6 +73,10 @@ extension ConversationRunSummary: Identifiable {
     public var id: ConversationRunID { runID }
 }
 
+extension TerminalID: Identifiable {
+    public var id: String { rawValue }
+}
+
 // MARK: - Wire-value conveniences
 
 extension AgentPermissionOutcome {

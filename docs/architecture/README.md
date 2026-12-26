@@ -54,6 +54,10 @@ Terminal identities and Terminal scrollback do not.
   delivery state and deletion policy.
 - [Protocol](backend/core.md#protocol): the typed Swift↔Rust boundary and
   generated artifacts.
+- Shared Swift (`shared/Package.swift`): the generated protocol types, the
+  typed client and pure logic. It has no dependencies, UI framework or child
+  processes, so it builds for macOS and iOS. Running Core on this Mac belongs
+  to `app/Sources/OttamLocalCore`.
 - [macOS Native UI](app/macos-ui.md): the Swift app shell, window policy and
   transient UI state.
 - [Chat](app/chat/README.md): Chat presentation, composer and attachments,
