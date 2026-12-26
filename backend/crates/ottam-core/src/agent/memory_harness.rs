@@ -168,6 +168,8 @@ struct MemoryState {
     sessions: BTreeMap<HarnessSessionId, MemorySession>,
     calls: Vec<MemoryCall>,
     next_session: u64,
+    /// What `new_session` asked for, kept after the session is deleted.
+    configs: BTreeMap<HarnessSessionId, SessionConfigRequest>,
 }
 
 struct MemorySession {
@@ -209,6 +211,12 @@ impl MemoryHarness {
             .sessions
             .get(session_id)
             .is_some_and(|session| session.turn.is_some())
+    }
+
+    /// The configuration the session was created with, as the agent
+    /// received it, even once the session is deleted.
+    pub fn session_config(&self, session_id: &HarnessSessionId) -> Option<SessionConfigRequest> {
+        self.state().configs.get(session_id).cloned()
     }
 
     /// Sends `update` on the session, as the agent streams output into its
@@ -333,7 +341,7 @@ impl HarnessAdapter for MemoryHarness {
     fn new_session(
         &self,
         cwd: PathBuf,
-        _config: SessionConfigRequest,
+        config: SessionConfigRequest,
     ) -> HarnessFuture<'_, HarnessSessionId> {
         let mut state = self.state();
         state.next_session += 1;
@@ -356,6 +364,7 @@ impl HarnessAdapter for MemoryHarness {
                 settled_at: None,
             },
         );
+        state.configs.insert(session_id.clone(), config);
         state.calls.push(MemoryCall::NewSession(session_id.clone()));
         Box::pin(async move { Ok(session_id) })
     }
