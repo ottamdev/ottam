@@ -15,8 +15,8 @@ jobs:
     timeout-minutes: 45
     env:
       OTTAM_UI_TEST_DRIVER_TOPOLOGY: direct
-      XCODEGEN_VERSION: 2.46.0
-      XCODEGEN_ZIP_SHA256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
+      XCODEGEN_VERSION: 2.49.1
+      XCODEGEN_ZIP_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -35,7 +35,7 @@ jobs:
           key: cua-driver-${{ hashFiles('scripts/fetch-cua-driver.sh', 'app/Signing/cua-driver.entitlements') }}
       - name: Fetch cua-driver
         run: ./scripts/fetch-cua-driver.sh
-      - name: Install XcodeGen 2.46.0
+      - name: Install XcodeGen 2.49.1
         run: |
           archive="$RUNNER_TEMP/xcodegen-$XCODEGEN_VERSION.zip"
           install_root="$RUNNER_TEMP/xcodegen-$XCODEGEN_VERSION"

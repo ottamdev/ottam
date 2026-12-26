@@ -51,7 +51,7 @@ gates:
 - Pull request CI does not run real-window UI checks. For UI changes, run the
   affected scenario locally and include what you saw in the pull request (see
   [UI Verification](AGENTS.md#ui-verification)). These runs also need XcodeGen
-  2.46.0, an Apple Development signing identity, and Accessibility and Screen
+  2.49.1, an Apple Development signing identity, and Accessibility and Screen
   Recording access; [ui-testing/README.md](ui-testing/README.md) has the setup.
   If you can't run them, say so in the pull request so a maintainer can.
 
