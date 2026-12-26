@@ -1,4 +1,4 @@
-use crate::core_error::CoreError;
+use crate::error::{GitError, GitErrorKind};
 use crate::git::{self, run_git, run_git_with_allowed_exit_codes};
 use ottam_protocol::{
     DiffFile, DiffHunk, DiffLine, DiffSnapshot, GitBranchesResult, GitLogResult, OmittedFile,
@@ -63,7 +63,7 @@ impl ResolvedBase {
 pub fn resolve_source_base(
     repo_path: &str,
     base: &SourceBase,
-) -> Result<Option<ResolvedBase>, CoreError> {
+) -> Result<Option<ResolvedBase>, GitError> {
     if let Some(reference) = base.recorded_ref.as_deref() {
         if let Ok(Some(commit)) = git::resolve_commit(repo_path, reference) {
             return Ok(Some(ResolvedBase::Ref {
@@ -88,11 +88,12 @@ pub fn resolve_source_base(
 pub fn load_git_diff_snapshot(
     repo_path: &str,
     target: &DiffTarget,
-) -> Result<DiffSnapshot, CoreError> {
+) -> Result<DiffSnapshot, GitError> {
     if repo_path.trim().is_empty() {
-        return Err(
-            CoreError::new("projectRootRequired", "project root is required").recoverable(true),
-        );
+        return Err(GitError::new(
+            GitErrorKind::ProjectRootRequired,
+            "project root is required",
+        ));
     }
 
     let started = Instant::now();
@@ -108,32 +109,24 @@ pub fn load_git_diff_snapshot(
     let (diff_output, include_untracked) = match target {
         DiffTarget::WorkingTree => (run_tracked_diff(repo_path)?, true),
         DiffTarget::BaseRef(reference) => {
-            let commit = resolve_review_ref(repo_path, reference)?.ok_or_else(|| {
-                CoreError::new(
-                    "gitBaseRefNotFound",
-                    format!("The base branch “{reference}” was not found in this repository."),
-                )
-                .with_path(repo_path)
-                .recoverable(true)
-            })?;
+            let commit = resolve_review_ref(repo_path, reference)?
+                .ok_or_else(|| base_ref_not_found(repo_path, reference))?;
             (run_diff_from_merge_base(repo_path, &commit)?, true)
         }
         DiffTarget::SourceBase(base) => {
             let resolved = resolve_source_base(repo_path, base)?.ok_or_else(|| {
-                CoreError::new(
-                    "gitBaseUnavailable",
+                GitError::new(
+                    GitErrorKind::BaseUnavailable,
                     "This checkout has no base branch to compare against.",
                 )
                 .with_path(repo_path)
-                .recoverable(true)
             })?;
             (run_diff_from_merge_base(repo_path, resolved.commit())?, true)
         }
         DiffTarget::Commit(sha) => {
             let commit = git::resolve_commit_sha(repo_path, sha)?.ok_or_else(|| {
-                CoreError::new("gitCommitNotFound", "The selected commit was not found.")
+                GitError::new(GitErrorKind::CommitNotFound, "The selected commit was not found.")
                     .with_path(repo_path)
-                    .recoverable(true)
             })?;
             (run_commit_diff(repo_path, &commit)?, false)
         }
@@ -154,11 +147,7 @@ pub fn load_git_diff_snapshot(
         &(diff_output + &untracked_diff_output),
         omitted_files,
     )
-    .map_err(|error| {
-        CoreError::new("diffParseFailed", error)
-            .with_path(repo_path)
-            .recoverable(true)
-    })?;
+    .map_err(|error| GitError::new(GitErrorKind::DiffParseFailed, error).with_path(repo_path))?;
     if !include_untracked {
         snapshot.untracked_files.clear();
     }
@@ -677,7 +666,7 @@ fn split_lines(output: &str) -> Vec<&str> {
     }
 }
 
-fn run_tracked_diff(repo_path: &str) -> Result<String, CoreError> {
+fn run_tracked_diff(repo_path: &str) -> Result<String, GitError> {
     if has_git_head(repo_path) {
         return run_git(
             repo_path,
@@ -697,38 +686,43 @@ fn run_tracked_diff(repo_path: &str) -> Result<String, CoreError> {
 
 /// [`git::resolve_commit`] for a ref a Review request names, refusing a
 /// malformed ref in Review's own terms rather than worktree creation's.
-fn resolve_review_ref(repo_path: &str, reference: &str) -> Result<Option<String>, CoreError> {
+fn resolve_review_ref(repo_path: &str, reference: &str) -> Result<Option<String>, GitError> {
     git::resolve_commit(repo_path, reference).map_err(|error| {
-        if error.kind == "worktreeInvalidBaseRef" {
-            CoreError::new(
-                "gitInvalidRef",
+        if error.kind == GitErrorKind::InvalidBaseRef {
+            GitError::new(
+                GitErrorKind::InvalidRef,
                 "The selected branch is not a valid git branch reference.",
             )
             .with_path(repo_path)
-            .recoverable(true)
         } else {
             error
         }
     })
 }
 
+fn base_ref_not_found(repo_path: &str, reference: &str) -> GitError {
+    GitError::new(
+        GitErrorKind::BaseRefNotFound,
+        format!("The base branch “{reference}” was not found in this repository."),
+    )
+    .with_path(repo_path)
+}
+
 /// The working tree against the merge base of `base_commit` and `HEAD`.
-fn run_diff_from_merge_base(repo_path: &str, base_commit: &str) -> Result<String, CoreError> {
+fn run_diff_from_merge_base(repo_path: &str, base_commit: &str) -> Result<String, GitError> {
     if !has_git_head(repo_path) {
-        return Err(CoreError::new(
-            "gitBaseUnavailable",
+        return Err(GitError::new(
+            GitErrorKind::BaseUnavailable,
             "This repository has no commits to compare against a base.",
         )
-        .with_path(repo_path)
-        .recoverable(true));
+        .with_path(repo_path));
     }
     let merge_base = git::merge_base_with_head(repo_path, base_commit)?.ok_or_else(|| {
-        CoreError::new(
-            "gitNoMergeBase",
+        GitError::new(
+            GitErrorKind::NoMergeBase,
             "This branch shares no history with the selected base.",
         )
         .with_path(repo_path)
-        .recoverable(true)
     })?;
     run_git(
         repo_path,
@@ -745,7 +739,7 @@ fn run_diff_from_merge_base(repo_path: &str, base_commit: &str) -> Result<String
 }
 
 /// One commit against its first parent; a root commit against nothing.
-fn run_commit_diff(repo_path: &str, commit: &str) -> Result<String, CoreError> {
+fn run_commit_diff(repo_path: &str, commit: &str) -> Result<String, GitError> {
     run_git(
         repo_path,
         [
@@ -767,16 +761,10 @@ fn run_commit_diff(repo_path: &str, commit: &str) -> Result<String, CoreError> {
 
 /// `git.log`: commits on `HEAD` since `base_ref`, or recent ones when there
 /// is no base or the branch has none of its own.
-pub fn load_git_log(repo_path: &str, base_ref: Option<&str>) -> Result<GitLogResult, CoreError> {
+pub fn load_git_log(repo_path: &str, base_ref: Option<&str>) -> Result<GitLogResult, GitError> {
     if let Some(reference) = base_ref {
-        let commit = resolve_review_ref(repo_path, reference)?.ok_or_else(|| {
-            CoreError::new(
-                "gitBaseRefNotFound",
-                format!("The base branch “{reference}” was not found in this repository."),
-            )
-            .with_path(repo_path)
-            .recoverable(true)
-        })?;
+        let commit = resolve_review_ref(repo_path, reference)?
+            .ok_or_else(|| base_ref_not_found(repo_path, reference))?;
         let (commits, truncated) =
             git::commit_log(repo_path, Some(&commit), git::MAX_BRANCH_LOG_COMMITS)?;
         if !commits.is_empty() {
@@ -795,12 +783,14 @@ pub fn load_git_log(repo_path: &str, base_ref: Option<&str>) -> Result<GitLogRes
     })
 }
 
-/// `git.branches`: the branches a source can compare against, and its base.
+/// `git.branches`: the branches a source can compare against, and its base,
+/// ordered as [`git::worktree_base_branches`] orders them.
 pub fn load_git_branches(
     repo_path: &str,
     base: &SourceBase,
-) -> Result<GitBranchesResult, CoreError> {
-    let listed = git::worktree_base_branches(repo_path)?;
+    managed_prefix: &str,
+) -> Result<GitBranchesResult, GitError> {
+    let listed = git::worktree_base_branches(repo_path, managed_prefix)?;
     let (base_ref, base_commit) = match resolve_source_base(repo_path, base)? {
         Some(ResolvedBase::Ref { reference, .. }) => (Some(reference), None),
         Some(ResolvedBase::Commit(commit)) => (None, Some(commit)),
@@ -833,7 +823,7 @@ fn has_git_head(repo_path: &str) -> bool {
 fn run_untracked_diffs(
     repo_path: &str,
     nul_separated_paths: &str,
-) -> Result<(String, Vec<OmittedFile>), CoreError> {
+) -> Result<(String, Vec<OmittedFile>), GitError> {
     let mut output = String::new();
     let mut omitted_files = Vec::new();
     let mut rendered_count = 0;
@@ -906,7 +896,7 @@ fn is_binary_file(path: &Path) -> io::Result<bool> {
     Ok(buffer[..count].contains(&0))
 }
 
-fn run_git_diff_no_index(repo_path: &str, path: &str) -> Result<String, CoreError> {
+fn run_git_diff_no_index(repo_path: &str, path: &str) -> Result<String, GitError> {
     let started = Instant::now();
     let output = run_git_with_allowed_exit_codes(
         repo_path,
@@ -1345,23 +1335,23 @@ index 83db48f..f735c2d 100644
         let kind = |target: DiffTarget| load_git_diff_snapshot(&path, &target).unwrap_err().kind;
 
         for input in ["HEAD", "HEAD~1", "main", "--output=/tmp/x", "-p", "abcdef", "deadbeef^"] {
-            assert_eq!(kind(DiffTarget::Commit(input.to_string())), "gitInvalidCommit", "{input}");
+            assert_eq!(kind(DiffTarget::Commit(input.to_string())), GitErrorKind::InvalidCommit, "{input}");
         }
-        assert_eq!(kind(DiffTarget::Commit("deadbeef".to_string())), "gitCommitNotFound");
+        assert_eq!(kind(DiffTarget::Commit("deadbeef".to_string())), GitErrorKind::CommitNotFound);
         for input in ["main", "HEAD", "refs/heads/main~1", "--all", "refs/tags/v1"] {
             let error = kind(DiffTarget::BaseRef(input.to_string()));
             assert!(
-                error == "gitInvalidRef" || error == "gitBaseRefNotFound",
-                "{input}: {error}"
+                error == GitErrorKind::InvalidRef || error == GitErrorKind::BaseRefNotFound,
+                "{input}: {error:?}"
             );
         }
         assert_eq!(
             kind(DiffTarget::BaseRef("refs/heads/missing".to_string())),
-            "gitBaseRefNotFound"
+            GitErrorKind::BaseRefNotFound
         );
         assert_eq!(
             load_git_log(&path, Some("main~1")).unwrap_err().kind,
-            "gitInvalidRef"
+            GitErrorKind::InvalidRef
         );
     }
 
@@ -1398,7 +1388,7 @@ index 83db48f..f735c2d 100644
             load_git_diff_snapshot(&path, &DiffTarget::SourceBase(SourceBase::default()))
                 .unwrap_err()
                 .kind,
-            "gitBaseUnavailable"
+            GitErrorKind::BaseUnavailable
         );
     }
 
@@ -1442,6 +1432,7 @@ index 83db48f..f735c2d 100644
                 recorded_ref: None,
                 base_commit: Some(base_commit),
             },
+            "ottam/",
         )
         .unwrap();
         assert_eq!(listed.current_branch.as_deref(), Some("ottam/feature"));
@@ -1462,7 +1453,7 @@ index 83db48f..f735c2d 100644
         assert_eq!(listed.detached_head, None);
 
         run_test_git(repo.path(), ["checkout", "--quiet", "--detach"]);
-        let detached = load_git_branches(&path, &SourceBase::default()).unwrap();
+        let detached = load_git_branches(&path, &SourceBase::default(), "ottam/").unwrap();
         assert_eq!(detached.current_branch, None);
         assert_eq!(detached.detached_head.as_deref().map(str::len), Some(7));
     }

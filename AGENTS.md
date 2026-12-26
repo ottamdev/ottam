@@ -209,7 +209,7 @@ Swift logs use the bundle id as subsystem (`dev.ottam.Ottam`, or
 `dev.ottam.Ottam.dev.<id>` for `run-app.sh` instances). Backend logs live under
 `${OTTAM_LOG_DIR:-${OTTAM_HOME:-$HOME/.ottam}/logs}`; `run-app.sh` instances
 log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
-`RUST_LOG`, default `ottam_core=info,warn`.
+`RUST_LOG`, default `ottam_core=info,ottam_git=info,warn`.
 
 ```sh
 ./scripts/logs-app.sh --all --last 10m
@@ -231,5 +231,5 @@ log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
   `docs/architecture/backend/acp.md`); find it with
   `rg 'Unhandled agent traffic' .build/run-app/*/logs ~/.ottam/logs`. To see
   the raw ACP wire for a bounded local session, run
-  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
+  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,ottam_git=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
   then delete those logs.
