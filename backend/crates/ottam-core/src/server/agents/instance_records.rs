@@ -133,6 +133,75 @@ mod tests {
         }
     }
 
+    fn opencode(home: &std::path::Path, database: &str) -> HomeLayout {
+        HomeLayout::Existing {
+            path: home.to_path_buf(),
+            environment: BTreeMap::from([
+                ("XDG_DATA_HOME".into(), None),
+                ("XDG_CONFIG_HOME".into(), None),
+                ("OPENCODE_DB".into(), Some(database.into())),
+                ("OPENCODE_CONFIG_DIR".into(), None),
+                ("OPENCODE_CONFIG_CONTENT".into(), None),
+            ]),
+        }
+    }
+
+    /// OpenCode's path is only its database's directory, so two databases
+    /// under one home are two setups, and reattaching one finds it again.
+    /// Its database may be relative to the data home; no other variable may.
+    #[tokio::test]
+    async fn opencode_setups_under_one_home_are_told_apart_by_their_database() {
+        let scratch = tempfile::tempdir().unwrap();
+        let database =
+            crate::storage::Database::open_test_home(scratch.path().join("ottam")).unwrap();
+        let home = scratch.path().join("opencode");
+        std::fs::create_dir_all(&home).unwrap();
+        let attach = |layout: HomeLayout| {
+            let database = database.clone();
+            async move {
+                database
+                    .run("test.opencode.attach", move |connection| {
+                        add_existing(connection, "opencode", "OpenCode — Your setup", &layout)
+                    })
+                    .await
+            }
+        };
+        let one_db = home.join("one.db").to_string_lossy().into_owned();
+        let two_db = home.join("two.db").to_string_lossy().into_owned();
+        let one = attach(opencode(&home, &one_db)).await.unwrap();
+        let two = attach(opencode(&home, &two_db)).await.unwrap();
+        assert_ne!(one.id, two.id);
+        assert_eq!(attach(opencode(&home, &one_db)).await.unwrap().id, one.id);
+        assert_eq!(attach(opencode(&home, &one_db)).await.unwrap().home, one.home);
+
+        let relative = attach(opencode(&home, "one.db")).await.unwrap();
+        assert_ne!(relative.id, one.id);
+        assert_eq!(attach(opencode(&home, "one.db")).await.unwrap().id, relative.id);
+        let HomeLayout::Existing { mut environment, .. } = opencode(&home, &one_db) else {
+            unreachable!()
+        };
+        environment.insert("XDG_DATA_HOME".into(), Some("data".into()));
+        let error = attach(HomeLayout::Existing {
+            path: home.clone(),
+            environment,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, "invalidAgentHome");
+
+        let listed = database.run("test.opencode.list", list).await.unwrap();
+        let ids: Vec<_> = listed
+            .iter()
+            // The baseline's managed `opencode` seed is not an attached setup.
+            .filter(|instance| {
+                instance.harness_id.0 == "opencode"
+                    && matches!(instance.home, HomeLayout::Existing { .. })
+            })
+            .map(|instance| instance.id.clone())
+            .collect();
+        assert_eq!(ids, [one.id, two.id, relative.id]);
+    }
+
     #[test]
     fn every_existing_setup_has_a_storage_policy() {
         for harness in EXISTING_SETUP_HARNESSES {
