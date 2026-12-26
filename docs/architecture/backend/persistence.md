@@ -239,6 +239,12 @@ predate it; Review then falls back to the default branch, then to
 - Create runs git first. A failed `git worktree add` (a failing
   `post-checkout` hook, the timeout) or a failed insert takes down the
   checkout, its registration and its branch.
+- Core settles exits without a recovery journal (2026-12-25): a commit-sized
+  crash window did not justify a schema. Shutdown lets worktree work in
+  flight finish, briefly, before the agents stop, so a quit records or
+  discards its checkout. Launch archives an active source whose folder under
+  this home's worktrees folder is gone, since it cannot run. A folder there
+  that no row holds is logged and left: nothing proves Core made it.
 - Removal archives the row first. An archived row owes its folder, and the
   branch left after it, until a removal settles both and sets
   `worktree_cleaned_at`; startup retries only unsettled rows, so it never

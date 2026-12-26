@@ -11965,6 +11965,36 @@ async fn removable_child(fixture: &WorktreeDelegation) -> (ConversationID, PathB
     (child, checkout)
 }
 
+/// A quit while Git removes a child's worktree still archives its source:
+/// shutdown settles the removal before the agents stop.
+#[tokio::test]
+async fn shutdown_finishes_a_parents_removal_in_flight() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, checkout) = removable_child(&fixture).await;
+    let tools = fixture.harness.bridge.ottam_tools();
+    let call = tools.remove_child_worktree(fixture.harness.caller(), child.0.clone());
+    tokio::pin!(call);
+    let command = tokio::select! {
+        result = &mut call => panic!("answered before the dispatcher: {:?}", result.map(|_| ()).map_err(|refusal| refusal.message)),
+        Some(command) = fixture.commands.recv() => command,
+    };
+    // The dispatcher hands Git the folder, then the client goes away.
+    fixture.server.handle_worktree_command(command).await;
+    let held = fixture
+        .server
+        .settle_worktree_work(&mut fixture.commands)
+        .await;
+    assert!(held.is_some(), "worktree work outlived the settle");
+    call.await.map_err(|refusal| refusal.message).expect("removes");
+    assert!(!checkout.exists());
+    assert_eq!(
+        fixture.root(&child).await.availability,
+        WorkingRootAvailability::Detached
+    );
+    drop(held);
+    fixture.harness.bridge.shutdown().await;
+}
+
 /// A removal waiting on the dispatcher holds no delegation lock: a delete
 /// on the dispatcher finishes, and `message_child` is refused rather than
 /// starting the child in a folder being removed.

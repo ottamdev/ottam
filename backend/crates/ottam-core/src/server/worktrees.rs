@@ -7,6 +7,9 @@
 //! Creation is filesystem then database, undoing the checkout when the
 //! transaction fails. Removal is database then filesystem: the archived row
 //! is what owes the removal, so a failure is retried on the next launch.
+//! A parent's removal is the exception, filesystem then database; shutdown
+//! lets it and any checkout finish, and launch archives a source whose
+//! folder is gone.
 
 use super::chat::NewWorktreeSource;
 use super::deferred::DeferredLane;
@@ -34,6 +37,10 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
 /// Worktree checkouts and removals run on their own lane: each can hold its
 /// slot for as long as git takes to write or delete a tree.
 pub(super) const WORKTREE_SLOTS: usize = 4;
+
+/// How long shutdown waits for worktree work in flight, inside the client's
+/// grace before SIGTERM (`super::TRANSCRIPT_DRAIN_TIMEOUT`'s note).
+const WORKTREE_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Words of the first message a branch name keeps.
 const BRANCH_WORDS: usize = 4;
@@ -437,6 +444,96 @@ pub(super) fn refuse_managed_project_path(home: &Path, canonical_path: &str) -> 
         .recoverable(true));
     }
     Ok(())
+}
+
+/// What a Core that exited mid-operation left, settled before serving.
+///
+/// An active source whose folder is gone (a parent's removal Git finished
+/// and Core never archived, or a folder deleted by hand) cannot run, so it is
+/// archived: its conversations read as detached, and the owed-removal retry
+/// settles its branch. Only a path inside this home's worktrees folder
+/// counts, so a moved or restored home archives nothing.
+///
+/// A folder there that no row holds is a checkout Core never recorded, or
+/// was never Core's: nothing proves which, so it is only counted, never
+/// removed.
+pub(super) async fn reconcile_on_launch(database: &Database) {
+    let sources = database
+        .run("worktree.launchSources", |connection| {
+            ProjectRepository::worktree_sources(connection)
+        })
+        .await;
+    let sources = match sources {
+        Ok(sources) => sources,
+        Err(error) => {
+            tracing::warn!(kind = error.kind, "worktree sources were not listed at launch");
+            return;
+        }
+    };
+    let home = database.home().to_path_buf();
+    let scanned = git::run_blocking("worktreeLaunchScan", move || Ok(scan_on_launch(&home, &sources))).await;
+    let Ok((missing, unrecorded)) = scanned else {
+        return;
+    };
+    if unrecorded > 0 {
+        tracing::warn!(
+            unrecorded,
+            "worktree folders no conversation records were left in place"
+        );
+    }
+    for source_id in missing {
+        let archived = database
+            .run("worktree.archiveMissing", move |connection| {
+                recorded_transaction(connection, "worktree.archiveMissing", |connection| {
+                    ProjectRepository::archive_worktree_source_in_transaction(
+                        connection,
+                        &source_id,
+                        chrono::Utc::now(),
+                    )
+                })
+            })
+            .await;
+        match archived {
+            Ok(_) => tracing::info!("archived a worktree whose folder was gone"),
+            Err(error) => tracing::warn!(kind = error.kind, "a worktree whose folder was gone was not archived"),
+        }
+    }
+}
+
+/// Active sources whose folder is gone, and how many folders under the
+/// worktrees root no source holds.
+fn scan_on_launch(
+    home: &Path,
+    sources: &[crate::storage::models::ProjectSource],
+) -> (Vec<ProjectSourceId>, usize) {
+    // No worktrees folder: Core never made one here.
+    let Ok(root) = worktrees_root(home).canonicalize() else {
+        return (Vec::new(), 0);
+    };
+    let missing = sources
+        .iter()
+        .filter(|source| source.archived_at.is_none())
+        .filter(|source| {
+            let path = Path::new(&source.canonical_path);
+            // A folder Core cannot look up is not gone.
+            path.starts_with(&root) && path != root && matches!(path.try_exists(), Ok(false))
+        })
+        .map(|source| source.id)
+        .collect();
+    let recorded = sources
+        .iter()
+        .map(|source| Path::new(&source.canonical_path))
+        .collect::<std::collections::HashSet<_>>();
+    let unrecorded = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|project| project.file_type().is_ok_and(|kind| kind.is_dir()))
+        .flat_map(|project| std::fs::read_dir(project.path()).into_iter().flatten().flatten())
+        .filter(|checkout| checkout.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|checkout| !recorded.contains(checkout.path().as_path()))
+        .count();
+    (missing, unrecorded)
 }
 
 /// Retry the removals archived worktrees still owe: a directory that
@@ -971,6 +1068,38 @@ impl AgentServer {
         }
     }
 
+    /// At shutdown, before the agents stop: lets checkouts and removals in
+    /// flight finish, a delegated checkout included, and finishes a parent's
+    /// removal Git is done with. A quit then leaves no checkout unrecorded and
+    /// no removed folder on an active source. Bounded by
+    /// [`WORKTREE_SETTLE_TIMEOUT`]; the slots it returns refuse new worktree
+    /// work for the rest of shutdown.
+    pub(super) async fn settle_worktree_work(
+        &mut self,
+        commands: &mut mpsc::UnboundedReceiver<WorktreeCommand>,
+    ) -> Option<OwnedSemaphorePermit> {
+        let lane = self.worktree_lane.as_ref()?.lane().clone();
+        let idle = lane.acquire_all();
+        tokio::pin!(idle);
+        let deadline = tokio::time::sleep(WORKTREE_SETTLE_TIMEOUT);
+        tokio::pin!(deadline);
+        let held = loop {
+            tokio::select! {
+                held = &mut idle => break held,
+                Some(command) = commands.recv() => self.handle_worktree_command(command).await,
+                () = &mut deadline => {
+                    tracing::warn!("worktree work was still running at shutdown");
+                    break None;
+                }
+            }
+        };
+        // A removal's task hands back its finish before letting go of its slot.
+        while let Ok(command) = commands.try_recv() {
+            self.handle_worktree_command(command).await;
+        }
+        held
+    }
+
     /// Checks a parent's removal on the dispatcher, where user runs start
     /// too, reserves the worktree, and hands Git the folder. A refusal comes
     /// back with the reply it is owed.
@@ -1072,8 +1201,8 @@ impl AgentServer {
             return Ok(removal);
         }
         // The folder is gone, so whoever is on the source now is detached.
-        // A crash before this leaves the source pointing at a missing folder
-        // (architecture: MCP › Worktrees).
+        // A crash before this leaves the source on a missing folder, which
+        // the next launch archives (`reconcile_on_launch`).
         match self
             .archive_worktree(workspace_id, released.source.id)
             .await
