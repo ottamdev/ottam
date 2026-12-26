@@ -721,6 +721,22 @@ impl ConversationRunCoordinator {
         self.active_runs.lock().await.contains_key(run_id)
     }
 
+    /// Writes what the live run has recorded so far, so its transcript
+    /// shows it. False when the run is not live.
+    #[cfg(test)]
+    pub(super) async fn flush_run_recorder(&self, run_id: &ConversationRunID) -> bool {
+        let context = self
+            .active_runs
+            .lock()
+            .await
+            .get(run_id)
+            .map(|run| run.context.clone());
+        match context {
+            Some(context) => flush_conversation_recorder(&context).await.is_ok(),
+            None => false,
+        }
+    }
+
     #[cfg(test)]
     pub(super) async fn run_finished(&self, run_id: &ConversationRunID) -> bool {
         self.active_runs
