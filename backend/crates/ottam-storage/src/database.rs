@@ -70,8 +70,10 @@ struct CheckpointValue {
     checkpointed: i64,
 }
 
+/// The home's exclusive lock, held while any `Database` clone or payload
+/// writer it handed out is alive.
 #[derive(Debug)]
-struct CoreOwnerLock {
+pub(crate) struct CoreOwnerLock {
     _file: File,
 }
 
@@ -147,7 +149,7 @@ struct DatabaseInner {
     payload_cache_reads:
         std::sync::Mutex<std::collections::HashMap<super::payload::RevisionKey, usize>>,
     payload_leases: std::sync::Mutex<std::collections::HashSet<super::payload::RevisionKey>>,
-    _owner_lock: CoreOwnerLock,
+    owner_lock: Arc<CoreOwnerLock>,
 }
 
 #[derive(Clone)]
@@ -303,7 +305,7 @@ impl Database {
                 payload_cache_scan: tokio::sync::Mutex::new((String::new(), -1)),
                 payload_cache_reads: std::sync::Mutex::new(std::collections::HashMap::new()),
                 payload_leases: std::sync::Mutex::new(std::collections::HashSet::new()),
-                _owner_lock: owner_lock,
+                owner_lock: Arc::new(owner_lock),
             }),
         })
     }
@@ -314,9 +316,11 @@ impl Database {
 
     /// The payload cache in this database's home. Payload writers come only
     /// from a `Database`: it holds the home's lock, and opening it already
-    /// migrated both databases behind one coordinated backup.
+    /// migrated both databases behind one coordinated backup. The handle keeps
+    /// the lock, so it cannot outlive this `Database`'s ownership of the home.
     pub fn payload_cache(&self) -> super::payload::Result<super::payload::cache::Cache> {
         super::payload::cache::Cache::open(self.home())
+            .map(|cache| cache.holding(self.inner.owner_lock.clone()))
     }
 
     /// Payload maintenance in this database's home; see `payload_cache`.
@@ -324,6 +328,7 @@ impl Database {
         &self,
     ) -> super::payload::Result<super::payload::maintenance::Maintenance> {
         super::payload::maintenance::Maintenance::open(self.home())
+            .map(|maintenance| maintenance.holding(self.inner.owner_lock.clone()))
     }
 
     pub fn payload_worker(&self) -> &super::payload::worker::Worker {
@@ -755,6 +760,28 @@ mod tests {
             embedded_versions(&crate::payload::MIGRATIONS).unwrap(),
             ["00000000000001"]
         );
+    }
+
+    /// A payload writer keeps the home locked after its `Database` is gone,
+    /// so no other Core can take the home while the writer can still write.
+    #[test]
+    fn payload_writers_keep_the_home_locked() {
+        let directory = TempDir::new().expect("creates a home");
+        let database = Database::open(directory.path().to_owned()).expect("first open");
+        let cache = database.payload_cache().expect("opens the cache");
+        let maintenance = database.payload_maintenance().expect("opens maintenance");
+        drop(database);
+        let refused = || {
+            Database::open(directory.path().to_owned())
+                .err()
+                .expect("a writer still owns the home")
+                .kind
+        };
+        assert_eq!(refused(), "coreAlreadyRunning");
+        drop(cache);
+        assert_eq!(refused(), "coreAlreadyRunning");
+        drop(maintenance);
+        Database::open(directory.path().to_owned()).expect("opens once the writers are gone");
     }
 
     /// A reopen waits out a write lock another connection still holds, as when

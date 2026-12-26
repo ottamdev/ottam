@@ -128,6 +128,8 @@ pub(crate) fn migrate(
 }
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
+/// What a writer from `Database` keeps alive: the home's Core ownership lock.
+type HomeLock = std::sync::Arc<crate::database::CoreOwnerLock>;
 pub type Result<T> = std::result::Result<T, Error>;
 fn invalid(message: &str) -> Error {
     std::io::Error::other(message).into()

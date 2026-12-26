@@ -41,7 +41,12 @@ pub(super) fn revision_bytes(connection: &mut SqliteConnection, id: i64) -> Resu
         .bind::<BigInt, _>(id).get_result::<Number>(connection)?.value.try_into()?)
 }
 
-pub struct Cache(Repository, PathBuf);
+/// The home lock, when opened through `Database`, drops after the connection.
+pub struct Cache(
+    Repository,
+    PathBuf,
+    #[expect(dead_code, reason = "held only to keep the home locked")] Option<HomeLock>,
+);
 
 #[derive(Clone, Debug, QueryableByName)]
 pub struct Recovery {
@@ -73,7 +78,11 @@ impl Cache {
     /// A writer: it may migrate the payload database. Outside this crate it
     /// is reached only through `Database::payload_cache`.
     pub(crate) fn open(home: &std::path::Path) -> Result<Self> {
-        Ok(Self(Repository::open(home)?, home.to_owned()))
+        Ok(Self(Repository::open(home)?, home.to_owned(), None))
+    }
+
+    pub(crate) fn holding(self, lock: HomeLock) -> Self {
+        Self(self.0, self.1, Some(lock))
     }
 
     pub fn classify(&mut self, key: &RevisionKey, recovery: &Recovery) -> Result<()> {

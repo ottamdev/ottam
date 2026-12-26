@@ -146,7 +146,8 @@ capacity loss, and a requested file change does not imply it was applied.
 Payload bytes are immutable chunks in `payloads.sqlite`, written by one
 shared worker (`Database::payload_worker`). Every payload writer, including
 the cache and maintenance handles, comes from a `Database`, which holds the
-home's lock and has migrated both databases behind one backup; storage
+home's lock and has migrated both databases behind one backup. Each handle
+keeps that lock until it drops, even past the last `Database`; storage
 exposes no writer that opens a bare home path.
 
 - A duplicate chunk key is an error, never a content comparison or
