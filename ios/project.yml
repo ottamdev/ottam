@@ -70,12 +70,14 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
       configs:
         # A bundle id of its own, so a debug build installs beside a release.
+        # The base id comes from Signing.xcconfig, where a local file can
+        # replace it.
         Debug:
           INFOPLIST_KEY_CFBundleDisplayName: Ottam Dev
-          PRODUCT_BUNDLE_IDENTIFIER: dev.ottam.Ottam.ios.debug
+          PRODUCT_BUNDLE_IDENTIFIER: $(OTTAM_IOS_BUNDLE_ID).debug
         Release:
           INFOPLIST_KEY_CFBundleDisplayName: Ottam
-          PRODUCT_BUNDLE_IDENTIFIER: dev.ottam.Ottam.ios
+          PRODUCT_BUNDLE_IDENTIFIER: $(OTTAM_IOS_BUNDLE_ID)
 
 schemes:
   Ottam:

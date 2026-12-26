@@ -271,7 +271,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.Ottam.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID)";
 				PRODUCT_NAME = Ottam;
 				SDKROOT = iphoneos;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
@@ -361,7 +361,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.Ottam.ios.debug;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID).debug";
 				PRODUCT_NAME = Ottam;
 				SDKROOT = iphoneos;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
