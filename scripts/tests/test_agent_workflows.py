@@ -329,12 +329,36 @@ class Workflows(unittest.TestCase):
         first.mkdir(parents=True)
         (first / "up.sql").write_text("CREATE TABLE a (id TEXT);\n")
         self.run_cmd("git", "add", "-A", old)
-        self.run_cmd("git", "commit", "-qm", "add first")
+        # History from before the move, when the retired root was current.
+        self.run_cmd("git", "commit", "-q", "--no-verify", "-m", "add first")
         (self.root / new).parent.mkdir(parents=True)
         # An exact move keeps every path below the root and every byte.
         self.run_cmd("git", "mv", old, new)
         self.run_cmd("git", "commit", "-qm", "move")
         self.run_cmd("scripts/check-migrations.sh", "HEAD~1", "HEAD")
+        self.run_cmd("git", "tag", "moved")
+        # The retired root takes no file: not a new migration...
+        second = self.root / old / "00000000000002_second"
+        second.mkdir(parents=True)
+        (second / "up.sql").write_text("CREATE TABLE b (id TEXT);\n")
+        self.run_cmd("git", "add", "-A", old)
+        added = f"A {old}/00000000000002_second/up.sql"
+        self.assertIn(added, self.run_cmd("git", "commit", "-qm", "add to retired", status=1))
+        self.run_cmd("git", "commit", "-q", "--no-verify", "-m", "add to retired")
+        self.assertIn(added, self.run_cmd("scripts/check-migrations.sh", "moved", "HEAD",
+                                          status=1))
+        # ...and not a migration moved back, even unchanged.
+        self.run_cmd("git", "reset", "-q", "--hard", "moved")
+        (self.root / old).parent.mkdir(parents=True, exist_ok=True)
+        self.run_cmd("git", "mv", new, old)
+        back = f"A {old}/00000000000001_first/up.sql"
+        output = self.run_cmd("git", "commit", "-qm", "move back", status=1)
+        self.assertIn(back, output)
+        self.assertIn(f"D {new}/00000000000001_first/up.sql", output)
+        self.run_cmd("git", "commit", "-q", "--no-verify", "-m", "move back")
+        self.assertIn(back, self.run_cmd("scripts/check-migrations.sh", "moved", "HEAD",
+                                         status=1))
+        self.run_cmd("git", "reset", "-q", "--hard", "moved")
         # A move that also edits a committed migration is refused by the hook
         # and, when the hook is bypassed, by the range check.
         self.run_cmd("git", "reset", "-q", "--hard", "HEAD~1")

@@ -15,16 +15,17 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-# Each migration history: its root, then the root it moved from. A move keeps
-# every migration's path below the root, and so its version, and its bytes.
+# Each migration history: its root, then the retired root it moved from. A
+# move keeps every migration's path below the root, and so its version, and
+# its bytes. Moves go only into the current root: a retired root takes no file.
 HISTORIES=(
   "backend/crates/ottam-storage/migrations backend/crates/ottam-core/migrations"
   "backend/crates/ottam-storage/src/payload/migrations backend/crates/ottam-core/src/storage/payload/migrations"
 )
 DIRECTORIES=()
 for history in "${HISTORIES[@]}"; do
-  read -r current previous <<<"$history"
-  DIRECTORIES+=("$current" "$previous")
+  read -r current retired <<<"$history"
+  DIRECTORIES+=("$current" "$retired")
 done
 
 usage() {
@@ -39,41 +40,32 @@ blob() {
   git rev-parse -q --verify "$1:$2" 2>/dev/null || true
 }
 
-# A change is allowed when it adds a file to a migration directory that did
-# not exist in the parent under either root, or when it moves a file between
-# a history's roots unchanged: the same path below the root, the same bytes.
+# A change is allowed when it adds a file to a current root's migration
+# directory that did not exist in the parent under either root, or when it
+# moves a file from the retired root to the current one unchanged: the same
+# path below the root, the same bytes. Any file added to a retired root fails.
 check_change() {
   local parent="$1" target="$2" status="$3" path="$4" where="$5"
-  local history current previous root other relative
+  local history current retired relative
   for history in "${HISTORIES[@]}"; do
-    read -r current previous <<<"$history"
-    if [[ "$path" == "$current/"* ]]; then
-      root="$current" other="$previous"
-    elif [[ "$path" == "$previous/"* ]]; then
-      root="$previous" other="$current"
-    else
-      continue
+    read -r current retired <<<"$history"
+    if [[ "$path" == "$current/"* && "$status" == A ]]; then
+      relative="${path#"$current"/}"
+      # Arrived from the retired root: allowed only byte for byte.
+      if [[ -n "$(blob "$parent" "$retired/$relative")" ]]; then
+        [[ "$(blob "$target" "$path")" == "$(blob "$parent" "$retired/$relative")" ]] && return
+      elif ! git cat-file -e "$parent:$current/${relative%/*}" 2>/dev/null \
+        && ! git cat-file -e "$parent:$retired/${relative%/*}" 2>/dev/null; then
+        return
+      fi
+    elif [[ "$path" == "$retired/"* && "$status" == D ]]; then
+      relative="${path#"$retired"/}"
+      # Left for the current root: allowed only if it arrived there unchanged.
+      if [[ -n "$(blob "$target" "$current/$relative")" ]] \
+        && [[ "$(blob "$target" "$current/$relative")" == "$(blob "$parent" "$path")" ]]; then
+        return
+      fi
     fi
-    relative="${path#"$root"/}"
-    case "$status" in
-      A)
-        # Arrived from the other root: allowed only byte for byte.
-        if [[ -n "$(blob "$parent" "$other/$relative")" ]]; then
-          [[ "$(blob "$target" "$path")" == "$(blob "$parent" "$other/$relative")" ]] && return
-        elif ! git cat-file -e "$parent:$current/${relative%/*}" 2>/dev/null \
-          && ! git cat-file -e "$parent:$previous/${relative%/*}" 2>/dev/null; then
-          return
-        fi
-        ;;
-      D)
-        # Left for the other root: allowed only if it arrived there unchanged.
-        if [[ -n "$(blob "$target" "$other/$relative")" ]] \
-          && [[ "$(blob "$target" "$other/$relative")" == "$(blob "$parent" "$path")" ]]; then
-          return
-        fi
-        ;;
-    esac
-    break
   done
   violations+=("$where: $status $path")
 }
