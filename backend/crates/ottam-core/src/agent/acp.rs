@@ -5,6 +5,7 @@ mod child_sessions;
 /// Shared with core's MCP client, whose upstream servers send the same forms.
 pub(crate) mod elicitation;
 mod features;
+mod prompt;
 mod protocol;
 mod session_config;
 mod shared_transport;

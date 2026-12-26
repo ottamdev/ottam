@@ -108,7 +108,8 @@ fn recorded_omp_device_writes_are_tool_calls() {
 /// full its context is on `usage_update`; core keeps both.
 #[test]
 fn recorded_sessions_carry_turn_usage_and_context_usage() {
-    use agent_client_protocol::v1::schema::{PromptResponse, SessionUpdate};
+    use super::prompt::PromptAnswer;
+    use agent_client_protocol::v1::schema::SessionUpdate;
     for (agent, recording) in [
         (
             "claude",
@@ -125,15 +126,15 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
             .iter()
             .filter(|message| message["result"]["stopReason"] == "end_turn")
             .map(|message| {
-                serde_json::from_value::<PromptResponse>(message["result"].clone())
+                serde_json::from_value::<PromptAnswer>(message["result"].clone())
                     .expect("prompt response decodes")
             })
             .collect::<Vec<_>>();
         assert!(!turns.is_empty(), "{agent} recorded a prompt response");
         for turn in turns {
             let usage = super::actor::turn_usage(
-                turn.usage
-                    .as_ref()
+                &turn
+                    .usage()
                     .unwrap_or_else(|| panic!("{agent} reports turn usage")),
             );
             assert!(usage.total_tokens > 0, "{agent}: {usage:?}");

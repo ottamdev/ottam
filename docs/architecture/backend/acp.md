@@ -32,8 +32,11 @@ named with an observation is where it was taken, not rechecked at the pin.
 
 ### Token And Plan Usage
 
-`PromptResponse.usage` needs the SDK's `unstable_end_turn_token_usage`
-feature. What a turn's usage counts differs per adapter
+Turn usage comes from `usage` on the `session/prompt` answer. Schema 1.26
+dropped that field for `token_usage` updates, but the adapters still send it,
+so core decodes the answer with its own type (`agent/acp/prompt.rs`). Core
+doesn't advertise `session.tokenUsage`: codex-acp would then move its
+counts to the new updates. What a turn's usage counts differs per adapter
 (`AgentDefinition::turn_usage_scope`): Claude and OpenCode count the main
 agent without subagents, Codex only the turn's last model request, others the
 whole turn. `cost` is not surfaced. Plan usage is account-wide
@@ -328,8 +331,8 @@ stopped while the home's sign-in refresh lock is held, and counts as a live
 child for Quit; one per home waits at a time. Recheck on a CLI setup re-probes
 whatever the catalog's age, since one already signed in never signs in
 through Ottam and its own terminal can change what it offers.
-ACP's unstable `session/options` replaces the probe for an agent that
-advertises `sessionCapabilities.options`.
+Core doesn't use ACP's `session/options` yet (stable since schema 1.26), so
+the probe runs even for an agent that advertises `sessionCapabilities.options`.
 
 ## Runtime Probe Budget
 

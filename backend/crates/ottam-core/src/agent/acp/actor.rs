@@ -2,6 +2,7 @@ use super::async_tasks::StopAsyncTaskRequest;
 use super::child_sessions::{ChildSessions, ChildUpdate};
 use super::elicitation;
 use super::features::{advertised_features, AcpFeature};
+use super::prompt::{AnswerUsage, PromptAnswer, PromptForUsage};
 use super::protocol::{
     build_transport, decode_session_update, harness_to_acp_error, initialize_request, map_acp_error,
     map_prompt_execution_error, normalize_auth_method, prompt_content_blocks,
@@ -1315,11 +1316,12 @@ impl AcpCommandConnection for ConnectionTo<Agent> {
             // Ordered consumption: the connection finishes this callback
             // before it dispatches the agent's next frame, which is what puts
             // the hook's output ahead of anything sent after the response.
-            self.send_request(PromptRequest::new(session_id, blocks))
+            let request = PromptForUsage::new(PromptRequest::new(session_id, blocks));
+            self.send_request(request)
                 .on_receiving_result(async move |result| {
+                    let answer_usage = result.as_ref().ok().and_then(PromptAnswer::usage);
                     let usage = result.as_ref().ok().and_then(|response| {
-                        response
-                            .usage
+                        answer_usage
                             .as_ref()
                             // claude-agent-acp answers a turn that failed
                             // before the model ran, or a cancelled one, with
@@ -1332,12 +1334,9 @@ impl AcpCommandConnection for ConnectionTo<Agent> {
                     });
                     // claude-agent-acp reports all zeros for a turn whose
                     // model never ran; no usage at all proves nothing.
-                    let model_ran = result.as_ref().map_or(true, |response| {
-                        response
-                            .usage
-                            .as_ref()
-                            .is_none_or(|usage| usage.total_tokens > 0)
-                    });
+                    let model_ran = answer_usage
+                        .as_ref()
+                        .is_none_or(|usage| usage.total_tokens > 0);
                     let observed = result.and_then(|response| {
                         let mut signal = crate::agent::metadata::session_signal(
                             &serde_json::json!({"_meta": response.meta}),
@@ -1446,7 +1445,7 @@ fn prompt_settled_hook(
     })
 }
 
-pub(super) fn turn_usage(usage: &agent_client_protocol::v1::schema::Usage) -> HarnessTurnUsage {
+pub(super) fn turn_usage(usage: &AnswerUsage) -> HarnessTurnUsage {
     HarnessTurnUsage {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
@@ -2594,9 +2593,14 @@ mod prompt_observation_tests {
         tasks.replies.insert(session_id.clone(), reply);
         // The runner stopped waiting: a cancelled run finalizes at once.
         drop(response);
-        let usage = turn_usage(&agent_client_protocol::v1::schema::Usage::new(
-            1_500, 1_200, 300,
-        ));
+        let usage = turn_usage(&AnswerUsage {
+            total_tokens: 1_500,
+            input_tokens: 1_200,
+            output_tokens: 300,
+            thought_tokens: None,
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+        });
         prompt_settled_hook(Arc::clone(&shared), session_id.clone())(None, Some(usage.clone()));
         let result = super::super::protocol::map_observed_prompt((StopReason::Cancelled, None));
         tasks.reconcile(Some(Ok(PromptCompletion { session_id, result })), &shared);
