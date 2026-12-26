@@ -107,10 +107,13 @@ if [[ -n "$selector$filter" ]]; then
     done
   fi
   args=(-p "$package")
-  # Core's MCP upstream tests spawn the fixture server from the library too.
-  cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-mcp
+  # Only Core's tests spawn the fixture agents; its MCP upstream tests spawn
+  # the fixture server from the library too. Storage runs build neither.
+  if [[ "$package" == ottam-core ]]; then
+    cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-mcp
+    [[ "$selector" != test ]] || cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-acp
+  fi
   if [[ "$selector" == test ]]; then
-    cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-acp
     args+=(--test "$target")
   else
     args+=(--lib)

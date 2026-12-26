@@ -65,13 +65,12 @@ class Workflows(unittest.TestCase):
             "build --quiet -p ottam-test-acp",
             "test --quiet -p ottam-core --test jsonl_protocol agent -- --test-threads=4"])
         calls.unlink()
-        # An integration test outside Core runs in the crate that holds it.
+        # An integration test outside Core runs in the crate that holds it,
+        # without building Core's fixture agents.
         (self.root / "backend/crates/ottam-storage/tests").mkdir(parents=True)
         self.write("backend/crates/ottam-storage/tests/chat_storage.rs", "")
         result = self.run_cmd("scripts/test-rust-core.sh", "--test", "chat_storage")
         self.assertEqual(calls.read_text().splitlines(), [
-            "build --quiet -p ottam-test-mcp",
-            "build --quiet -p ottam-test-acp",
             "test --quiet -p ottam-storage --test chat_storage --"])
         self.assertIn("PASS  ottam-storage / chat_storage", result)
         calls.unlink()
