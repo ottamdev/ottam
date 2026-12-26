@@ -4,22 +4,41 @@
 //! the test decides the order of reports, stops, steers and late events.
 //! Every scenario runs with each provider in each role.
 //!
+//! A test says what did not happen only after the work that could have
+//! done it is acknowledged: a run's end handler, which writes its note and
+//! starts any delivery, or the update forwarder's fence after an injected
+//! update. Timeouts are failure watchdogs, never the wait itself.
+//!
 //! Transport coverage stays with the process fixtures in
 //! `tests/jsonl_protocol`.
 
 use super::*;
 use crate::agent::memory_harness::{MemoryCall, MemoryHarness, MemoryHarnessFactory, MemoryScript};
-use crate::agent::{Delivery, HarnessCapabilities, HarnessError, HarnessErrorKind};
-use crate::orchestration::{
-    AgentCaller, ChildName, ChildStop, Delegate, DelegateTarget, Refusal, RefusalKind,
+use crate::agent::{
+    Delivery, HarnessCapabilities, HarnessError, HarnessErrorKind, HarnessPermissionBroker,
+    HarnessPermissionOption, HarnessPermissionOptionKind, HarnessPermissionOutcome,
+    HarnessPermissionRequest,
 };
-use ottam_protocol::{DelegationNote, DelegationNoteState, DelegationStopCause};
+use crate::orchestration::{
+    AgentCaller, ChildName, ChildState, ChildStop, Delegate, DelegateTarget, Refusal, RefusalKind,
+};
+use crate::server::agents::attribution::DropReason;
+use crate::server::client_link::{ClientResponse, PendingClientRequests};
+use ottam_protocol::{
+    ConversationStartRunResult, DelegationNote, DelegationNoteState, DelegationStopCause,
+    RequestID, METHOD_AGENT_REQUEST_PERMISSION,
+};
+use serde_json::{json, Value};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 const CLAUDE: &str = "claude";
 const CODEX: &str = "codex";
 
 /// `(parent, child)` providers: each provider in each role.
 const ROLES: [(&str, &str); 2] = [(CLAUDE, CODEX), (CODEX, CLAUDE)];
+
+/// How long a wait may take before the test fails.
+const WATCHDOG: Duration = Duration::from_secs(5);
 
 /// A mode of `agent` that asks before acting.
 fn asking_mode(agent: &str) -> &'static str {
@@ -56,6 +75,11 @@ impl Turn {
             session_id: Some(self.session.clone()),
         }
     }
+
+    /// `(provider, session)`, which names one session across providers.
+    fn on(&self) -> (String, HarnessSessionId) {
+        (self.agent.to_owned(), self.session.clone())
+    }
 }
 
 /// A parent conversation on one provider, with a bridge whose two
@@ -66,20 +90,35 @@ struct Orchestra {
     first_input: StdMutex<Option<ConversationRunInputID>>,
     bridge: Arc<AgentRuntimeBridge>,
     factory: Arc<MemoryHarnessFactory>,
+    /// Permission requests that reached the user, as the client got them.
+    asks: tokio::sync::Mutex<UnboundedReceiver<Value>>,
+    /// Where the user's answers to them go.
+    answers: PendingClientRequests,
     parent: ConversationID,
     parent_agent: &'static str,
 }
 
-fn memory_bridge(env: &ChatEnv, factory: Arc<MemoryHarnessFactory>) -> Arc<AgentRuntimeBridge> {
-    let (outbound_tx, _outbound_rx) = crate::server::outbound::test_sink();
+/// A bridge whose providers are `factory`'s harnesses, with the permission
+/// requests that reach its client and the way to answer them.
+fn memory_bridge(
+    env: &ChatEnv,
+    factory: Arc<MemoryHarnessFactory>,
+) -> (
+    Arc<AgentRuntimeBridge>,
+    UnboundedReceiver<Value>,
+    PendingClientRequests,
+) {
+    let (outbound_tx, mut outbound_rx) = crate::server::outbound::test_sink();
+    let client_link = ClientLink::new(outbound_tx.clone());
+    let answers = client_link.pending_requests();
     let registry = AgentRegistry::with_components(
         vec![fake_definition(CLAUDE), fake_definition(CODEX)],
         Arc::new(ReadyProbe),
         factory,
     );
     let bridge = AgentRuntimeBridge::new_with_registry_and_regular_limit(
-        outbound_tx.clone(),
-        ClientLink::new(outbound_tx),
+        outbound_tx,
+        client_link,
         registry,
         MAX_DEFERRED_AGENT_REQUESTS,
     );
@@ -89,7 +128,16 @@ fn memory_bridge(env: &ChatEnv, factory: Arc<MemoryHarnessFactory>) -> Arc<Agent
         database: env.database.clone(),
         worktrees: None,
     });
-    bridge
+    // Drains the client's stream, keeping only what asks the user.
+    let (asks_tx, asks_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(frame) = outbound_rx.recv().await {
+            if frame.frame["method"] == METHOD_AGENT_REQUEST_PERMISSION {
+                let _ = asks_tx.send(frame.frame);
+            }
+        }
+    });
+    (bridge, asks_rx, answers)
 }
 
 impl Orchestra {
@@ -101,13 +149,15 @@ impl Orchestra {
         let env = chat_env().await;
         let conversation = env.create_conversation("Plan the release").await;
         let factory = Arc::new(factory);
-        let bridge = memory_bridge(&env, Arc::clone(&factory));
+        let (bridge, asks, answers) = memory_bridge(&env, Arc::clone(&factory));
         Self {
             env,
             root: conversation.root,
             first_input: StdMutex::new(Some(conversation.input_id)),
             bridge,
             factory,
+            asks: tokio::sync::Mutex::new(asks),
+            answers,
             parent: conversation.conversation_id,
             parent_agent,
         }
@@ -123,9 +173,9 @@ impl Orchestra {
             .unwrap_or_else(|| panic!("no {agent} harness yet"))
     }
 
-    /// Every prompt and steer any provider was sent that contains `text`,
-    /// with the provider it went to.
-    fn sent(&self, text: &str) -> Vec<(String, String)> {
+    /// Every prompt and steer any provider was sent, with the provider and
+    /// session it went to.
+    fn sent(&self) -> Vec<(String, HarnessSessionId, String)> {
         self.factory
             .created()
             .iter()
@@ -135,10 +185,8 @@ impl Orchestra {
                     .calls()
                     .into_iter()
                     .filter_map(move |call| match call {
-                        MemoryCall::Prompt(_, sent) | MemoryCall::Steer(_, sent)
-                            if sent.contains(text) =>
-                        {
-                            Some((agent.clone(), sent))
+                        MemoryCall::Prompt(session, sent) | MemoryCall::Steer(session, sent) => {
+                            Some((agent.clone(), session, sent))
                         }
                         _ => None,
                     })
@@ -146,12 +194,45 @@ impl Orchestra {
             .collect()
     }
 
-    /// The providers `text` reached, once per prompt or steer.
+    /// The `(provider, session)` of every time `text` was sent: once per
+    /// time it is written, so a report written twice into one prompt counts
+    /// twice.
+    fn reached_sessions(&self, text: &str) -> Vec<(String, HarnessSessionId)> {
+        self.sent()
+            .into_iter()
+            .flat_map(|(agent, session, sent)| {
+                sent.matches(text)
+                    .map(|_| (agent.clone(), session.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The providers `text` reached, once per time it was written.
     fn reached(&self, text: &str) -> Vec<String> {
-        self.sent(text)
+        self.reached_sessions(text)
             .into_iter()
             .map(|(agent, _)| agent)
             .collect()
+    }
+
+    /// The prompts and steers that contain `text`.
+    fn prompts_with(&self, text: &str) -> Vec<String> {
+        self.sent()
+            .into_iter()
+            .map(|(_, _, sent)| sent)
+            .filter(|sent| sent.contains(text))
+            .collect()
+    }
+
+    /// The last prompt `turn`'s session was sent.
+    fn prompt_of(&self, turn: &Turn) -> String {
+        self.sent()
+            .into_iter()
+            .rev()
+            .find(|(agent, session, _)| *agent == turn.agent && *session == turn.session)
+            .map(|(_, _, sent)| sent)
+            .expect("the turn's prompt")
     }
 
     fn cancels(&self, agent: &str, session: &HarnessSessionId) -> usize {
@@ -162,6 +243,31 @@ impl Orchestra {
             .flat_map(|harness| harness.calls())
             .filter(|call| *call == MemoryCall::Cancel(session.clone()))
             .count()
+    }
+
+    fn prompts_sent(&self) -> usize {
+        self.factory
+            .created()
+            .iter()
+            .flat_map(|harness| harness.calls())
+            .filter(|call| matches!(call, MemoryCall::Prompt(..) | MemoryCall::Steer(..)))
+            .count()
+    }
+
+    /// Starts a parent run for the user's `input`.
+    async fn start_parent(
+        &self,
+        input: &ConversationRunInputID,
+    ) -> Result<ConversationStartRunResult, CoreError> {
+        self.bridge
+            .start_conversation_run(
+                self.env
+                    .start_params(&self.parent, self.parent_agent, None, input),
+                self.env.chat.clone(),
+                self.root.clone(),
+                None,
+            )
+            .await
     }
 
     /// Starts a parent turn the user wrote, held open by its harness.
@@ -176,14 +282,7 @@ impl Orchestra {
             None => self.env.post_message(&self.parent, body).await,
         };
         let started = self
-            .bridge
-            .start_conversation_run(
-                self.env
-                    .start_params(&self.parent, self.parent_agent, None, &input),
-                self.env.chat.clone(),
-                self.root.clone(),
-                None,
-            )
+            .start_parent(&input)
             .await
             .expect("the parent's turn starts");
         self.turn(&self.parent, self.parent_agent, &started.run.run_id)
@@ -244,18 +343,40 @@ impl Orchestra {
         self.latest_turn(&child.conversation_id, agent).await
     }
 
-    /// Ends `turn` with `text` as its final message, as its agent would.
+    /// Ends `turn` with `text` as its final message, as its agent would, and
+    /// waits until its end is handled.
     async fn answer(&self, turn: &Turn, text: &str) -> ConversationRunSummary {
-        let harness = self.harness(turn.agent);
-        assert!(harness.send_update(
-            &turn.session,
-            HarnessUpdateKind::AgentMessageChunk(text.into(), None),
-        ));
+        self.say(turn, text);
         self.settle(turn, Ok(HarnessStopReason::EndTurn)).await
     }
 
-    /// Ends `turn` with `answer`, and waits for its run to end.
+    /// [`Self::answer`], without waiting for the end's handling.
+    async fn finish(&self, turn: &Turn, text: &str) -> ConversationRunSummary {
+        self.say(turn, text);
+        self.end(turn, Ok(HarnessStopReason::EndTurn)).await
+    }
+
+    fn say(&self, turn: &Turn, text: &str) {
+        assert!(self.harness(turn.agent).send_update(
+            &turn.session,
+            HarnessUpdateKind::AgentMessageChunk(text.into(), None),
+        ));
+    }
+
+    /// Ends `turn` with `answer`, and waits until its end is handled: its
+    /// note written and any delivery it starts registered.
     async fn settle(
+        &self,
+        turn: &Turn,
+        answer: Result<HarnessStopReason, HarnessError>,
+    ) -> ConversationRunSummary {
+        let ended = self.end(turn, answer).await;
+        self.handled(&turn.run).await;
+        ended
+    }
+
+    /// Ends `turn` with `answer`, and waits for its run to end.
+    async fn end(
         &self,
         turn: &Turn,
         answer: Result<HarnessStopReason, HarnessError>,
@@ -269,6 +390,26 @@ impl Orchestra {
         self.env
             .wait_for_terminal(&turn.conversation, &turn.run)
             .await
+    }
+
+    /// Waits until `run`'s end has been handled.
+    async fn handled(&self, run: &ConversationRunID) {
+        tokio::time::timeout(WATCHDOG, self.bridge.conversation.run_end_handled(run))
+            .await
+            .unwrap_or_else(|_| panic!("the end of run {} was never handled", run.0));
+    }
+
+    /// Waits until the forwarder has handled every update `agent` sent.
+    async fn updates_handled(&self, agent: &str) {
+        tokio::time::timeout(
+            WATCHDOG,
+            self.bridge
+                .conversation
+                .forwarders()
+                .flush(&AgentId(agent.into())),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{agent}'s updates were never handled"));
     }
 
     async fn delegate(
@@ -345,144 +486,17 @@ impl Orchestra {
             .collect()
     }
 
-    /// Waits until every run end has been handled and nothing changes for
-    /// a few polls, so a test can say what did not happen.
-    async fn quiet(&self) {
-        let mut conversations = vec![self.parent.clone()];
-        conversations.extend(self.children().await);
-        let mut last = None;
-        let mut steady = 0;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while steady < 3 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                let mut snapshot = Vec::new();
-                for conversation in &conversations {
-                    let runs = self.runs_of(conversation).await;
-                    snapshot.push((
-                        runs.iter()
-                            .map(|run| format!("{}:{:?}", run.run_id.0, run.status))
-                            .collect::<Vec<_>>(),
-                        self.bridge.is_conversation_working(conversation).await,
-                        self.notes_in(conversation).await.len(),
-                    ));
-                }
-                let busy = self.bridge.conversation.run_ends_in_flight();
-                if !busy && last.as_ref() == Some(&snapshot) {
-                    steady += 1;
-                } else {
-                    steady = 0;
-                }
-                last = Some(snapshot);
-            }
-        })
-        .await
-        .expect("orchestration goes quiet");
-    }
-}
-
-/// Polls `probe` until it answers, for at most five seconds.
-async fn eventually<T, F, Fut>(what: &str, mut probe: F) -> T
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Option<T>>,
-{
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some(value) = probe().await {
-                return value;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{what}: never happened"))
-}
-
-/// A child runs on the provider its parent named and reports back once, to
-/// its parent's provider, as a note naming the child. The consent gate
-/// finds each session's own conversation.
-#[tokio::test]
-async fn a_child_runs_on_the_provider_its_parent_named_and_reports_once() {
-    for (parent_agent, child_agent) in ROLES {
-        let orchestra = Orchestra::new(parent_agent).await;
-        let parent = orchestra.parent_turn("Plan the release").await;
-        let caller = parent.caller(orchestra.workspace());
-
-        let child = orchestra
-            .delegate(&caller, child_agent, None, "Audit the changelog")
-            .await
-            .expect("delegates");
-        assert_eq!(
-            orchestra.children().await,
-            vec![child.conversation_id.clone()]
-        );
-        let child_turn = orchestra.child_turn(&child, child_agent).await;
-        let child_run = &orchestra.runs_of(&child.conversation_id).await[0];
-        assert_eq!(child_run.engine_id.0, child_agent);
-        let task = orchestra
-            .env
-            .transcript(&child.conversation_id)
+    /// The run of each tool item in the conversation's transcript.
+    async fn tool_items(&self, conversation: &ConversationID) -> Vec<Option<ConversationRunID>> {
+        self.env
+            .transcript(conversation)
             .await
             .into_iter()
-            .find_map(|item| item.message.and_then(|message| message.task))
-            .expect("the child's task");
-        assert_eq!(
-            task.started_by_engine_id,
-            Some(EngineID(parent_agent.into()))
-        );
-        assert_eq!(orchestra.reached("Audit the changelog"), vec![child_agent]);
-
-        let consent = orchestra.bridge.consent_runs();
-        let asks = |agent: &str, session: &HarnessSessionId| {
-            consent
-                .run(&AgentId(agent.into()), session)
-                .map(|run| (run.conversation_id, run.run_id))
-        };
-        assert_eq!(
-            asks(parent_agent, &parent.session),
-            Some((orchestra.parent.clone(), parent.run.clone()))
-        );
-        assert_eq!(
-            asks(child_agent, &child_turn.session),
-            Some((child.conversation_id.clone(), child_turn.run.clone()))
-        );
-        // Both providers number their sessions alike, so one id names a
-        // session of each: only the provider tells them apart.
-        assert_eq!(parent.session, child_turn.session);
-
-        // The parent is working, so the report waits for its turn to end.
-        orchestra
-            .answer(&child_turn, "The changelog misses two fixes")
-            .await;
-        let waiting = eventually("the report waits", || async {
-            Some(orchestra.waiting(&orchestra.parent).await).filter(|notes| !notes.is_empty())
-        })
-        .await;
-        assert_eq!(waiting.len(), 1);
-        assert_eq!(waiting[0].child_conversation_id, child.conversation_id);
-        assert_eq!(waiting[0].child_name, child.name);
-        assert_eq!(waiting[0].state, DelegationNoteState::Completed);
-        assert!(orchestra.reached("misses two fixes").is_empty());
-
-        orchestra.answer(&parent, "Waiting on the audit").await;
-        let delivery = orchestra.latest_turn(&orchestra.parent, parent_agent).await;
-        assert_ne!(delivery.run, parent.run);
-        assert_eq!(orchestra.reached("misses two fixes"), vec![parent_agent]);
-        orchestra.answer(&delivery, "Noted").await;
-        orchestra.quiet().await;
-
-        assert_eq!(orchestra.reached("misses two fixes"), vec![parent_agent]);
-        assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 2);
-        assert_eq!(orchestra.runs_of(&child.conversation_id).await.len(), 1);
-        assert!(orchestra.waiting(&orchestra.parent).await.is_empty());
-        let notes = orchestra.notes_in(&orchestra.parent).await;
-        assert_eq!(notes.len(), 1, "{parent_agent} -> {child_agent}");
-        assert!(notes[0].1, "the report was delivered");
-        orchestra.bridge.shutdown().await;
+            .filter(|item| item.kind == ottam_protocol::TranscriptItemKind::Tool)
+            .map(|item| item.run_id)
+            .collect()
     }
-}
 
-impl Orchestra {
     /// A steer the user sends into `turn`.
     async fn steer(
         &self,
@@ -519,6 +533,42 @@ impl Orchestra {
             .collect()
     }
 
+    /// `turn`'s agent asks to use a tool, as its harness asks core's
+    /// permission broker.
+    fn ask_permission(&self, turn: &Turn) -> tokio::task::JoinHandle<HarnessPermissionOutcome> {
+        let broker = Arc::clone(&self.bridge.permission_broker);
+        let option = |id: &str, kind| HarnessPermissionOption {
+            option_id: id.into(),
+            name: id.into(),
+            kind,
+            outcome_label: None,
+        };
+        let request = HarnessPermissionRequest {
+            agent_id: AgentId(turn.agent.into()),
+            session_id: turn.session.clone(),
+            tool_call: json!({"toolCallId": format!("edit-{}", turn.run.0), "title": "Edit"}),
+            options: vec![
+                option("allow-once", HarnessPermissionOptionKind::AllowOnce),
+                option("reject-once", HarnessPermissionOptionKind::RejectOnce),
+            ],
+            withdrawn: Default::default(),
+            auto_approvable: false,
+            consent_gate: false,
+        };
+        tokio::spawn(async move { broker.request_permission(request).await })
+    }
+
+    /// The next permission request that reached the user: its id and
+    /// parameters.
+    async fn asked(&self) -> (RequestID, Value) {
+        let frame = tokio::time::timeout(WATCHDOG, self.asks.lock().await.recv())
+            .await
+            .expect("a request reaches the user")
+            .expect("the client's stream stays open");
+        let id = serde_json::from_value(frame["id"].clone()).expect("a request id");
+        (id, frame["params"].clone())
+    }
+
     /// Core starts again over the same database with new harnesses, as
     /// after a quit or a crash, and recovers what the last one left.
     async fn restart(self) -> (Self, crate::storage::repositories::RecoveryCounts) {
@@ -534,21 +584,22 @@ impl Orchestra {
             .await
             .expect("recovers on startup");
         let factory = Arc::new(MemoryHarnessFactory::default());
-        let bridge = memory_bridge(&self.env, Arc::clone(&factory));
+        let (bridge, asks, answers) = memory_bridge(&self.env, Arc::clone(&factory));
         let restarted = Self {
             env: self.env,
             root: self.root,
             first_input: StdMutex::new(None),
             bridge,
             factory,
+            asks: tokio::sync::Mutex::new(asks),
+            answers,
             parent: self.parent,
             parent_agent: self.parent_agent,
         };
         (restarted, counts)
     }
 
-    /// The conversation's one input whose delivery is unknown, which holds
-    /// up new work until the user resolves it.
+    /// The conversation's one input whose delivery is unknown.
     async fn unresolved_input(&self, conversation: &ConversationID) -> ConversationRunInputID {
         let unknown: Vec<_> = self
             .env
@@ -563,13 +614,6 @@ impl Orchestra {
             .map(|input| input.run_input_id)
             .collect();
         assert_eq!(unknown.len(), 1, "{unknown:?}");
-        let blocked = self
-            .env
-            .chat
-            .ensure_delivery_resolved(conversation)
-            .await
-            .expect_err("new work waits for the user");
-        assert_eq!(blocked.kind, "deliveryUnresolved");
         unknown.into_iter().next().expect("one")
     }
 
@@ -585,20 +629,128 @@ impl Orchestra {
             .await
             .expect("the user resolves the delivery");
     }
+}
 
-    fn prompts_sent(&self) -> usize {
-        self.factory
-            .created()
-            .iter()
-            .flat_map(|harness| harness.calls())
-            .filter(|call| matches!(call, MemoryCall::Prompt(..) | MemoryCall::Steer(..)))
-            .count()
+/// Polls `probe` until it answers, failing after [`WATCHDOG`]. Only for
+/// conditions that must come true, never to wait out what must not.
+async fn eventually<T, F, Fut>(what: &str, mut probe: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    tokio::time::timeout(WATCHDOG, async {
+        loop {
+            if let Some(value) = probe().await {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}: never happened"))
+}
+
+/// A child runs on the provider its parent named and reports back once, to
+/// its parent's own session, as a note naming the child. The consent gate
+/// finds each session's own conversation.
+#[tokio::test]
+async fn a_child_runs_on_the_provider_its_parent_named_and_reports_once() {
+    for (parent_agent, child_agent) in ROLES {
+        let orchestra = Orchestra::new(parent_agent).await;
+        let parent = orchestra.parent_turn("Plan the release").await;
+        let caller = parent.caller(orchestra.workspace());
+
+        let child = orchestra
+            .delegate(
+                &caller,
+                child_agent,
+                None,
+                "Audit the changelog\nCompare it with the merged fixes.",
+            )
+            .await
+            .expect("delegates");
+        assert_eq!(
+            orchestra.children().await,
+            vec![child.conversation_id.clone()]
+        );
+        let child_turn = orchestra.child_turn(&child, child_agent).await;
+        let child_run = &orchestra.runs_of(&child.conversation_id).await[0];
+        assert_eq!(child_run.engine_id.0, child_agent);
+        let task = orchestra
+            .env
+            .transcript(&child.conversation_id)
+            .await
+            .into_iter()
+            .find_map(|item| item.message.and_then(|message| message.task))
+            .expect("the child's task");
+        assert_eq!(
+            task.started_by_engine_id,
+            Some(EngineID(parent_agent.into()))
+        );
+        assert_eq!(
+            orchestra.reached_sessions("Compare it with the merged fixes."),
+            vec![child_turn.on()]
+        );
+
+        let consent = orchestra.bridge.consent_runs();
+        let asks = |agent: &str, session: &HarnessSessionId| {
+            consent
+                .run(&AgentId(agent.into()), session)
+                .map(|run| (run.conversation_id, run.run_id))
+        };
+        assert_eq!(
+            asks(parent_agent, &parent.session),
+            Some((orchestra.parent.clone(), parent.run.clone()))
+        );
+        assert_eq!(
+            asks(child_agent, &child_turn.session),
+            Some((child.conversation_id.clone(), child_turn.run.clone()))
+        );
+        // Both providers number their sessions alike, so one id names a
+        // session of each: only the provider tells them apart.
+        assert_eq!(parent.session, child_turn.session);
+
+        // The parent is working, so the report waits for its turn to end.
+        orchestra
+            .answer(&child_turn, "The changelog misses two fixes")
+            .await;
+        let waiting = orchestra.waiting(&orchestra.parent).await;
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].child_conversation_id, child.conversation_id);
+        assert_eq!(waiting[0].child_name, child.name);
+        assert_eq!(waiting[0].state, DelegationNoteState::Completed);
+        assert!(orchestra.reached("misses two fixes").is_empty());
+        assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 1);
+
+        orchestra.answer(&parent, "Waiting on the audit").await;
+        let delivery = orchestra.latest_turn(&orchestra.parent, parent_agent).await;
+        assert_ne!(delivery.run, parent.run);
+        assert_eq!(delivery.on(), parent.on());
+        // Written once, into the parent's own session on its own provider.
+        assert_eq!(
+            orchestra.reached_sessions("misses two fixes"),
+            vec![parent.on()]
+        );
+        orchestra.answer(&delivery, "Noted").await;
+
+        assert_eq!(
+            orchestra.reached_sessions("misses two fixes"),
+            vec![parent.on()]
+        );
+        assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 2);
+        assert_eq!(orchestra.runs_of(&child.conversation_id).await.len(), 1);
+        assert!(orchestra.waiting(&orchestra.parent).await.is_empty());
+        let notes = orchestra.notes_in(&orchestra.parent).await;
+        assert_eq!(notes.len(), 1, "{parent_agent} -> {child_agent}");
+        assert!(notes[0].1, "the report was delivered");
+        orchestra.bridge.shutdown().await;
     }
 }
 
 /// A parent's turn that ends on its own leaves its children working. Two
 /// children, one on each provider, report in one delivery once both are
-/// idle, whichever finishes first, and each report reaches the parent once.
+/// idle, whichever finishes first, and each report reaches the parent's
+/// session once.
 #[tokio::test]
 async fn concurrent_children_on_both_providers_report_together_once() {
     for (parent_agent, other_agent) in ROLES {
@@ -618,7 +770,6 @@ async fn concurrent_children_on_both_providers_report_together_once() {
             let other_turn = orchestra.child_turn(&other, other_agent).await;
 
             orchestra.answer(&parent, "Both are delegated").await;
-            orchestra.quiet().await;
             for turn in [&same_turn, &other_turn] {
                 assert!(orchestra.harness(turn.agent).is_prompting(&turn.session));
                 assert_eq!(orchestra.cancels(turn.agent, &turn.session), 0);
@@ -637,22 +788,23 @@ async fn concurrent_children_on_both_providers_report_together_once() {
                 )
             };
             orchestra.answer(first.0, first.1).await;
-            orchestra.quiet().await;
             // The other child still works, so the report waits for it.
             assert_eq!(orchestra.waiting(&orchestra.parent).await.len(), 1);
             assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 1);
 
             orchestra.answer(second.0, second.1).await;
             let delivery = orchestra.latest_turn(&orchestra.parent, parent_agent).await;
-            let carried = orchestra.sent(first.1);
+            let carried = orchestra.prompts_with(first.1);
             assert_eq!(carried.len(), 1);
-            assert_eq!(carried[0].0, parent_agent);
-            assert!(carried[0].1.contains(second.1), "{}", carried[0].1);
+            assert!(carried[0].contains(second.1), "{}", carried[0]);
             orchestra.answer(&delivery, "Thanks").await;
-            orchestra.quiet().await;
 
             for report in [first.1, second.1] {
-                assert_eq!(orchestra.reached(report), vec![parent_agent], "{report}");
+                assert_eq!(
+                    orchestra.reached_sessions(report),
+                    vec![parent.on()],
+                    "{report}"
+                );
             }
             assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 2);
             let notes: Vec<_> = orchestra
@@ -676,35 +828,102 @@ async fn concurrent_children_on_both_providers_report_together_once() {
     }
 }
 
+/// Two children on different providers end together and both try to wake
+/// their idle parent. The first wake is held before it reads the waiting
+/// notes while the second reaches the delivery lock too; one delivery then
+/// carries both reports, each written once, and the second wake starts
+/// nothing.
+#[tokio::test]
+async fn reports_racing_to_wake_their_parent_go_out_once() {
+    for (parent_agent, other_agent) in ROLES {
+        let orchestra = Orchestra::new(parent_agent).await;
+        let parent = orchestra.parent_turn("Plan the release").await;
+        let caller = parent.caller(orchestra.workspace());
+        let same = orchestra
+            .delegate(&caller, parent_agent, None, "Check the tests")
+            .await
+            .expect("delegates to the parent's provider");
+        let same_turn = orchestra.child_turn(&same, parent_agent).await;
+        let other = orchestra
+            .delegate(&caller, other_agent, None, "Check the docs")
+            .await
+            .expect("delegates to the other provider");
+        let other_turn = orchestra.child_turn(&other, other_agent).await;
+        orchestra.answer(&parent, "Both are delegated").await;
+
+        let coordinator = &orchestra.bridge.conversation;
+        let held = coordinator.hold_deliveries(&orchestra.parent).await;
+        orchestra.finish(&same_turn, "One test is flaky").await;
+        orchestra.finish(&other_turn, "The docs are current").await;
+        eventually("both wakes wait to deliver", || async {
+            (coordinator.delivery_contenders(&orchestra.parent) >= 3).then_some(())
+        })
+        .await;
+        // Both notes are written and neither is claimed yet.
+        assert_eq!(orchestra.waiting(&orchestra.parent).await.len(), 2);
+        assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 1);
+        drop(held);
+        orchestra.handled(&same_turn.run).await;
+        orchestra.handled(&other_turn.run).await;
+
+        assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 2);
+        let delivery = orchestra.latest_turn(&orchestra.parent, parent_agent).await;
+        let carried = orchestra.prompts_with("One test is flaky");
+        assert_eq!(carried.len(), 1);
+        assert!(
+            carried[0].contains("The docs are current"),
+            "{}",
+            carried[0]
+        );
+        for report in ["One test is flaky", "The docs are current"] {
+            assert_eq!(
+                orchestra.reached_sessions(report),
+                vec![parent.on()],
+                "{report}"
+            );
+        }
+        orchestra.answer(&delivery, "Thanks").await;
+
+        assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 2);
+        assert!(orchestra.waiting(&orchestra.parent).await.is_empty());
+        let notes = orchestra.notes_in(&orchestra.parent).await;
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().all(|(_, delivered)| *delivered), "{notes:?}");
+        orchestra.bridge.shutdown().await;
+    }
+}
+
 /// Each Stop reaches only the turns it names. The parent's agent stopping
 /// one child leaves its siblings and its own turn working, and the note is
 /// only a record. The user stopping a child in its own chat leaves the
 /// parent's turn working. The user stopping the parent's turn stops every
-/// child still working. Stopped children keep what they wrote.
+/// child still working, on either provider, once each. Stopped children
+/// keep what they wrote.
 #[tokio::test]
 async fn each_stop_reaches_only_the_turns_it_names() {
     for (parent_agent, child_agent) in ROLES {
         let orchestra = Orchestra::new(parent_agent).await;
         let parent = orchestra.parent_turn("Plan the release").await;
         let caller = parent.caller(orchestra.workspace());
-        let mut turns = Vec::new();
-        for (agent, task) in [
+        let tasks = [
             (child_agent, "Draft the notes"),
             (child_agent, "Draft the summary"),
             (parent_agent, "Draft the plan"),
-        ] {
+            (child_agent, "Draft the checklist"),
+        ];
+        let mut turns = Vec::new();
+        for (agent, task) in tasks {
             let child = orchestra
                 .delegate(&caller, agent, None, task)
                 .await
                 .expect("delegates");
             let turn = orchestra.child_turn(&child, agent).await;
-            assert!(orchestra.harness(agent).send_update(
-                &turn.session,
-                HarnessUpdateKind::AgentMessageChunk(format!("Half of {task}"), None),
-            ));
+            orchestra.say(&turn, &format!("Half of {task}"));
             turns.push(turn);
         }
-        let [by_agent, by_user, with_parent] = <[Turn; 3]>::try_from(turns).ok().unwrap();
+        let [by_agent, by_user, same_provider, other_provider] =
+            <[Turn; 4]>::try_from(turns).ok().unwrap();
+        let cascaded = [&same_provider, &other_provider];
         let working = |turn: &Turn| orchestra.harness(turn.agent).is_prompting(&turn.session);
 
         let (named, stop) = orchestra
@@ -722,9 +941,10 @@ async fn each_stop_reaches_only_the_turns_it_names() {
             .wait_for_terminal(&by_agent.conversation, &by_agent.run)
             .await;
         assert_eq!(ended.status, ConversationRunStatus::Canceled);
+        orchestra.handled(&by_agent.run).await;
         assert_eq!(orchestra.cancels(child_agent, &by_agent.session), 1);
-        orchestra.quiet().await;
-        assert!(working(&parent) && working(&by_user) && working(&with_parent));
+        assert!(working(&parent) && working(&by_user));
+        assert!(cascaded.iter().all(|turn| working(turn)));
         let notes = orchestra.notes_in(&orchestra.parent).await;
         assert_eq!(notes.len(), 1);
         assert_eq!(
@@ -742,8 +962,9 @@ async fn each_stop_reaches_only_the_turns_it_names() {
             .env
             .wait_for_terminal(&by_user.conversation, &by_user.run)
             .await;
-        orchestra.quiet().await;
-        assert!(working(&parent) && working(&with_parent));
+        orchestra.handled(&by_user.run).await;
+        assert!(working(&parent));
+        assert!(cascaded.iter().all(|turn| working(turn)));
         let waiting = orchestra.waiting(&orchestra.parent).await;
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].stop_cause, Some(DelegationStopCause::User));
@@ -756,30 +977,52 @@ async fn each_stop_reaches_only_the_turns_it_names() {
             .expect("the user stops the parent");
         let ended = orchestra
             .env
-            .wait_for_terminal(&with_parent.conversation, &with_parent.run)
+            .wait_for_terminal(&orchestra.parent, &parent.run)
             .await;
         assert_eq!(ended.status, ConversationRunStatus::Canceled);
-        assert_eq!(orchestra.cancels(parent_agent, &with_parent.session), 1);
-        orchestra.quiet().await;
-        let cascaded = orchestra
-            .notes_in(&orchestra.parent)
-            .await
+        orchestra.handled(&parent.run).await;
+        assert_eq!(orchestra.cancels(parent_agent, &parent.session), 1);
+        for turn in cascaded {
+            let ended = orchestra
+                .env
+                .wait_for_terminal(&turn.conversation, &turn.run)
+                .await;
+            assert_eq!(
+                ended.status,
+                ConversationRunStatus::Canceled,
+                "{}",
+                turn.agent
+            );
+            orchestra.handled(&turn.run).await;
+            assert_eq!(
+                orchestra.cancels(turn.agent, &turn.session),
+                1,
+                "{}",
+                turn.agent
+            );
+        }
+        let notes = orchestra.notes_in(&orchestra.parent).await;
+        for turn in cascaded {
+            let note = &notes
+                .iter()
+                .find(|(note, _)| note.child_conversation_id == turn.conversation)
+                .expect("the cascaded child's note")
+                .0;
+            assert_eq!(note.stop_cause, Some(DelegationStopCause::ParentStopped));
+            assert!(note.waits_for_user, "{}", turn.agent);
+        }
+        // Whether the earlier, unheld note wakes the stopped parent is not
+        // settled here; if it does, its prompt carries neither held note.
+        if orchestra.runs_of(&orchestra.parent).await.len() > 1 {
+            orchestra.latest_turn(&orchestra.parent, parent_agent).await;
+        }
+        for task in ["Draft the plan", "Draft the checklist"] {
+            assert!(orchestra.reached(&format!("Half of {task}")).is_empty());
+        }
+        for (turn, (_, task)) in [&by_agent, &by_user, &same_provider, &other_provider]
             .into_iter()
-            .find(|(note, _)| note.child_conversation_id == with_parent.conversation)
-            .expect("the cascaded child's note")
-            .0;
-        assert_eq!(
-            cascaded.stop_cause,
-            Some(DelegationStopCause::ParentStopped)
-        );
-        assert!(cascaded.waits_for_user);
-        // Held, it goes out in no delivery.
-        assert!(orchestra.reached("Half of Draft the plan").is_empty());
-        for (turn, task) in [
-            (&by_agent, "Draft the notes"),
-            (&by_user, "Draft the summary"),
-            (&with_parent, "Draft the plan"),
-        ] {
+            .zip(tasks)
+        {
             assert!(
                 orchestra
                     .transcript_text(&turn.conversation)
@@ -804,28 +1047,41 @@ async fn stop_waits_for_a_delegate_in_flight_which_then_starts_nothing() {
         let caller = parent.caller(orchestra.workspace());
         let coordinator = &orchestra.bridge.conversation;
         let held = coordinator.hold_delegation_starts(&orchestra.parent).await;
-        let (o, run) = (&orchestra, &parent.run);
+        let finished = StdMutex::new(Vec::new());
+        let (o, run, finished_ref) = (&orchestra, &parent.run, &finished);
+        let contenders = || coordinator.delegation_start_contenders(&o.parent);
         let (delegated, ()) = tokio::join!(
-            orchestra.delegate(&caller, child_agent, None, "Draft the notes"),
+            async {
+                let delegated = o
+                    .delegate(&caller, child_agent, None, "Draft the notes")
+                    .await;
+                finished_ref.lock().unwrap().push("delegate");
+                delegated
+            },
             async move {
                 eventually("the delegate waits to start", || async {
-                    (coordinator.delegation_start_contenders(&o.parent) >= 2).then_some(())
+                    (contenders() >= 2).then_some(())
                 })
                 .await;
-                let mut stop = Box::pin(o.bridge.cancel_conversation_run(
-                    &o.env.chat,
-                    &o.parent,
-                    run,
-                ));
+                let mut stop = Box::pin(async {
+                    let stopped = o
+                        .bridge
+                        .cancel_conversation_run(&o.env.chat, &o.parent, run)
+                        .await;
+                    finished_ref.lock().unwrap().push("stop");
+                    stopped
+                });
+                // Stop ends the turn, then its cascade queues behind the
+                // call in flight.
                 tokio::select! {
-                    _ = &mut stop => panic!("Stop's cascade went ahead of the call in flight"),
-                    _ = o.env.wait_for_terminal(&o.parent, run) => {}
+                    _ = &mut stop => panic!("Stop finished while a call was in flight"),
+                    () = eventually("Stop's cascade queues behind the call", || async {
+                        (contenders() >= 3).then_some(())
+                    }) => {}
                 }
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(100), &mut stop)
-                        .await
-                        .is_err(),
-                    "Stop's cascade waits for the call in flight"
+                assert_eq!(
+                    o.env.run(&o.parent, run).await.status,
+                    ConversationRunStatus::Canceled
                 );
                 drop(held);
                 stop.await.expect("stops the parent");
@@ -833,7 +1089,8 @@ async fn stop_waits_for_a_delegate_in_flight_which_then_starts_nothing() {
         );
         let refused = delegated.expect_err("the turn ended first");
         assert_eq!(refused.kind, RefusalKind::StaleTurn);
-        orchestra.quiet().await;
+        assert_eq!(*finished.lock().unwrap(), vec!["delegate", "stop"]);
+        orchestra.handled(&parent.run).await;
         assert!(orchestra.children().await.is_empty());
         assert!(orchestra.reached("Draft the notes").is_empty());
         assert!(orchestra.factory.harness(child_agent).is_none());
@@ -844,8 +1101,8 @@ async fn stop_waits_for_a_delegate_in_flight_which_then_starts_nothing() {
 
 /// What a provider sends after Ottam let go of a turn changes nothing: a
 /// stopped child's late output and late answer, and output after a turn
-/// that ended, start no run, write no note, reach no transcript and are
-/// never carried to the parent.
+/// that ended, are dropped. They start no run, write no note, reach no
+/// transcript and are never carried to the parent.
 #[tokio::test]
 async fn late_events_from_either_provider_change_nothing() {
     for (parent_agent, child_agent) in ROLES {
@@ -881,9 +1138,16 @@ async fn late_events_from_either_provider_change_nothing() {
             .env
             .wait_for_terminal(&stopped.conversation, &stopped.run)
             .await;
+        orchestra.handled(&stopped.run).await;
         let harness = orchestra.harness(child_agent);
         // The provider has not answered the cancel yet.
         assert!(harness.is_prompting(&stopped.session));
+        let attribution = orchestra.bridge.conversation.attribution();
+        let dropped = |reason| attribution.dropped(child_agent, reason);
+        let (after_cancel, after_end) = (
+            dropped(DropReason::AfterCancel),
+            dropped(DropReason::AfterEnd),
+        );
         assert!(harness.send_update(
             &stopped.session,
             HarnessUpdateKind::AgentMessageChunk("Late from the stopped turn".into(), None),
@@ -893,12 +1157,22 @@ async fn late_events_from_either_provider_change_nothing() {
             &finished.session,
             HarnessUpdateKind::AgentMessageChunk("Late after the finished turn".into(), None),
         ));
-        orchestra.quiet().await;
+        orchestra.updates_handled(child_agent).await;
+        assert!(
+            dropped(DropReason::AfterCancel) > after_cancel,
+            "the stopped turn's late output is dropped"
+        );
+        assert!(
+            dropped(DropReason::AfterEnd) > after_end,
+            "output after the finished turn is dropped"
+        );
+        for turn in [&stopped, &finished] {
+            assert_eq!(orchestra.runs_of(&turn.conversation).await.len(), 1);
+        }
 
         orchestra.answer(&parent, "Waiting on the summary").await;
         let delivery = orchestra.latest_turn(&orchestra.parent, parent_agent).await;
         orchestra.answer(&delivery, "Noted").await;
-        orchestra.quiet().await;
 
         assert!(orchestra.reached("Late ").is_empty());
         assert_eq!(orchestra.reached("Summary drafted"), vec![parent_agent]);
@@ -955,11 +1229,10 @@ async fn a_failed_delivery_puts_the_report_back_by_what_the_provider_said() {
                     .with_delivery(outcome)),
                 )
                 .await;
-            orchestra.quiet().await;
 
             assert_eq!(
-                orchestra.reached("Two fixes are missing"),
-                vec![parent_agent],
+                orchestra.reached_sessions("Two fixes are missing"),
+                vec![parent.on()],
                 "{outcome:?}: sent once"
             );
             assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 2);
@@ -976,10 +1249,12 @@ async fn a_failed_delivery_puts_the_report_back_by_what_the_provider_said() {
     }
 }
 
-/// After a restart nothing ambiguous goes out on its own. A report whose
-/// delivery may have been taken waits for the user, and the user's next
-/// message carries it once; a delivery the restart cut off is marked
-/// unknown and not sent again.
+/// After a restart nothing ambiguous goes out on its own, and the user's
+/// next message is refused, reaching no provider, until the user resolves
+/// the delivery whose fate is unknown. Resolved, the next turn's prompt
+/// does not carry that delivery again. A report whose delivery may have
+/// been taken waits for the user and goes out once with their message; a
+/// delivery the restart cut off took its report with it.
 #[tokio::test]
 async fn a_restart_sends_nothing_ambiguous_again() {
     for (parent_agent, child_agent) in ROLES {
@@ -995,6 +1270,17 @@ async fn a_restart_sends_nothing_ambiguous_again() {
             orchestra.answer(&parent, "Waiting on the audit").await;
             orchestra.answer(&child, "Two fixes are missing").await;
             let carrying = orchestra.latest_turn(&orchestra.parent, parent_agent).await;
+            let interrupted = orchestra.prompt_of(&carrying);
+            // What the delivery asked, without the wrapper every prompt
+            // has.
+            let interrupted = interrupted
+                .rsplit_once("User request:\n")
+                .map_or(interrupted.as_str(), |(_, request)| request)
+                .to_owned();
+            assert!(
+                interrupted.contains("Two fixes are missing"),
+                "{interrupted}"
+            );
             if !crash {
                 orchestra
                     .settle(
@@ -1006,7 +1292,6 @@ async fn a_restart_sends_nothing_ambiguous_again() {
                         .with_delivery(Delivery::Uncertain)),
                     )
                     .await;
-                orchestra.quiet().await;
                 orchestra.bridge.shutdown().await;
             }
             // A crash leaves the delivery's prompt unanswered.
@@ -1023,33 +1308,65 @@ async fn a_restart_sends_nothing_ambiguous_again() {
                 .deliver_waiting(&restarted.env.chat, &parent_id)
                 .await
                 .is_none());
-            restarted.quiet().await;
             assert_eq!(restarted.prompts_sent(), 0, "crash: {crash}");
             assert_eq!(restarted.runs_of(&parent_id).await.len(), 2);
-            // Either way the delivery's input is unknown, and nothing new
-            // starts until the user resolves it.
             let unknown = restarted.unresolved_input(&parent_id).await;
+            let waiting = restarted.waiting(&parent_id).await;
             if crash {
                 let cut = &restarted.runs_of(&parent_id).await[0];
                 assert_eq!(cut.run_id, carrying.run);
                 assert_eq!(cut.status, ConversationRunStatus::Failed);
                 assert_eq!(cut.error["kind"], "coreRestarted");
-                // The report went out with the delivery the user now resolves.
-                assert!(restarted.waiting(&parent_id).await.is_empty());
+                // The report went out with the delivery the user resolves.
+                assert!(waiting.is_empty());
             } else {
-                let waiting = restarted.waiting(&parent_id).await;
                 assert_eq!(waiting.len(), 1);
                 assert!(waiting[0].waits_for_user);
-                restarted.mark_delivered(&parent_id, &unknown).await;
-                let next = restarted.parent_turn("What did the audit find?").await;
-                assert_eq!(
-                    restarted.reached("Two fixes are missing"),
-                    vec![parent_agent]
-                );
-                restarted.answer(&next, "Two fixes").await;
-                restarted.quiet().await;
-                assert!(restarted.waiting(&parent_id).await.is_empty());
             }
+
+            // The user's next message waits for them to resolve it.
+            let input = restarted
+                .env
+                .post_message(&parent_id, "What did the audit find?")
+                .await;
+            let refused = restarted
+                .start_parent(&input)
+                .await
+                .expect_err("the start waits for the user");
+            assert_eq!(refused.kind, "deliveryUnresolved", "crash: {crash}");
+            assert!(
+                restarted
+                    .factory
+                    .created()
+                    .iter()
+                    .all(|harness| harness.calls().is_empty()),
+                "a refused start reaches no provider"
+            );
+            assert_eq!(restarted.runs_of(&parent_id).await.len(), 2);
+            assert_eq!(restarted.waiting(&parent_id).await.len(), waiting.len());
+
+            restarted.mark_delivered(&parent_id, &unknown).await;
+            let started = restarted
+                .start_parent(&input)
+                .await
+                .expect("the user's message starts once resolved");
+            let next = restarted
+                .turn(&parent_id, parent_agent, &started.run.run_id)
+                .await;
+            let prompt = restarted.prompt_of(&next);
+            assert!(prompt.contains("What did the audit find?"), "{prompt}");
+            assert!(
+                !prompt.contains(&interrupted),
+                "crash: {crash}: the interrupted delivery is sent again: {prompt}"
+            );
+            let carried = if crash { Vec::new() } else { vec![next.on()] };
+            assert_eq!(
+                restarted.reached_sessions("Two fixes are missing"),
+                carried,
+                "crash: {crash}"
+            );
+            restarted.answer(&next, "Two fixes").await;
+            assert!(restarted.waiting(&parent_id).await.is_empty());
             restarted.bridge.shutdown().await;
         }
     }
@@ -1090,6 +1407,7 @@ async fn steering_a_parent_never_stops_its_children() {
             match steering {
                 SteeringCapability::Native => {
                     steered.expect("steers");
+                    orchestra.updates_handled(parent_agent).await;
                     assert!(orchestra
                         .harness(parent_agent)
                         .is_prompting(&parent.session));
@@ -1102,6 +1420,7 @@ async fn steering_a_parent_never_stops_its_children() {
                     steered.expect("interrupts and continues");
                     let next = orchestra.latest_turn(&orchestra.parent, parent_agent).await;
                     assert_ne!(next.run, parent.run);
+                    orchestra.handled(&parent.run).await;
                 }
                 SteeringCapability::Unsupported => {
                     let refused = steered.expect_err("refused");
@@ -1116,7 +1435,6 @@ async fn steering_a_parent_never_stops_its_children() {
                 _ => vec![parent_agent.to_owned()],
             };
             assert_eq!(orchestra.reached("Also check the README"), expected);
-            orchestra.quiet().await;
             assert!(orchestra.harness(child_agent).is_prompting(&child.session));
             assert_eq!(orchestra.cancels(child_agent, &child.session), 0);
             assert_eq!(
@@ -1161,7 +1479,6 @@ async fn an_uncertain_steer_is_never_sent_again() {
             .expect_err("the steer's delivery is unknown");
         orchestra.answer(&parent, "Waiting on the audit").await;
         orchestra.answer(&child, "Two fixes are missing").await;
-        orchestra.quiet().await;
         assert_eq!(orchestra.runs_of(&orchestra.parent).await.len(), 1);
         assert!(orchestra.reached("Two fixes are missing").is_empty());
         assert_eq!(orchestra.waiting(&orchestra.parent).await.len(), 1);
@@ -1175,15 +1492,14 @@ async fn an_uncertain_steer_is_never_sent_again() {
             .expect("the user continues");
         let delivery = orchestra.latest_turn(&orchestra.parent, parent_agent).await;
         orchestra.answer(&delivery, "Noted").await;
-        orchestra.quiet().await;
 
         assert_eq!(
             orchestra.reached("Also check the README"),
             vec![parent_agent]
         );
         assert_eq!(
-            orchestra.reached("Two fixes are missing"),
-            vec![parent_agent]
+            orchestra.reached_sessions("Two fixes are missing"),
+            vec![parent.on()]
         );
         orchestra.bridge.shutdown().await;
     }
@@ -1192,12 +1508,14 @@ async fn an_uncertain_steer_is_never_sent_again() {
 /// Consent follows the parent, whichever provider runs the child. A parent
 /// that asks before acting cannot hand a child the other provider's mode
 /// that acts without asking, and the refusal starts nothing; a mode that
-/// asks is allowed. A parent that approves everything may hand either, and
-/// its child approves too.
+/// asks is allowed, reaches the child's provider, and the child's request
+/// waits for the user. A parent that approves everything may hand either,
+/// and its child approves its own requests too.
 #[tokio::test]
 async fn a_child_on_either_provider_asks_where_its_parent_asks() {
     for (parent_agent, child_agent) in ROLES {
         let orchestra = Orchestra::new(parent_agent).await;
+        orchestra.bridge.set_client_supports_permissions(true);
         let parent = orchestra.parent_turn("Plan the release").await;
         let caller = parent.caller(orchestra.workspace());
 
@@ -1212,6 +1530,9 @@ async fn a_child_on_either_provider_asks_where_its_parent_asks() {
             .expect_err("a mode that skips asking is refused");
         assert_eq!(refused.kind, RefusalKind::ModeNotAllowed);
         assert!(orchestra.children().await.is_empty());
+        // Naming a mode may start the provider so the model catalog can read
+        // the modes it offers; nothing is sent to run there.
+        assert_eq!(orchestra.prompts_sent(), 1, "only the parent's prompt");
         assert!(orchestra.reached("Fix it now").is_empty());
 
         let asking = orchestra
@@ -1223,7 +1544,34 @@ async fn a_child_on_either_provider_asks_where_its_parent_asks() {
             )
             .await
             .expect("a mode that asks is allowed");
-        orchestra.child_turn(&asking, child_agent).await;
+        let asking_turn = orchestra.child_turn(&asking, child_agent).await;
+        let request = orchestra.ask_permission(&asking_turn);
+        let (id, params) = orchestra.asked().await;
+        assert_eq!(params["conversationID"], asking.conversation_id.0.as_str());
+        assert_eq!(params["runID"], asking_turn.run.0.as_str());
+        assert_eq!(params["agentID"], child_agent);
+        assert!(!request.is_finished(), "the request waits for the user");
+        let listed = orchestra
+            .bridge
+            .ottam_tools()
+            .list_children(caller.clone())
+            .await
+            .expect("lists");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state, ChildState::WaitingOnPermission);
+        assert!(orchestra.answers.complete(ClientResponse::Success {
+            id,
+            result: json!({"outcome": "selected", "optionID": "reject-once"}),
+        }));
+        assert_eq!(
+            tokio::time::timeout(WATCHDOG, request)
+                .await
+                .expect("the user's answer reaches the agent")
+                .expect("the request task"),
+            HarnessPermissionOutcome::Selected {
+                option_id: "reject-once".into()
+            }
+        );
 
         orchestra
             .env
@@ -1240,16 +1588,36 @@ async fn a_child_on_either_provider_asks_where_its_parent_asks() {
             )
             .await
             .expect("a parent that approves may hand any mode");
-        orchestra.child_turn(&approved, child_agent).await;
+        let approved_turn = orchestra.child_turn(&approved, child_agent).await;
+        // Nobody answers this one: the child approves it itself.
+        let request = orchestra.ask_permission(&approved_turn);
+        assert_eq!(
+            tokio::time::timeout(WATCHDOG, request)
+                .await
+                .expect("answered without the user")
+                .expect("the request task"),
+            HarnessPermissionOutcome::Selected {
+                option_id: "allow-once".into()
+            }
+        );
 
-        for (child, mode, approves) in [
-            (&asking, asking_mode(child_agent), false),
-            (&approved, bypass_mode(child_agent), true),
+        for (child, turn, mode, approves) in [
+            (&asking, &asking_turn, asking_mode(child_agent), false),
+            (&approved, &approved_turn, bypass_mode(child_agent), true),
         ] {
             let run = &orchestra.runs_of(&child.conversation_id).await[0];
             assert_eq!(
                 (run.engine_id.0.as_str(), run.mode_id.as_deref()),
                 (child_agent, Some(mode))
+            );
+            let config = orchestra
+                .harness(child_agent)
+                .session_config(&turn.session)
+                .expect("the child's session");
+            assert_eq!(
+                config.mode_id.as_deref(),
+                Some(mode),
+                "what the provider got"
             );
             let detail = orchestra
                 .env
@@ -1263,9 +1631,10 @@ async fn a_child_on_either_provider_asks_where_its_parent_asks() {
     }
 }
 
-/// A provider's own subagent stays inside its turn. Ottam records its
-/// thread in the parent's transcript, but starts no child conversation,
-/// writes no note, wakes no one and starts no other provider.
+/// A provider's own subagent stays inside its turn. While it runs, Ottam
+/// shows its thread in the parent's live turn and lists no child; when it
+/// ends, there is still no child conversation, no note, no wake, and the
+/// other provider never starts.
 #[tokio::test]
 async fn a_native_subagent_is_not_an_ottam_child() {
     for (parent_agent, other_agent) in ROLES {
@@ -1282,13 +1651,19 @@ async fn a_native_subagent_is_not_an_ottam_child() {
                 prompt: Some("Map the crate".into()),
             },
         ));
-        assert!(harness.send_update(
-            &parent.session,
-            HarnessUpdateKind::SubagentStateUpdate {
-                child: "native-explorer".into(),
-                state: ottam_protocol::SubagentThreadState::Completed,
-            },
-        ));
+        orchestra.updates_handled(parent_agent).await;
+        assert!(
+            orchestra
+                .bridge
+                .conversation
+                .flush_run_recorder(&parent.run)
+                .await
+        );
+        assert_eq!(
+            orchestra.tool_items(&orchestra.parent).await,
+            vec![Some(parent.run.clone())],
+            "the live turn holds the thread"
+        );
         assert!(orchestra
             .bridge
             .ottam_tools()
@@ -1296,19 +1671,21 @@ async fn a_native_subagent_is_not_an_ottam_child() {
             .await
             .expect("lists")
             .is_empty());
-        orchestra.answer(&parent, "Mapped").await;
-        orchestra.quiet().await;
+        assert!(orchestra.children().await.is_empty());
+        assert!(orchestra.factory.harness(other_agent).is_none());
 
-        let threads: Vec<_> = orchestra
-            .env
-            .transcript(&orchestra.parent)
-            .await
-            .into_iter()
-            .filter(|item| item.kind == ottam_protocol::TranscriptItemKind::Tool)
-            .map(|item| item.run_id)
-            .collect();
+        assert!(harness.send_update(
+            &parent.session,
+            HarnessUpdateKind::SubagentStateUpdate {
+                child: "native-explorer".into(),
+                state: ottam_protocol::SubagentThreadState::Completed,
+            },
+        ));
+        orchestra.updates_handled(parent_agent).await;
+        orchestra.answer(&parent, "Mapped").await;
+
         assert_eq!(
-            threads,
+            orchestra.tool_items(&orchestra.parent).await,
             vec![Some(parent.run.clone())],
             "its thread is the turn's"
         );

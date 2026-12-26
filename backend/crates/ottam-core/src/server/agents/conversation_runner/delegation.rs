@@ -216,6 +216,9 @@ pub(in crate::server::agents) struct Delegation {
     /// Run ends being turned into notes. Shutdown lets them finish, so a
     /// child stopped by quitting still leaves its note.
     run_ends: StdMutex<tokio::task::JoinSet<()>>,
+    /// The runs whose end has been handled, for tests to wait on.
+    #[cfg(test)]
+    run_ends_handled: tokio::sync::watch::Sender<HashSet<ConversationRunID>>,
     /// The notes each delivering run's input carries, until the run sends
     /// its prompt or ends without sending it.
     carried: StdMutex<HashMap<ConversationRunInputID, Vec<WaitingNote>>>,
@@ -696,17 +699,33 @@ impl ConversationRunCoordinator {
             .map_or(0, |lock| Arc::strong_count(lock) - 1)
     }
 
-    /// Whether a run's end is still being handled: its note written, or
-    /// its parent's delivery started.
+    /// Waits until `run`'s end has been handled: its note written, and the
+    /// delivery it started, if any, registered as a run.
     #[cfg(test)]
-    pub(in crate::server::agents) fn run_ends_in_flight(&self) -> bool {
-        let mut run_ends = self
-            .delegation
-            .run_ends
+    pub(in crate::server::agents) async fn run_end_handled(&self, run: &ConversationRunID) {
+        let mut handled = self.delegation.run_ends_handled.subscribe();
+        let _ = handled.wait_for(|runs| runs.contains(run)).await;
+    }
+
+    /// Holds `parent`'s `delivering` lock, pausing every delivery to it
+    /// before it reads the waiting notes.
+    #[cfg(test)]
+    pub(in crate::server::agents) async fn hold_deliveries(
+        &self,
+        parent: &ConversationID,
+    ) -> super::ConversationLockGuard<'_> {
+        super::lock_conversation(&self.delegation.delivering, parent).await
+    }
+
+    /// How many hold or wait on `parent`'s `delivering` lock.
+    #[cfg(test)]
+    pub(in crate::server::agents) fn delivery_contenders(&self, parent: &ConversationID) -> usize {
+        self.delegation
+            .delivering
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while run_ends.try_join_next().is_some() {}
-        !run_ends.is_empty()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(parent)
+            .map_or(0, |lock| Arc::strong_count(lock) - 1)
     }
 
     /// Delivers `conversation`'s waiting notes as a run's end or a posted
@@ -2525,9 +2544,15 @@ impl ConversationRunCoordinator {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         while run_ends.try_join_next().is_some() {}
         run_ends.spawn(async move {
+            #[cfg(test)]
+            let handled = (Arc::clone(&coordinator), run_id.clone());
             coordinator
                 .handle_run_end(chat, workspace_id, conversation_id, run_id)
                 .await;
+            #[cfg(test)]
+            handled.0.delegation.run_ends_handled.send_modify(|runs| {
+                runs.insert(handled.1);
+            });
         });
     }
 
