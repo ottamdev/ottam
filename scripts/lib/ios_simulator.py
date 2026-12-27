@@ -1,4 +1,5 @@
-"""Print the UDID of the iOS Simulator to use. Run by scripts/test-shared.sh.
+"""Print the UDID of the iOS Simulator to use. Run by scripts/test-shared.sh and
+scripts/build-ios.sh.
 
 OTTAM_IOS_SIMULATOR names one by device name or UDID. Without it, pick a booted
 iPhone, else the first iPhone on the newest iOS, among the iOS versions that

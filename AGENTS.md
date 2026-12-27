@@ -13,7 +13,8 @@ behind a Swift `AgentConnection` boundary.
 |---|---|
 | Swift package | `app/Package.swift` |
 | App source / product | `app/Sources/OttamApp/` / `OttamApp` |
-| Portable Swift, for macOS and iOS | `shared/Package.swift` |
+| iPhone app (placeholder, sample data only) | `ios/project.yml` |
+| Swift shared by both apps | `shared/Package.swift` |
 | CLI product | `ottam` |
 | Rust workspace / core | `backend/Cargo.toml` / `backend/crates/ottam-core/` |
 | Launchable bundle | `scripts/build-app.sh` |
@@ -154,12 +155,13 @@ A `--filter` that matches nothing fails. Test logs land in
 | Change | Check |
 |---|---|
 | Swift, focused | `./scripts/test-app.sh --filter <pattern>`, or `./scripts/test-shared.sh --filter <pattern>` for `shared/` |
-| Shared Swift | `./scripts/test-shared.sh` (this Mac, then an iOS Simulator), then the app build below; pull request CI runs only its `--mac` half |
+| Shared Swift | `./scripts/test-shared.sh` (this Mac, then an iOS Simulator), then both app builds below; pull request CI runs only its `--mac` half |
+| iPhone app | `./scripts/build-ios.sh`; `--run` also launches it in a simulator. After editing `ios/project.yml`, run `xcodegen generate --spec project.yml` from `ios/`. Pull request CI does not build it |
 | Swift app build | `swift build --package-path app --scratch-path .build/swift --product OttamApp -Xswiftc -warnings-as-errors` |
 | CLI or core Swift | the build above without `--product`, then `./scripts/smoke-core.sh` |
 | Rust core, focused | `./scripts/test-rust-core.sh --lib --filter <pattern>` or `--test chat_storage [--filter <pattern>]`; `--filter` alone implies `--lib` |
 | Other Rust crates | `cargo test -p <package> --quiet` from `backend/` |
-| Protocol | `cargo run --manifest-path backend/Cargo.toml -p ottam-protocol --bin generate-protocol-artifacts`, then `./scripts/check-protocol-alignment.sh` |
+| Protocol | `cargo run --manifest-path backend/Cargo.toml -p ottam-protocol --bin generate-protocol-artifacts`, then `./scripts/check-protocol-alignment.sh` and `./scripts/build-ios.sh` |
 | Packaging, resources, signing, screenshots | `./scripts/smoke-app-bundle.sh` |
 | Test seams, `#if DEBUG` gates, release contents | `./scripts/smoke-app-bundle.sh --release` |
 | Repository scripts, hooks, CI selection, launcher, naming, release rules | `./scripts/test-scripts.sh [suite ...]` (`--help` lists suites) |
@@ -169,8 +171,8 @@ A `--filter` that matches nothing fails. Test logs land in
 Full gates: `./scripts/test-rust-core.sh`, `./scripts/test-app.sh` and
 `./scripts/test-shared.sh`. CI's `full-tests` runs Rust tests, protocol guards,
 and Clippy on Linux, and affected Swift checks on macOS in parallel; it runs
-every gate on pushes to `main`, where the `ios` workflow adds the iOS half.
-Report what ran; never imply pending CI passed.
+every gate on pushes to `main`, where the `ios` workflow adds the shared tests
+on iOS and the iPhone build. Report what ran; never imply pending CI passed.
 `./scripts/install-git-hooks.sh` installs the pre-commit hook (whitespace, append-only
 migrations, secrets, plus the docs check when Markdown changes); fix failures
 rather than bypassing it.

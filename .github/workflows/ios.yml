@@ -27,10 +27,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Test shared Swift in an iOS Simulator
         run: ./scripts/test-shared.sh --ios
+      - name: Build the iPhone app
+        if: ${{ !cancelled() }}
+        run: ./scripts/build-ios.sh
       - name: Upload failure logs
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: ios-failure
-          path: .build/shared-ios/test-shared-ios-last.log
+          path: |
+            .build/shared-ios/test-shared-ios-last.log
+            .build/ios/build-ios-last.log
           if-no-files-found: ignore
