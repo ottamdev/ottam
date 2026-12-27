@@ -1,5 +1,5 @@
 import OttamBackendClient
-import OttamCore
+import OttamLocalCore
 import OttamPresentationLogic
 import OttamWorkspaceLogic
 import Foundation

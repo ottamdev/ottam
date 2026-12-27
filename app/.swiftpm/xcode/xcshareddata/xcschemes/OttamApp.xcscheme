@@ -34,26 +34,6 @@
             skipped = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "OttamWorkspaceLogicTests"
-               BuildableName = "OttamWorkspaceLogicTests"
-               BlueprintName = "OttamWorkspaceLogicTests"
-               ReferencedContainer = "container:">
-            </BuildableReference>
-         </TestableReference>
-         <TestableReference
-            skipped = "NO">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "OttamPresentationLogicTests"
-               BuildableName = "OttamPresentationLogicTests"
-               BlueprintName = "OttamPresentationLogicTests"
-               ReferencedContainer = "container:">
-            </BuildableReference>
-         </TestableReference>
-         <TestableReference
-            skipped = "NO">
-            <BuildableReference
-               BuildableIdentifier = "primary"
                BlueprintIdentifier = "OttamMarkdownEngineTests"
                BuildableName = "OttamMarkdownEngineTests"
                BlueprintName = "OttamMarkdownEngineTests"
@@ -64,8 +44,8 @@
             skipped = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "OttamBackendTransportTests"
-               BuildableName = "OttamBackendTransportTests"
+               BlueprintIdentifier = "OttamLocalCoreTests"
+               BuildableName = "OttamLocalCoreTests"
                ReferencedContainer = "container:">
             </BuildableReference>
          </TestableReference>

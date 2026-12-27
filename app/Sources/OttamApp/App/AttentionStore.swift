@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import OSLog
 import OttamBackendClient
+import OttamLocalCore
 import OttamWorkspaceLogic
 
 private let attentionLogger = Logger(

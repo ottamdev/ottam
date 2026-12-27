@@ -1,4 +1,5 @@
 import OttamBackendClient
+import OttamLocalCore
 import Foundation
 
 /// What a sign-in needs from core, and nothing else.

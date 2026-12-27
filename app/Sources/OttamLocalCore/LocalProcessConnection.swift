@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import OSLog
+import OttamBackendClient
 
 public enum CoreProcessLifecycleEvent: Sendable {
     case starting

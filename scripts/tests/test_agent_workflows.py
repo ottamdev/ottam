@@ -23,7 +23,8 @@ class Workflows(unittest.TestCase):
             (self.root / directory).mkdir(parents=True)
         for name in ("test-app.sh", "test-rust-core.sh", "prune-rust-target.sh",
                      "check-migrations.sh", "check-secrets.sh", "lib/check_secrets.py",
-                     "install-git-hooks.sh", "lib/xcode-developer-dir.sh"):
+                     "install-git-hooks.sh", "lib/xcode-developer-dir.sh",
+                     "lib/swift-test.sh"):
             shutil.copy2(ROOT / "scripts" / name, self.root / "scripts" / name)
         shutil.copy2(ROOT / ".githooks/pre-commit", self.root / ".githooks/pre-commit")
         self.env = dict(os.environ, PATH=str(self.root / "bin") + ":" + os.environ["PATH"])
@@ -81,6 +82,7 @@ class Workflows(unittest.TestCase):
             (["scripts/lib/check_docs.py"], dict(rust=False, swift=False, docs=True)),
             (["backend/crates/ottam-core/src/lib.rs"], dict(rust=True, swift=True, docs=False)),
             (["app/Sources/OttamApp/Main.swift"], dict(rust=True, swift=True, docs=False)),
+            (["shared/Sources/OttamCore/Example.swift"], dict(rust=True, swift=True, docs=False)),
             (["scripts/check-protocol-alignment.sh"], dict(rust=True, swift=True, docs=False)),
             ([".github/workflows/full-tests.yml"], dict(rust=True, swift=True, docs=False)),
             (["rust-toolchain.toml"], dict(rust=True, swift=True, docs=False)),
@@ -216,6 +218,10 @@ class Workflows(unittest.TestCase):
             ("◇ Test run started.\n✘ example: assertion failed\n✘ Test run with 1 test failed.\n", 1, 1),
             ("error: compile failed\n", 2, 2),
             ("◇ Test run started.\n", 0, 70),
+            # Each test target reports for itself; one finishing hides nothing.
+            ("◇ Test run started.\n✔ Test run with 5 tests in 1 suite passed after 0.001 seconds.\n"
+             "◇ Test run started.\n", 0, 70),
+            ("◇ Test run started.\n✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.\n", 0, 65),
         ):
             self.write("output", output)
             self.env["FAKE_STATUS"] = str(code)
@@ -229,7 +235,45 @@ class Workflows(unittest.TestCase):
         result = self.run_cmd("scripts/test-app.sh", "--filter", "typo", status=65)
         self.assertIn("test-app.sh: 0 tests matched the filter", result)
         self.assertEqual((self.root / ".build/test-app-last.log").read_text(), output)
-        self.run_cmd("scripts/test-app.sh")
+        self.assertIn("test-app.sh: no tests ran", self.run_cmd("scripts/test-app.sh", status=65))
+        # A filter usually matches in one target; the others report 0 tests.
+        self.write("output", "◇ Test run started.\n✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.\n"
+                   "◇ Test run started.\n✔ Test run with 1 test in 1 suite passed after 0.001 seconds.\n")
+        self.run_cmd("scripts/test-app.sh", "--filter", "Example")
+
+    def test_ios_simulator_choice(self):
+        spec = importlib.util.spec_from_file_location("ios_simulator", ROOT / "scripts/lib/ios_simulator.py")
+        simulator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(simulator)
+
+        def device(udid, kind, name=None, state="Shutdown"):
+            return {"udid": udid, "name": name or kind.replace("-", " "), "state": state,
+                    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType." + kind}
+
+        prefix = "com.apple.CoreSimulator.SimRuntime."
+        listing = {"devices": {
+            prefix + "iOS-18-5": [device("old", "iPhone-16", state="Booted")],
+            prefix + "iOS-27-0": [device("ipad", "iPad-A16", name="iPhone stand-in", state="Booted"),
+                                  device("pro", "iPhone-18-Pro"), device("mine", "iPhone-17", name="Test phone")],
+            prefix + "iOS-27-3": [device("newest", "iPhone-18-Pro")],
+            prefix + "watchOS-27-3": [device("watch", "Apple-Watch-Series-12-46mm")],
+        }}
+        choose = simulator.choose
+        # Not the booted phone on an unsupported iOS, nor an iPad by name.
+        self.assertEqual(choose(listing, (27, 3)), "newest")
+        # Nothing newer than the selected Xcode's SDK.
+        self.assertEqual(choose(listing, (27, 1)), "pro")
+        listing["devices"][prefix + "iOS-27-0"][2]["state"] = "Booted"
+        self.assertEqual(choose(listing, (27, 3)), "mine")
+        self.assertEqual(choose(listing, (27, 3), "iPhone 18 Pro"), "newest")
+        self.assertEqual(choose(listing, (27, 3), "pro"), "pro")
+        for sdk, wanted, message in (((27, 3), "iPhone 16", "'iPhone 16' runs iOS 18.5; iOS 26.0 or later is needed"),
+                                     ((27, 3), "iPhone 4", "no iOS Simulator named 'iPhone 4'"),
+                                     ((26, 5), "", "no iPhone simulator with iOS 26.0 to 26.5 is installed")):
+            with self.assertRaises(LookupError) as failure:
+                choose(listing, sdk, wanted)
+            self.assertEqual(str(failure.exception), message)
+        self.assertEqual(simulator.major_minor("27.2.1"), (27, 2))
 
     def test_hooks(self):
         self.env.pop("DEVELOPER_DIR", None)

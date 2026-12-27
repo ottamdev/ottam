@@ -1,5 +1,6 @@
 import OttamBackendClient
 import OttamCore
+import OttamLocalCore
 import Foundation
 
 @main

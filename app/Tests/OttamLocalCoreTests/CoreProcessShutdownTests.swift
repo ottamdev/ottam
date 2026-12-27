@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import OttamBackendClient
+@testable import OttamLocalCore
 
 /// How a closing connection reaps its core. The core exits on stdin EOF and
 /// may need a moment to flush; a signal sent in that moment cuts it short.

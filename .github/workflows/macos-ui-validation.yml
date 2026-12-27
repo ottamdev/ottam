@@ -54,7 +54,9 @@ jobs:
           )
           git diff --exit-code -- ui-testing/OttamUITesting.xcodeproj
       - name: Test app presentation and state
-        run: ./scripts/test-app.sh
+        run: |
+          ./scripts/test-app.sh
+          ./scripts/test-shared.sh --mac
       - name: Test native UI harness contracts
         run: ./scripts/ui-test.sh native
       - name: Build, verify, and capture the page inventory once

@@ -103,7 +103,7 @@ response, error and notification envelopes, concurrent in-flight requests,
 `initialize` capability negotiation, and ordered server events.
 
 - `backend/crates/ottam-protocol` is the source of truth. It generates golden
-  fixtures and `app/Sources/OttamBackendClient/ProtocolTypes.generated.swift`;
+  fixtures and `shared/Sources/OttamBackendClient/ProtocolTypes.generated.swift`;
   neither is hand-edited. No JSON Schema file is committed: the Swift
   generator reads the schema in memory (decided 2026-11-10; nothing else read
   the 958 KB file). Cross-language tests decode Rust fixtures in Swift and Swift

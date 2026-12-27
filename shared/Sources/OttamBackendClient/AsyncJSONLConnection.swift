@@ -50,7 +50,7 @@ public actor AsyncJSONLConnection: AgentConnection {
     /// A process-exit callback can precede the final stdout read. Drain the
     /// existing reader, and the notifications it read, before publishing
     /// termination to retain core.exitError.
-    func waitForReadCompletion() async {
+    public func waitForReadCompletion() async {
         await readTask?.value
         await notificationTask?.value
     }

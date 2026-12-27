@@ -242,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let generated_swift = manifest_dir
         .join("../../..")
-        .join("app/Sources/OttamBackendClient/ProtocolTypes.generated.swift");
+        .join("shared/Sources/OttamBackendClient/ProtocolTypes.generated.swift");
     fs::write(&generated_swift, swift::generate_swift_protocol_source())?;
     Ok(())
 }

@@ -1,0 +1,36 @@
+name: ios
+
+# What full-tests leaves out: the iOS half of the Swift checks. A workflow of
+# its own, because a release needs a passing full-tests run and the Mac app must
+# not wait on a simulator.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: [.github/workflows/ios.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    # Same preview image as full-tests; move to macos-27 when GitHub makes it
+    # generally available.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test shared Swift in an iOS Simulator
+        run: ./scripts/test-shared.sh --ios
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-failure
+          path: .build/shared-ios/test-shared-ios-last.log
+          if-no-files-found: ignore

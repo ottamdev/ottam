@@ -13,6 +13,7 @@ behind a Swift `AgentConnection` boundary.
 |---|---|
 | Swift package | `app/Package.swift` |
 | App source / product | `app/Sources/OttamApp/` / `OttamApp` |
+| Portable Swift, for macOS and iOS | `shared/Package.swift` |
 | CLI product | `ottam` |
 | Rust workspace / core | `backend/Cargo.toml` / `backend/crates/ottam-core/` |
 | Launchable bundle | `scripts/build-app.sh` |
@@ -146,12 +147,14 @@ CI; resolve warnings you introduce. Incremental builds can hide cached
 diagnostics; audit with a fresh scratch path. Run one build or test gate at a
 time per worktree; concurrent suites share scratch paths and fail spuriously.
 A `--filter` that matches nothing fails. Test logs land in
-`.build/test-app-last.log` and `.build/test-rust-core-last.log`; for full
-output set `OTTAM_TEST_VERBOSE=1` (Rust) or pass `--verbose` (Swift).
+`.build/test-app-last.log`, `.build/test-shared-last.log` and
+`.build/test-rust-core-last.log`; for full output set `OTTAM_TEST_VERBOSE=1`
+(Rust) or pass `--verbose` (Swift).
 
 | Change | Check |
 |---|---|
-| Swift, focused | `./scripts/test-app.sh --filter <pattern>` |
+| Swift, focused | `./scripts/test-app.sh --filter <pattern>`, or `./scripts/test-shared.sh --filter <pattern>` for `shared/` |
+| Shared Swift | `./scripts/test-shared.sh` (this Mac, then an iOS Simulator), then the app build below; pull request CI runs only its `--mac` half |
 | Swift app build | `swift build --package-path app --scratch-path .build/swift --product OttamApp -Xswiftc -warnings-as-errors` |
 | CLI or core Swift | the build above without `--product`, then `./scripts/smoke-core.sh` |
 | Rust core, focused | `./scripts/test-rust-core.sh --lib --filter <pattern>` or `--test chat_storage [--filter <pattern>]`; `--filter` alone implies `--lib` |
@@ -163,10 +166,11 @@ output set `OTTAM_TEST_VERBOSE=1` (Rust) or pass `--verbose` (Swift).
 | Docs, scripts | `./scripts/check-docs.sh`, `git diff --check` |
 | `Cargo.lock` | `./scripts/generate-third-party-notices.sh` (needs `cargo-about`) refreshes `THIRD_PARTY_NOTICES.md` |
 
-Full gates: `./scripts/test-rust-core.sh` and `./scripts/test-app.sh`. CI's
-`full-tests` runs Rust tests, protocol guards, and Clippy on Linux, and
-affected Swift checks on macOS in parallel; it runs every gate on pushes to
-`main`. Report what ran; never imply pending CI passed.
+Full gates: `./scripts/test-rust-core.sh`, `./scripts/test-app.sh` and
+`./scripts/test-shared.sh`. CI's `full-tests` runs Rust tests, protocol guards,
+and Clippy on Linux, and affected Swift checks on macOS in parallel; it runs
+every gate on pushes to `main`, where the `ios` workflow adds the iOS half.
+Report what ran; never imply pending CI passed.
 `./scripts/install-git-hooks.sh` installs the pre-commit hook (whitespace, append-only
 migrations, secrets, plus the docs check when Markdown changes); fix failures
 rather than bypassing it.
