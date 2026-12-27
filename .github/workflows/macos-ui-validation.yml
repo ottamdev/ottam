@@ -46,15 +46,13 @@ jobs:
           ditto -x -k "$archive" "$install_root"
           echo "$install_root/xcodegen/bin" >> "$GITHUB_PATH"
           "$install_root/xcodegen/bin/xcodegen" version
-      - name: Verify generated Xcode projects
+      - name: Verify generated UI-testing project
         run: |
-          for project in ui-testing ios; do
-            (
-              cd "$project"
-              xcodegen generate --spec project.yml
-            )
-          done
-          git diff --exit-code -- ui-testing/OttamUITesting.xcodeproj ios/Ottam.xcodeproj
+          (
+            cd ui-testing
+            xcodegen generate --spec project.yml
+          )
+          git diff --exit-code -- ui-testing/OttamUITesting.xcodeproj
       - name: Test app presentation and state
         run: |
           ./scripts/test-app.sh
@@ -89,3 +87,12 @@ jobs:
             .build/ui-tests/current/diagnostics
           if-no-files-found: warn
           retention-days: 14
+      # Last, so a stale iPhone project fails the run without skipping Mac checks.
+      - name: Verify generated iPhone project
+        if: ${{ !cancelled() }}
+        run: |
+          (
+            cd ios
+            xcodegen generate --spec project.yml
+          )
+          git diff --exit-code -- ios/Ottam.xcodeproj
