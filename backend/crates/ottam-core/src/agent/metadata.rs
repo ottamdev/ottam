@@ -279,11 +279,11 @@ mod tests {
     #[test]
     fn pinned_fixture_updates_have_no_unknown_extensions() {
         let fixtures = [
-            include_str!("fixtures/claude-agent-acp-0.118.1.json"),
-            include_str!("fixtures/codex-acp-2.16.1.json"),
-            include_str!("fixtures/omp-19.8.4.json"),
-            include_str!("fixtures/opencode-2.6.4.json"),
-            include_str!("fixtures/agy-acp-1.6.1.json"),
+            include_str!("fixtures/claude-agent-acp-0.119.2.json"),
+            include_str!("fixtures/codex-acp-2.18.0.json"),
+            include_str!("fixtures/omp-19.8.14.json"),
+            include_str!("fixtures/opencode-2.6.7.json"),
+            include_str!("fixtures/agy-acp-1.6.4.json"),
         ];
         let mut checked = 0;
         for fixture in fixtures {
