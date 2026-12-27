@@ -114,7 +114,15 @@ pub(super) fn extract(payload: &mut Value) -> Vec<Update> {
     // The adapters define these metadata values as delivered bytes: command
     // output arrives once, in these chunks. The one snapshot is codex-acp's
     // recovery (2.18+): when its chunks fell short of the output, a `content`
-    // text block carries all of it, and the branch below replaces them.
+    // text block carries all of it, and the branch below replaces them. A
+    // completion that only references the terminal keeps the chunks, even
+    // when `rawOutput` holds the tool's own result (Oh-My-Pi sends its
+    // model-facing text and a shell trace there).
+    let references_terminal = content.as_ref().and_then(Value::as_array).is_some_and(|blocks| {
+        blocks
+            .iter()
+            .any(|block| block.get("type").and_then(Value::as_str) == Some("terminal"))
+    });
     let terminal = payload
         .pointer_mut("/_meta/terminal_output/data")
         .map(Value::take);
@@ -142,7 +150,7 @@ pub(super) fn extract(payload: &mut Value) -> Vec<Update> {
             output.parts = Some(parts);
         }
     }
-    if output.parts.is_none() {
+    if output.parts.is_none() && !references_terminal {
         if let Some(raw) = raw {
             output.parts = Some(vec![match raw {
                 Value::String(text) => Part::text("Output", text, None),

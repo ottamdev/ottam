@@ -352,7 +352,10 @@ adapters omit unchanged fields and `_meta` keys from tool-call updates, so
 transcript assembly merges updates and a fact sent once stays known. Command
 output arrives as `_meta.terminal_output[_delta]` with `_meta.terminal_exit`.
 When its streamed chunks fell short of the command's output, codex-acp 2.18+
-sends the whole output as a text block instead, which replaces them. Edits
+sends the whole output as a text block instead, which replaces them.
+Oh-My-Pi 19.8.10+ streams bash output the same way, and its completion
+references the terminal while `rawOutput` holds its model-facing text and a
+shell trace; a terminal reference keeps the streamed chunks. Edits
 arrive as `diff` blocks (Claude's `rawInput` has no old/new strings), and
 Codex phase as `_meta.jetbrains.air.phase`.
 

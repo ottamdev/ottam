@@ -167,9 +167,11 @@ async fn payload_codex_recovered_output_replaces_short_terminal_chunks() {
     );
 }
 
-/// Both pinned adapters' recorded tool calls, decoded by the SDK as core
-/// receives them. AIR sends each fact once: the command's bytes only as a
-/// terminal chunk, and Claude's edit only as a diff block.
+/// The AIR adapters' and Oh-My-Pi's recorded tool calls, decoded by the SDK
+/// as core receives them. AIR sends each fact once: the command's bytes only
+/// as a terminal chunk, and Claude's edit only as a diff block. Oh-My-Pi's
+/// completion references the terminal and carries a `rawOutput` result
+/// envelope, which must not replace the streamed bytes.
 #[tokio::test]
 async fn payload_recorded_air_tool_calls_keep_terminal_bytes_and_diffs() {
     use agent_client_protocol::v1::schema::{SessionNotification, SessionUpdate};
@@ -182,6 +184,10 @@ async fn payload_recorded_air_tool_calls_keep_terminal_bytes_and_diffs() {
         (
             include_str!("../../../agent/fixtures/claude-agent-acp-0.119.2.json"),
             &b"notes.txt\nREADME.md\nsrc\nhello-from-shell"[..],
+        ),
+        (
+            include_str!("../../../agent/fixtures/omp-19.8.14.json"),
+            &b"README.md\nnotes.txt\nsrc\nhello-from-shell\n"[..],
         ),
     ] {
         let (_home, chat, conversation, run) = fixture().await;
