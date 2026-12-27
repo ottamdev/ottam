@@ -3,7 +3,7 @@
 .swiftpm/
 target/
 DerivedData/
-*.xcuserdata/
+xcuserdata/
 *.xcuserstate
 __pycache__/
 
