@@ -2945,6 +2945,8 @@ mod proxied {
             .await
             .unwrap();
         let chat = harness.chat("fixture", "alpha", "s1").await;
+        // Asks how far the call got while it runs on the first chat.
+        let watcher = harness.chat("fixture", "alpha", "s2").await;
 
         let serde_json::Value::Object(arguments) = json!({"millis": 30_000}) else {
             unreachable!()
@@ -2960,7 +2962,17 @@ mod proxied {
             )
             .await
             .expect("sends");
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // A cancel sent before the server runs the call cancels nothing it
+        // can count, so wait until it runs.
+        let mut started = String::new();
+        for _ in 0..200 {
+            started = watcher.call("started", json!({})).await.expect("counts");
+            if started == "1" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(started, "1", "the server never ran the call");
         handle.cancel(None).await.expect("cancels");
         let mut cancelled = String::new();
         for _ in 0..100 {

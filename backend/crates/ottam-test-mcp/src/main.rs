@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// How many `slow` calls have started, so a test can cancel one known to run.
+static STARTED: AtomicU64 = AtomicU64::new(0);
 /// How many `slow` calls the client cancelled before they finished.
 static CANCELLED: AtomicU64 = AtomicU64::new(0);
 static REVOKED: AtomicBool = AtomicBool::new(false);
@@ -68,6 +70,7 @@ const TOOLS: &[(&str, &str, Option<&str>)] = &[
         "waits for millis, then returns done",
         Some("millis"),
     ),
+    ("started", "returns how many slow calls have started", None),
     (
         "cancelled",
         "returns how many slow calls were cancelled",
@@ -206,6 +209,7 @@ impl ServerHandler for Fixture {
                 let millis = argument(arguments, "millis")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                STARTED.fetch_add(1, Ordering::SeqCst);
                 tokio::select! {
                     () = tokio::time::sleep(Duration::from_millis(millis)) => text("done"),
                     () = context.ct.cancelled() => {
@@ -214,6 +218,7 @@ impl ServerHandler for Fixture {
                     }
                 }
             }
+            "started" => text(STARTED.load(Ordering::SeqCst).to_string()),
             "cancelled" => text(CANCELLED.load(Ordering::SeqCst).to_string()),
             "spawn_child" => {
                 let child = std::process::Command::new("sleep")

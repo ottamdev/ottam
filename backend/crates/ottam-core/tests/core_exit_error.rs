@@ -9,6 +9,11 @@ fn startup_exit_emits_structured_error_before_initialize() {
     drop(ottam_storage::Database::open(home.path().to_path_buf()).unwrap());
     let database_path = home.path().join("ottam.sqlite");
     let mut database = SqliteConnection::establish(database_path.to_str().unwrap()).unwrap();
+    // The dropped Database's last connection may still be closing; wait out
+    // its lock as Core's own connections do, rather than fail at once.
+    diesel::sql_query("PRAGMA busy_timeout = 5000")
+        .execute(&mut database)
+        .unwrap();
     diesel::sql_query("INSERT INTO __diesel_schema_migrations (version) VALUES ('99999999999999')")
         .execute(&mut database)
         .unwrap();

@@ -12600,6 +12600,68 @@ async fn removable_child(fixture: &WorktreeDelegation) -> (ConversationID, PathB
     (child, checkout)
 }
 
+/// A quit while Git removes a child's worktree still archives its source:
+/// shutdown settles the removal before the agents stop.
+#[tokio::test]
+async fn shutdown_finishes_a_parents_removal_in_flight() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, checkout) = removable_child(&fixture).await;
+    let tools = fixture.harness.bridge.ottam_tools();
+    let call = tools.remove_child_worktree(fixture.harness.caller(), child.0.clone());
+    tokio::pin!(call);
+    let command = tokio::select! {
+        result = &mut call => panic!("answered before the dispatcher: {:?}", result.map(|_| ()).map_err(|refusal| refusal.message)),
+        Some(command) = fixture.commands.recv() => command,
+    };
+    // The dispatcher hands Git the folder, then the client goes away.
+    fixture.server.handle_worktree_command(command).await;
+    fixture
+        .server
+        .settle_worktree_work(&mut fixture.commands)
+        .await;
+    call.await.map_err(|refusal| refusal.message).expect("removes");
+    assert!(!checkout.exists());
+    assert_eq!(
+        fixture.root(&child).await.availability,
+        WorkingRootAvailability::Detached
+    );
+    // Nothing new starts for the rest of shutdown.
+    let error = fixture
+        .delegate("Late work", true)
+        .await
+        .expect_err("the lane is closed");
+    assert!(error.contains("busy creating or removing"), "{error}");
+    fixture.harness.bridge.shutdown().await;
+}
+
+/// Work that outlasts the settle does not hold up shutdown past its
+/// deadline, and the lane is closed to new work all the same, even once
+/// that work lets go of its slot.
+#[tokio::test]
+async fn a_settle_that_times_out_still_closes_the_lane() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let stuck = fixture
+        .server
+        .worktree_lane
+        .as_ref()
+        .expect("a worktree lane")
+        .try_admit()
+        .expect("a free slot");
+    let started = std::time::Instant::now();
+    fixture
+        .server
+        .settle_worktree_work(&mut fixture.commands)
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    drop(stuck);
+    let error = fixture
+        .delegate("Late work", true)
+        .await
+        .expect_err("the lane is closed");
+    assert!(error.contains("busy creating or removing"), "{error}");
+    fixture.harness.bridge.shutdown().await;
+}
+
 /// Continue on a child whose worktree is being removed is refused, so no
 /// run starts in a folder Git is removing.
 #[tokio::test]

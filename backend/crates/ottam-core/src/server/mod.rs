@@ -158,6 +158,9 @@ async fn serve_stdio_async() -> Result<(), ottam_protocol::CoreExitError> {
             chat::sweep_attachments(&sweep_database, &workspace.id).await;
         }
     });
+    // Before serving, so no request sees a source on a missing folder and no
+    // checkout made by this launch is counted as unrecorded.
+    worktrees::reconcile_on_launch(&database).await;
     // Detached for the same reason: a removal git has to redo can take
     // seconds, and nothing waits on it.
     tokio::spawn(worktrees::retry_owed_removals(database.clone()));
@@ -524,6 +527,11 @@ impl AgentServer {
             }
         }
 
+        // A quit mid-checkout or mid-removal would leave a checkout no row
+        // records, or a removed folder on an active source; while the agents
+        // still run, let that work finish, briefly. The lane then refuses
+        // anything new.
+        self.settle_worktree_work(&mut worktree_command_rx).await;
         // Nothing answers a worktree command now: its caller hears so
         // rather than waiting out the shutdown.
         drop(worktree_command_rx);
@@ -549,8 +557,9 @@ impl AgentServer {
         if let Some(deferred) = self.deferred.take() {
             deferred.shutdown().await;
         }
-        // An aborted removal leaves its archived row owing it; the next
-        // launch retries. An aborted checkout may leave an unrecorded folder.
+        // Only work that outlived the settle above is aborted: a removal's
+        // archived row owes it, and the next launch retries or archives; a
+        // checkout may leave a folder no row records.
         if let Some(worktree_lane) = self.worktree_lane.take() {
             worktree_lane.shutdown().await;
         }

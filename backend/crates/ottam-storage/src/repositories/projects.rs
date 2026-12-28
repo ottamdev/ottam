@@ -262,6 +262,19 @@ impl ProjectRepository {
             .collect()
     }
 
+    /// Every managed worktree source, archived or not.
+    pub fn worktree_sources(
+        connection: &mut SqliteConnection,
+    ) -> Result<Vec<ProjectSource>, StorageError> {
+        project_sources::table
+            .filter(project_sources::worktree_branch.is_not_null())
+            .select(ProjectSourceRow::as_select())
+            .load::<ProjectSourceRow>(connection)?
+            .into_iter()
+            .map(ProjectSource::try_from)
+            .collect()
+    }
+
     /// An archived worktree's folder and branch are settled; no launch
     /// retries it again.
     pub fn mark_worktree_cleaned(
