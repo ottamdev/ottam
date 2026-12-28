@@ -169,6 +169,12 @@ final class LabPlaceWatcher {
     /// Watches afresh from wherever the reader is now.
     func restart() { reset("Scrolling") }
 
+    /// Which row is being watched, to see how far a fling went.
+    var rowNumber: Int? {
+        _ = summary
+        return id.flatMap { id in transcript.blocks.firstIndex { $0.id == id } }
+    }
+
     private func reset(_ text: String) {
         id = nil
         isFollowing = false
@@ -187,10 +193,13 @@ extension LabRowTag {
 
     static func middleRow(in scroll: UIScrollView) -> (id: LabBlockID, y: CGFloat)? {
         let screen = scroll.convert(scroll.bounds, to: nil)
-        return onScreen
-            .map { (id: $0.id, y: $0.view.convert(CGPoint.zero, to: nil).y) }
-            .filter { $0.y > screen.minY + 120 && $0.y < screen.maxY - 100 }
-            .min { abs($0.y - screen.midY) < abs($1.y - screen.midY) }
+        let rows = onScreen.map { (id: $0.id, frame: $0.view.convert($0.view.bounds, to: nil)) }
+        let whole = rows
+            .filter { $0.frame.minY > screen.minY + 120 && $0.frame.minY < screen.maxY - 100 }
+            .min { abs($0.frame.minY - screen.midY) < abs($1.frame.minY - screen.midY) }
+        // At the largest text one row can fill the screen.
+        let row = whole ?? rows.first { $0.frame.minY <= screen.midY && $0.frame.maxY > screen.midY }
+        return row.map { ($0.id, $0.frame.minY) }
     }
 }
 

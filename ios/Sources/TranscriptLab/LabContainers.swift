@@ -119,14 +119,13 @@ private struct LabCollection: UIViewRepresentable {
 private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
     private let transcript: LabTranscript
     var environment = EnvironmentValues()
-    /// Rows in each turn, one section per turn, as the collection view has been
-    /// told: the transcript is already ahead of it when a change arrives. When a
-    /// row changes height, the layout solves its whole section again.
-    private var turns: [(turn: Int, count: Int)]
-    private var starts: [Int] = []
+    /// What the collection view has been told about; the transcript is already
+    /// ahead of it when a change arrives.
+    private var count: Int
+    private let layout = LabColumnLayout()
     private weak var view: EndFollowingCollectionView?
 
-    private lazy var registration = UICollectionView.CellRegistration<UICollectionViewCell, LabBlock> {
+    private lazy var registration = UICollectionView.CellRegistration<LabRowCell, LabBlock> {
         [unowned self] cell, _, block in
         let environment = environment
         cell.contentConfiguration = UIHostingConfiguration {
@@ -140,22 +139,18 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
 
     init(transcript: LabTranscript) {
         self.transcript = transcript
-        turns = Self.turns(in: transcript.blocks[...])
+        count = transcript.blocks.count
         super.init()
-        countRows()
+        layout.insert(count, at: 0)
         _ = registration
         transcript.onChange = { [weak self] in self?.apply($0) }
         transcript.show = { [weak self] id in
-            guard let self, let row = transcript.blocks.firstIndex(where: { $0.id == id }),
-                  let section = starts.lastIndex(where: { $0 <= row }) else { return }
-            view?.scrollToItem(at: IndexPath(item: row - starts[section], section: section), at: .top, animated: false)
+            guard let self, let row = transcript.blocks.firstIndex(where: { $0.id == id }) else { return }
+            view?.scrollToItem(at: IndexPath(item: row, section: 0), at: .top, animated: false)
         }
     }
 
     func makeView() -> UICollectionView {
-        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(60))
-        let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [.init(layoutSize: size)])
-        let layout = UICollectionViewCompositionalLayout(section: .init(group: group))
         let view = EndFollowingCollectionView(frame: .zero, collectionViewLayout: layout)
         view.transcript = transcript
         view.backgroundColor = .systemBackground
@@ -170,65 +165,30 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
         guard let view else { return }
         UIView.performWithoutAnimation {
             switch change {
-            case .append(let added):
-                view.performBatchUpdates {
-                    for new in Self.turns(in: transcript.blocks.suffix(added)) {
-                        if let last = turns.indices.last, turns[last].turn == new.turn {
-                            let first = turns[last].count
-                            turns[last].count += new.count
-                            view.insertItems(at: (first..<turns[last].count).map { IndexPath(item: $0, section: last) })
-                        } else {
-                            view.insertSections([turns.count])
-                            turns.append(new)
-                        }
-                    }
-                    countRows()
-                }
+            case .append(let added): insert(added, at: count, into: view)
+            case .prepend(let added): view.insertAbove(added) { insert(added, at: 0, into: view) }
             case .removeLast(let removed):
-                // Only the streaming reply, which is in the last turn, shrinks.
-                let last = turns.count - 1
-                let end = turns[last].count
                 view.performBatchUpdates {
-                    turns[last].count -= removed
-                    view.deleteItems(at: (turns[last].count..<end).map { IndexPath(item: $0, section: last) })
-                }
-            case .prepend(let added):
-                let new = Self.turns(in: transcript.blocks.prefix(added))
-                view.insertAbove(sections: new.count) {
-                    view.performBatchUpdates {
-                        turns = new + turns
-                        countRows()
-                        view.insertSections(IndexSet(new.indices))
-                    }
+                    count -= removed
+                    layout.removeLast(removed)
+                    view.deleteItems(at: (count..<count + removed).map { IndexPath(item: $0, section: 0) })
                 }
             }
         }
     }
 
-    private static func turns(in blocks: ArraySlice<LabBlock>) -> [(turn: Int, count: Int)] {
-        blocks.reduce(into: []) { turns, block in
-            if let last = turns.indices.last, turns[last].turn == block.id.turn {
-                turns[last].count += 1
-            } else {
-                turns.append((block.id.turn, 1))
-            }
+    private func insert(_ added: Int, at first: Int, into view: UICollectionView) {
+        view.performBatchUpdates {
+            count += added
+            layout.insert(added, at: first)
+            view.insertItems(at: (first..<first + added).map { IndexPath(item: $0, section: 0) })
         }
     }
 
-    private func countRows() {
-        var next = 0
-        starts = turns.map { turn in
-            defer { next += turn.count }
-            return next
-        }
-    }
-
-    func numberOfSections(in view: UICollectionView) -> Int { turns.count }
-
-    func collectionView(_ view: UICollectionView, numberOfItemsInSection section: Int) -> Int { turns[section].count }
+    func collectionView(_ view: UICollectionView, numberOfItemsInSection section: Int) -> Int { count }
 
     func collectionView(_ view: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
-        view.dequeueConfiguredReusableCell(using: registration, for: path, item: transcript.blocks[starts[path.section] + path.item])
+        view.dequeueConfiguredReusableCell(using: registration, for: path, item: transcript.blocks[path.item])
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -248,6 +208,96 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
     }
 }
 
+/// Measures its height at the full width it is given.
+private final class LabRowCell: UICollectionViewCell {
+    override func preferredLayoutAttributesFitting(
+        _ attributes: UICollectionViewLayoutAttributes
+    ) -> UICollectionViewLayoutAttributes {
+        let fitted = attributes.copy() as! UICollectionViewLayoutAttributes
+        fitted.size.height = contentView.systemLayoutSizeFitting(
+            CGSize(width: attributes.size.width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height
+        return fitted
+    }
+}
+
+/// One full-width column of self-sizing rows.
+///
+/// UICollectionViewCompositionalLayout solves every row again when one is
+/// inserted, so streaming slows down as the conversation grows. Here a change
+/// only moves the rows below it.
+private final class LabColumnLayout: UICollectionViewLayout {
+    /// Until a row has been on screen.
+    private static let estimate: CGFloat = 60
+    private var heights: [CGFloat] = []
+    /// Where each row starts, then where the last one ends.
+    private var tops: [CGFloat] = [0]
+
+    func insert(_ added: Int, at row: Int) {
+        heights.insert(contentsOf: repeatElement(Self.estimate, count: added), at: row)
+        stack(from: row)
+    }
+
+    func removeLast(_ removed: Int) {
+        heights.removeLast(removed)
+        stack(from: heights.count)
+    }
+
+    private func stack(from row: Int) {
+        tops.removeSubrange((row + 1)...)
+        for height in heights[row...] { tops.append(tops[tops.count - 1] + height) }
+    }
+
+    override var collectionViewContentSize: CGSize {
+        CGSize(width: collectionView?.bounds.width ?? 0, height: tops[heights.count])
+    }
+
+    override func layoutAttributesForItem(at path: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard heights.indices.contains(path.item) else { return nil }
+        let attributes = UICollectionViewLayoutAttributes(forCellWith: path)
+        attributes.frame = CGRect(
+            x: 0, y: tops[path.item], width: collectionViewContentSize.width, height: heights[path.item]
+        )
+        return attributes
+    }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        var low = 0
+        var high = heights.count
+        while low < high {
+            let middle = (low + high) / 2
+            if tops[middle + 1] <= rect.minY { low = middle + 1 } else { high = middle }
+        }
+        return (low..<heights.count).prefix { tops[$0] < rect.maxY }.compactMap {
+            layoutAttributesForItem(at: IndexPath(item: $0, section: 0))
+        }
+    }
+
+    override func shouldInvalidateLayout(forBoundsChange bounds: CGRect) -> Bool {
+        bounds.width != collectionView?.bounds.width
+    }
+
+    override func shouldInvalidateLayout(
+        forPreferredLayoutAttributes preferred: UICollectionViewLayoutAttributes,
+        withOriginalAttributes original: UICollectionViewLayoutAttributes
+    ) -> Bool {
+        let row = preferred.indexPath.item
+        return heights.indices.contains(row) && abs(preferred.size.height - heights[row]) > 0.1
+    }
+
+    override func invalidationContext(
+        forPreferredLayoutAttributes preferred: UICollectionViewLayoutAttributes,
+        withOriginalAttributes original: UICollectionViewLayoutAttributes
+    ) -> UICollectionViewLayoutInvalidationContext {
+        let context = super.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original)
+        heights[preferred.indexPath.item] = preferred.size.height
+        stack(from: preferred.indexPath.item)
+        return context
+    }
+}
+
 private final class EndFollowingCollectionView: UICollectionView {
     weak var transcript: LabTranscript?
     private var isInserting = false
@@ -259,15 +309,14 @@ private final class EndFollowingCollectionView: UICollectionView {
         } else if isInserting {
             super.layoutSubviews()
         } else {
-            // UIKit makes up for rows it measures for the first time, but not for
-            // one above the screen that grows later.
+            // Rows are measured, and grow, during layout.
             keepingPlace { super.layoutSubviews() }
         }
     }
 
     /// Rows inserted above push the content down; moves the offset by the same
     /// amount in the same frame.
-    func insertAbove(sections added: Int, _ insert: () -> Void) {
+    func insertAbove(_ added: Int, _ insert: () -> Void) {
         isInserting = true
         keepingPlace(shiftedBy: added) {
             insert()
@@ -285,7 +334,7 @@ private final class EndFollowingCollectionView: UICollectionView {
         else { return change() }
         let place = cell.frame.minY - contentOffset.y
         change()
-        let row = IndexPath(item: path.item, section: path.section + added)
+        let row = IndexPath(item: path.item + added, section: path.section)
         guard let now = layoutAttributesForItem(at: row)?.frame.minY else { return }
         if abs(now - contentOffset.y - place) > 0.1 { contentOffset.y = now - place }
     }

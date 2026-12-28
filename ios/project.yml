@@ -65,10 +65,14 @@ targets:
         product: OttamBackendClient
       - package: OttamShared
         product: OttamWorkspaceLogic
-      # The transcript lab, which only Debug and Profile compile.
+      # The transcript lab, which only Debug and Profile compile. They link these
+      # by flag, so that Release does not carry them.
       - target: OttamTranscriptFixtures
+        link: false
       - target: OttamMarkdownParser
+        link: false
       - target: OttamInstrumentation
+        link: false
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: Ottam
@@ -89,9 +93,15 @@ targets:
         # replace it.
         Debug:
           INFOPLIST_KEY_CFBundleDisplayName: Ottam Dev
+          OTHER_LDFLAGS: &labLibraries
+            - $(inherited)
+            - -lOttamTranscriptFixtures
+            - -lOttamMarkdownParser
+            - -lOttamInstrumentation
           PRODUCT_BUNDLE_IDENTIFIER: $(OTTAM_IOS_BUNDLE_ID).debug
         Profile:
           INFOPLIST_FILE: Configuration/Profile-Info.plist
+          OTHER_LDFLAGS: *labLibraries
           INFOPLIST_KEY_CFBundleDisplayName: Ottam Dev
           PRODUCT_BUNDLE_IDENTIFIER: $(OTTAM_IOS_BUNDLE_ID).debug
         Release:

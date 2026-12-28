@@ -10,7 +10,7 @@ enum LabScenario: String, CaseIterable {
     case detached
     /// A steady scroll up through rows never shown, then back down.
     case scroll
-    /// One screenful per frame to the start, for memory.
+    /// A thousand screenfuls up, one per frame, or to the start: for memory.
     case scan
     /// Whether the end stays in view while a reply streams.
     case follow
@@ -156,17 +156,14 @@ final class LabRunner {
 
     private func scan(_ scroll: UIScrollView, _ transcript: LabTranscript) async {
         transcript.isPinned = false
-        let began = CACurrentMediaTime()
         var steps = 0
         let top = -scroll.adjustedContentInset.top
-        while scroll.contentOffset.y > top + 1, CACurrentMediaTime() - began < 60 {
+        while scroll.contentOffset.y > top + 1, steps < 1_000 {
             scroll.contentOffset.y = max(top, scroll.contentOffset.y - scroll.bounds.height)
             steps += 1
             await frame()
         }
         report["scanSteps"] = steps
-        report["scanSeconds"] = CACurrentMediaTime() - began
-        report["scanReachedStart"] = scroll.contentOffset.y <= top + 1
     }
 
     // MARK: - Reading position

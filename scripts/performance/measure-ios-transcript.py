@@ -21,7 +21,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DERIVED = ROOT / ".build/ios-lab"
-SPEED = ("stream", "detached", "scroll")
+SCENARIOS = ("stream", "detached", "scroll", "scan")
 
 
 def build(destination: str, sdk: str, extra: list[str]) -> pathlib.Path:
@@ -100,7 +100,7 @@ def table(results: list[dict]) -> str:
         lines += [f"  {name}: {run[name]}" for run in runs for name in ("follow", "back", "hold") if name in run]
         if any("detachedMoved" in run for run in runs):
             lines.append(f"  scrolled away by {median(runs, 'detachedFromEnd')} pt, then moved {median(runs, 'detachedMoved')} pt")
-        for key, wrong in (("openedAtEnd", "did not open at the end"), ("scanReachedStart", "scan missed the start"),
+        for key, wrong in (("openedAtEnd", "did not open at the end"),
                            ("replyMatchesFullParse", "streamed reply differs from the full parse")):
             bad = sum(run.get(key) is False for run in runs)
             lines += [f"  WRONG in {bad} run(s): {wrong}"] if bad else []
@@ -114,10 +114,10 @@ def main() -> None:
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--device", nargs="?", const="", metavar="UDID")
     where.add_argument("--simulator", metavar="UDID")
-    parser.add_argument("--containers", default="stack,list,collection")
+    parser.add_argument("--containers", default="stack,collection", help="also: list")
     parser.add_argument("--texts", default="swiftui")
-    parser.add_argument("--histories", default="short")
-    parser.add_argument("--scenarios", default=",".join(SPEED))
+    parser.add_argument("--histories", default="long", help="short is 250 KB, long is 4 MB")
+    parser.add_argument("--scenarios", default=",".join(SCENARIOS))
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--no-build", action="store_true", help="reuse the app from the last build")
     options = parser.parse_args()
@@ -164,7 +164,7 @@ def main() -> None:
                         run = launch(start + [
                             "-lab-container", container, "-lab-text", text,
                             "-lab-history", history, "-lab-scenario", scenario,
-                        ], timeout=150)
+                        ], timeout=240)
                         run.update(container=container, text=text, history=history, scenario=scenario,
                                    round=round_number)
                         (out / f"{name}.json").write_text(json.dumps(run, indent=2, sort_keys=True))

@@ -10,14 +10,11 @@
 		3D87F8E5734F489D35C578C2 /* conversation-list-transcript-response.json in Resources */ = {isa = PBXBuildFile; fileRef = 6060A836896D7F109BF397F6 /* conversation-list-transcript-response.json */; };
 		4CD3F1993A53F8BE171D63A3 /* OttamWorkspaceLogic in Frameworks */ = {isa = PBXBuildFile; productRef = 2041ED85639EEA8719F5EE2F /* OttamWorkspaceLogic */; };
 		4F7747F0A85C18EDDD7B5141 /* attention-list-response.json in Resources */ = {isa = PBXBuildFile; fileRef = DE67C41E8961D22C97B667A2 /* attention-list-response.json */; };
-		766B25E8A4DE3A66243E583F /* libOttamTranscriptFixtures.a in Frameworks */ = {isa = PBXBuildFile; fileRef = B1773705C52B080A9B074371 /* libOttamTranscriptFixtures.a */; };
 		7C5B53FD7BE350E51519E06D /* Ottam.icon in Resources */ = {isa = PBXBuildFile; fileRef = 81B4C09D0215F8AF6E04394C /* Ottam.icon */; };
 		A10F8D57A686F0065667EDB6 /* OttamBackendClient in Frameworks */ = {isa = PBXBuildFile; productRef = BE20DE2EF09AC775A8D27502 /* OttamBackendClient */; };
 		B5FD2D8003F14CFF9F97FA40 /* conversation-get-response.json in Resources */ = {isa = PBXBuildFile; fileRef = CCC9F1C70F19DC04200D3A3F /* conversation-get-response.json */; };
 		B6239271C9F7D64CDF3424B7 /* conversation-list-response.json in Resources */ = {isa = PBXBuildFile; fileRef = 0EFF68C3376A0C3B572D5AA2 /* conversation-list-response.json */; };
-		D802E69B0490F3CFEF753EC6 /* libOttamInstrumentation.a in Frameworks */ = {isa = PBXBuildFile; fileRef = E29E890A92E762EED89787E8 /* libOttamInstrumentation.a */; };
 		E18FD92A15E45D6F72FD5740 /* MarkdownBlockTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 753D8431783F130D5AEE0949 /* MarkdownBlockTree.swift */; };
-		E9B4466FCE1C450A39BA518A /* libOttamMarkdownParser.a in Frameworks */ = {isa = PBXBuildFile; fileRef = DD7078ADCA5D61F12D2B7CFF /* libOttamMarkdownParser.a */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -122,9 +119,6 @@
 			files = (
 				A10F8D57A686F0065667EDB6 /* OttamBackendClient in Frameworks */,
 				4CD3F1993A53F8BE171D63A3 /* OttamWorkspaceLogic in Frameworks */,
-				766B25E8A4DE3A66243E583F /* libOttamTranscriptFixtures.a in Frameworks */,
-				E9B4466FCE1C450A39BA518A /* libOttamMarkdownParser.a in Frameworks */,
-				D802E69B0490F3CFEF753EC6 /* libOttamInstrumentation.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -727,7 +721,9 @@
 				MARKETING_VERSION = 0.1;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-ObjC",
+					"-lOttamTranscriptFixtures",
+					"-lOttamMarkdownParser",
+					"-lOttamInstrumentation",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID).debug";
 				PRODUCT_NAME = Ottam;
@@ -754,10 +750,6 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
-				OTHER_LDFLAGS = (
-					"$(inherited)",
-					"-ObjC",
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID)";
 				PRODUCT_NAME = Ottam;
 				SDKROOT = iphoneos;
@@ -938,7 +930,9 @@
 				MARKETING_VERSION = 0.1;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-ObjC",
+					"-lOttamTranscriptFixtures",
+					"-lOttamMarkdownParser",
+					"-lOttamInstrumentation",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID).debug";
 				PRODUCT_NAME = Ottam;

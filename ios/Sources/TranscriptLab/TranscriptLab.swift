@@ -53,6 +53,9 @@ struct LabRunView: View {
                     Text(place.summary)
                         .monospacedDigit()
                         .fixedSize()
+                        // Leaves room for the buttons at the largest text size.
+                        .dynamicTypeSize(...DynamicTypeSize.large)
+                        .accessibilityValue(place.rowNumber.map(String.init) ?? "")
                         .accessibilityIdentifier("lab.place")
                     Spacer()
                     Button("Grow", systemImage: "arrow.up.and.down", action: runner.growRowAbove)

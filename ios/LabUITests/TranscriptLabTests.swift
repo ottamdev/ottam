@@ -10,6 +10,8 @@ class TranscriptLabCase: XCTestCase {
     @MainActor private lazy var app = XCUIApplication()
     private var variant = ""
     @MainActor private var place: XCUIElement { app.staticTexts["lab.place"] }
+    /// The number of the row the app is watching.
+    @MainActor private var row: Int? { (place.value as? String).flatMap(Int.init) }
 
     @MainActor
     func read(_ container: String, text: String) {
@@ -41,8 +43,14 @@ class TranscriptLabCase: XCTestCase {
     @MainActor
     func readOlder(_ container: String, text: String, whileStreaming: Bool) {
         open(container, text, whileStreaming ? [] : ["-lab-seconds", "1"])
-        for _ in 0..<3 { app.swipeDown(velocity: .fast) }
+        drag(down: 0.35)
         sleep(1)
+        let start = row
+        for _ in 0..<3 {
+            app.swipeDown(velocity: .fast)
+            sleep(2)
+        }
+        if let start, let row { print("LAB_PLACE \(variant) | three flings, \(whileStreaming ? "streaming" : "idle") | \(start - row) rows") }
         for page in 1...4 {
             app.buttons["Older"].tap()
             sleep(1)
