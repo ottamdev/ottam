@@ -141,7 +141,7 @@ def main() -> None:
         subprocess.run(["xcrun", "devicectl", "device", "install", "app", "--device", udid, str(app)],
                        check=True, stdout=subprocess.DEVNULL)
         start = ["xcrun", "devicectl", "device", "process", "launch", "--console", "--terminate-existing",
-                 "--device", udid]
+                 "--device", udid, "--"]  # what follows belongs to the app, not devicectl
     start.append(bundle_id(app))
 
     out = ROOT / ".build/performance/ios-transcript" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
