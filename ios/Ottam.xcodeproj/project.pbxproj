@@ -10,24 +10,81 @@
 		3D87F8E5734F489D35C578C2 /* conversation-list-transcript-response.json in Resources */ = {isa = PBXBuildFile; fileRef = 6060A836896D7F109BF397F6 /* conversation-list-transcript-response.json */; };
 		4CD3F1993A53F8BE171D63A3 /* OttamWorkspaceLogic in Frameworks */ = {isa = PBXBuildFile; productRef = 2041ED85639EEA8719F5EE2F /* OttamWorkspaceLogic */; };
 		4F7747F0A85C18EDDD7B5141 /* attention-list-response.json in Resources */ = {isa = PBXBuildFile; fileRef = DE67C41E8961D22C97B667A2 /* attention-list-response.json */; };
+		766B25E8A4DE3A66243E583F /* libOttamTranscriptFixtures.a in Frameworks */ = {isa = PBXBuildFile; fileRef = B1773705C52B080A9B074371 /* libOttamTranscriptFixtures.a */; };
 		7C5B53FD7BE350E51519E06D /* Ottam.icon in Resources */ = {isa = PBXBuildFile; fileRef = 81B4C09D0215F8AF6E04394C /* Ottam.icon */; };
 		A10F8D57A686F0065667EDB6 /* OttamBackendClient in Frameworks */ = {isa = PBXBuildFile; productRef = BE20DE2EF09AC775A8D27502 /* OttamBackendClient */; };
 		B5FD2D8003F14CFF9F97FA40 /* conversation-get-response.json in Resources */ = {isa = PBXBuildFile; fileRef = CCC9F1C70F19DC04200D3A3F /* conversation-get-response.json */; };
 		B6239271C9F7D64CDF3424B7 /* conversation-list-response.json in Resources */ = {isa = PBXBuildFile; fileRef = 0EFF68C3376A0C3B572D5AA2 /* conversation-list-response.json */; };
+		D802E69B0490F3CFEF753EC6 /* libOttamInstrumentation.a in Frameworks */ = {isa = PBXBuildFile; fileRef = E29E890A92E762EED89787E8 /* libOttamInstrumentation.a */; };
+		E18FD92A15E45D6F72FD5740 /* MarkdownBlockTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 753D8431783F130D5AEE0949 /* MarkdownBlockTree.swift */; };
+		E9B4466FCE1C450A39BA518A /* libOttamMarkdownParser.a in Frameworks */ = {isa = PBXBuildFile; fileRef = DD7078ADCA5D61F12D2B7CFF /* libOttamMarkdownParser.a */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		525ACEBDDBAA41AAFD37738A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 65AB1D4659D57C0F2A1B97A4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 670A3BAFE70EBB7CBA87B3AB;
+			remoteInfo = OttamInstrumentation;
+		};
+		826005EB5FE064536D403199 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 65AB1D4659D57C0F2A1B97A4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DAF199310DAD181275D7BDEF;
+			remoteInfo = Ottam;
+		};
+		969B70D1ED2DB4B0FA6D32A9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 65AB1D4659D57C0F2A1B97A4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C96C80E6C5A3F69A918CF27C;
+			remoteInfo = OttamTranscriptFixtures;
+		};
+		C3333A982518C5F35924E0F9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 65AB1D4659D57C0F2A1B97A4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E79A29B4FD2B875BD902C072;
+			remoteInfo = OttamMarkdownParser;
+		};
+		ED897D4CAAB340D2A3FF7A87 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 65AB1D4659D57C0F2A1B97A4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 670A3BAFE70EBB7CBA87B3AB;
+			remoteInfo = OttamInstrumentation;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		0EFF68C3376A0C3B572D5AA2 /* conversation-list-response.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "conversation-list-response.json"; path = "../backend/crates/ottam-protocol/fixtures/conversation-list-response.json"; sourceTree = "<group>"; };
 		6060A836896D7F109BF397F6 /* conversation-list-transcript-response.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "conversation-list-transcript-response.json"; path = "../backend/crates/ottam-protocol/fixtures/conversation-list-transcript-response.json"; sourceTree = "<group>"; };
 		74F4730EC5AEBBE53373EE11 /* shared */ = {isa = PBXFileReference; lastKnownFileType = folder; name = shared; path = ../shared; sourceTree = SOURCE_ROOT; };
+		753D8431783F130D5AEE0949 /* MarkdownBlockTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MarkdownBlockTree.swift; path = ../app/Sources/OttamMarkdownEngine/MarkdownBlockTree.swift; sourceTree = "<group>"; };
 		81B4C09D0215F8AF6E04394C /* Ottam.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; name = Ottam.icon; path = ../assets/brand/Ottam.icon; sourceTree = "<group>"; };
 		823B75173A8C4B9ECFC494C5 /* Ottam.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Ottam.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AED44861874E7BE9978D9CF0 /* OttamLabUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OttamLabUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B1773705C52B080A9B074371 /* libOttamTranscriptFixtures.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libOttamTranscriptFixtures.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		B948F46D62A7199311749535 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		CCC9F1C70F19DC04200D3A3F /* conversation-get-response.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "conversation-get-response.json"; path = "../backend/crates/ottam-protocol/fixtures/conversation-get-response.json"; sourceTree = "<group>"; };
+		DD7078ADCA5D61F12D2B7CFF /* libOttamMarkdownParser.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libOttamMarkdownParser.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		DE67C41E8961D22C97B667A2 /* attention-list-response.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "attention-list-response.json"; path = "../backend/crates/ottam-protocol/fixtures/attention-list-response.json"; sourceTree = "<group>"; };
+		E29E890A92E762EED89787E8 /* libOttamInstrumentation.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libOttamInstrumentation.a; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		9838F8A345FA861764F99B09 /* OttamInstrumentation */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			name = OttamInstrumentation;
+			path = ../app/Sources/OttamInstrumentation;
+			sourceTree = "<group>";
+		};
 		D8D2A323DF360FDBD68188C7 /* Sources */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			explicitFileTypes = {
@@ -35,6 +92,25 @@
 			explicitFolders = (
 			);
 			path = Sources;
+			sourceTree = "<group>";
+		};
+		ED9C75C8985551561EFE6835 /* OttamTranscriptFixtures */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			name = OttamTranscriptFixtures;
+			path = ../app/Sources/OttamTranscriptFixtures;
+			sourceTree = "<group>";
+		};
+		EE6F912834DDF39B984B4BD5 /* LabUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = LabUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -46,6 +122,9 @@
 			files = (
 				A10F8D57A686F0065667EDB6 /* OttamBackendClient in Frameworks */,
 				4CD3F1993A53F8BE171D63A3 /* OttamWorkspaceLogic in Frameworks */,
+				766B25E8A4DE3A66243E583F /* libOttamTranscriptFixtures.a in Frameworks */,
+				E9B4466FCE1C450A39BA518A /* libOttamMarkdownParser.a in Frameworks */,
+				D802E69B0490F3CFEF753EC6 /* libOttamInstrumentation.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -76,6 +155,8 @@
 			children = (
 				DB14B3F509C9BC8194D877E7 /* Configuration */,
 				5E81A895EDAA2AD2FCA24137 /* Fixtures */,
+				EE6F912834DDF39B984B4BD5 /* LabUITests */,
+				A52ED4055A09EBF5FED3E93C /* Mac Sources */,
 				E1F71FF6D44008B138246314 /* Packages */,
 				5DD416958DE5C05CC2048E1B /* Resources */,
 				D8D2A323DF360FDBD68188C7 /* Sources */,
@@ -83,10 +164,24 @@
 			);
 			sourceTree = "<group>";
 		};
+		A52ED4055A09EBF5FED3E93C /* Mac Sources */ = {
+			isa = PBXGroup;
+			children = (
+				753D8431783F130D5AEE0949 /* MarkdownBlockTree.swift */,
+				9838F8A345FA861764F99B09 /* OttamInstrumentation */,
+				ED9C75C8985551561EFE6835 /* OttamTranscriptFixtures */,
+			);
+			name = "Mac Sources";
+			sourceTree = "<group>";
+		};
 		B5184CFF197A85C51C71F26C /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				E29E890A92E762EED89787E8 /* libOttamInstrumentation.a */,
+				DD7078ADCA5D61F12D2B7CFF /* libOttamMarkdownParser.a */,
+				B1773705C52B080A9B074371 /* libOttamTranscriptFixtures.a */,
 				823B75173A8C4B9ECFC494C5 /* Ottam.app */,
+				AED44861874E7BE9978D9CF0 /* OttamLabUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -110,6 +205,48 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		670A3BAFE70EBB7CBA87B3AB /* OttamInstrumentation */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DEDD2D983BAE3FADE1A811B7 /* Build configuration list for PBXNativeTarget "OttamInstrumentation" */;
+			buildPhases = (
+				CA2F897C8744FE2D31352A8E /* Sources */,
+				1F27968788AC7F1D3AB50E4E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				9838F8A345FA861764F99B09 /* ../app/Sources/OttamInstrumentation */,
+			);
+			name = OttamInstrumentation;
+			packageProductDependencies = (
+			);
+			productName = OttamInstrumentation;
+			productReference = E29E890A92E762EED89787E8 /* libOttamInstrumentation.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		C96C80E6C5A3F69A918CF27C /* OttamTranscriptFixtures */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3B4926EBC5A519CA4696C9D6 /* Build configuration list for PBXNativeTarget "OttamTranscriptFixtures" */;
+			buildPhases = (
+				4166543BC5E92A88FB6C0441 /* Sources */,
+				4DD6743EABEEC6BF61DBD4B0 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				ED9C75C8985551561EFE6835 /* ../app/Sources/OttamTranscriptFixtures */,
+			);
+			name = OttamTranscriptFixtures;
+			packageProductDependencies = (
+			);
+			productName = OttamTranscriptFixtures;
+			productReference = B1773705C52B080A9B074371 /* libOttamTranscriptFixtures.a */;
+			productType = "com.apple.product-type.library.static";
+		};
 		DAF199310DAD181275D7BDEF /* Ottam */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = CD751F9C36DFF248F4549AF8 /* Build configuration list for PBXNativeTarget "Ottam" */;
@@ -121,6 +258,9 @@
 			buildRules = (
 			);
 			dependencies = (
+				ADF795BEEAB6626B77A66BD2 /* PBXTargetDependency */,
+				8F7369E3ED90E3F88437D84C /* PBXTargetDependency */,
+				522E8B7C3F976B95E5950160 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				D8D2A323DF360FDBD68188C7 /* Sources */,
@@ -134,6 +274,47 @@
 			productReference = 823B75173A8C4B9ECFC494C5 /* Ottam.app */;
 			productType = "com.apple.product-type.application";
 		};
+		E79A29B4FD2B875BD902C072 /* OttamMarkdownParser */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4BF6D7E9B145E95BD04898E3 /* Build configuration list for PBXNativeTarget "OttamMarkdownParser" */;
+			buildPhases = (
+				FD9F2095FEE85708289B880E /* Sources */,
+				5F2B4166939982F034B785E7 /* Copy Swift Objective-C Interface Header */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DA2EE4A100295789DDC3A5CD /* PBXTargetDependency */,
+			);
+			name = OttamMarkdownParser;
+			packageProductDependencies = (
+			);
+			productName = OttamMarkdownParser;
+			productReference = DD7078ADCA5D61F12D2B7CFF /* libOttamMarkdownParser.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		FB0B7112F1A439A556B6D864 /* OttamLabUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F19DF5E96D23F0A84E5BAB30 /* Build configuration list for PBXNativeTarget "OttamLabUITests" */;
+			buildPhases = (
+				1BBC3C3E99323421563E2E9D /* Sources */,
+				F80B202CE637F56BF4D1EDC5 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				323A0EA2A5FDADBAA25F2363 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				EE6F912834DDF39B984B4BD5 /* LabUITests */,
+			);
+			name = OttamLabUITests;
+			packageProductDependencies = (
+			);
+			productName = OttamLabUITests;
+			productReference = AED44861874E7BE9978D9CF0 /* OttamLabUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -145,6 +326,10 @@
 				TargetAttributes = {
 					DAF199310DAD181275D7BDEF = {
 						ProvisioningStyle = Automatic;
+					};
+					FB0B7112F1A439A556B6D864 = {
+						ProvisioningStyle = Automatic;
+						TestTargetID = DAF199310DAD181275D7BDEF;
 					};
 				};
 			};
@@ -166,6 +351,10 @@
 			projectRoot = "";
 			targets = (
 				DAF199310DAD181275D7BDEF /* Ottam */,
+				C96C80E6C5A3F69A918CF27C /* OttamTranscriptFixtures */,
+				670A3BAFE70EBB7CBA87B3AB /* OttamInstrumentation */,
+				E79A29B4FD2B875BD902C072 /* OttamMarkdownParser */,
+				FB0B7112F1A439A556B6D864 /* OttamLabUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -183,9 +372,63 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		1F27968788AC7F1D3AB50E4E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4DD6743EABEEC6BF61DBD4B0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F80B202CE637F56BF4D1EDC5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		5F2B4166939982F034B785E7 /* Copy Swift Objective-C Interface Header */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(DERIVED_SOURCES_DIR)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)",
+			);
+			name = "Copy Swift Objective-C Interface Header";
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/include/$(PRODUCT_MODULE_NAME)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "ditto \"${SCRIPT_INPUT_FILE_0}\" \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
+		1BBC3C3E99323421563E2E9D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4166543BC5E92A88FB6C0441 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		420AADF2AD1D71961C3B144B /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -193,9 +436,199 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CA2F897C8744FE2D31352A8E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FD9F2095FEE85708289B880E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E18FD92A15E45D6F72FD5740 /* MarkdownBlockTree.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		323A0EA2A5FDADBAA25F2363 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DAF199310DAD181275D7BDEF /* Ottam */;
+			targetProxy = 826005EB5FE064536D403199 /* PBXContainerItemProxy */;
+		};
+		522E8B7C3F976B95E5950160 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 670A3BAFE70EBB7CBA87B3AB /* OttamInstrumentation */;
+			targetProxy = ED897D4CAAB340D2A3FF7A87 /* PBXContainerItemProxy */;
+		};
+		8F7369E3ED90E3F88437D84C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E79A29B4FD2B875BD902C072 /* OttamMarkdownParser */;
+			targetProxy = C3333A982518C5F35924E0F9 /* PBXContainerItemProxy */;
+		};
+		ADF795BEEAB6626B77A66BD2 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C96C80E6C5A3F69A918CF27C /* OttamTranscriptFixtures */;
+			targetProxy = 969B70D1ED2DB4B0FA6D32A9 /* PBXContainerItemProxy */;
+		};
+		DA2EE4A100295789DDC3A5CD /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 670A3BAFE70EBB7CBA87B3AB /* OttamInstrumentation */;
+			targetProxy = 525ACEBDDBAA41AAFD37738A /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		13448C13772418F7CDC360DE /* Profile */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.OttamInstrumentation;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Profile;
+		};
+		1973C2825501B830BD80D7C1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B948F46D62A7199311749535 /* Signing.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID).lab-ui-tests";
+				SDKROOT = iphoneos;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Ottam;
+			};
+			name = Release;
+		};
+		2AD45DD0B98ED0AED3303436 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Profile;
+		};
+		36F2D815F188D674330F73A4 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.OttamTranscriptFixtures;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Profile;
+		};
+		45DC4ABA69F23C6021D056D9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.OttamInstrumentation;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		536087D894709FFFE5FB3466 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.OttamTranscriptFixtures;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		5857A0A7BD85AD2F7DB61E02 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -254,6 +687,56 @@
 			};
 			name = Release;
 		};
+		62B1297911AB6216BD24AD8E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B948F46D62A7199311749535 /* Signing.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID).lab-ui-tests";
+				SDKROOT = iphoneos;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Ottam;
+			};
+			name = Debug;
+		};
+		86FCEF556C44BBE78F24E01A /* Profile */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B948F46D62A7199311749535 /* Signing.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Ottam;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Configuration/Profile-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Ottam Dev";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID).debug";
+				PRODUCT_NAME = Ottam;
+				SDKROOT = iphoneos;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Profile;
+		};
 		96A581D57D6846ECE567F283 /* Release */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = B948F46D62A7199311749535 /* Signing.xcconfig */;
@@ -271,6 +754,10 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID)";
 				PRODUCT_NAME = Ottam;
 				SDKROOT = iphoneos;
@@ -278,6 +765,40 @@
 				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
+		};
+		AD64723577941AA8B90AF65C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.OttamMarkdownParser;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B312D94DEF2F628EC2528DBA /* Profile */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.OttamMarkdownParser;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Profile;
 		};
 		B5B01F3447FAA2DC72078E94 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -344,6 +865,60 @@
 			};
 			name = Debug;
 		};
+		BB5D14A866F6169208590F0A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.OttamMarkdownParser;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C74186FFCA5D66B5F22C0572 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B948F46D62A7199311749535 /* Signing.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID).lab-ui-tests";
+				SDKROOT = iphoneos;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Ottam;
+			};
+			name = Profile;
+		};
+		CBE7952F7C8231FD02705050 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.OttamInstrumentation;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		E5708B1BF3FD51B65A5B678F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = B948F46D62A7199311749535 /* Signing.xcconfig */;
@@ -361,6 +936,10 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OTTAM_IOS_BUNDLE_ID).debug";
 				PRODUCT_NAME = Ottam;
 				SDKROOT = iphoneos;
@@ -369,14 +948,62 @@
 			};
 			name = Debug;
 		};
+		F8BFE7E53258A1DAF7F225C3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ottam.OttamTranscriptFixtures;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		3B4926EBC5A519CA4696C9D6 /* Build configuration list for PBXNativeTarget "OttamTranscriptFixtures" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				536087D894709FFFE5FB3466 /* Debug */,
+				36F2D815F188D674330F73A4 /* Profile */,
+				F8BFE7E53258A1DAF7F225C3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		4BF6D7E9B145E95BD04898E3 /* Build configuration list for PBXNativeTarget "OttamMarkdownParser" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BB5D14A866F6169208590F0A /* Debug */,
+				B312D94DEF2F628EC2528DBA /* Profile */,
+				AD64723577941AA8B90AF65C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		CD751F9C36DFF248F4549AF8 /* Build configuration list for PBXNativeTarget "Ottam" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				E5708B1BF3FD51B65A5B678F /* Debug */,
+				86FCEF556C44BBE78F24E01A /* Profile */,
 				96A581D57D6846ECE567F283 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		DEDD2D983BAE3FADE1A811B7 /* Build configuration list for PBXNativeTarget "OttamInstrumentation" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CBE7952F7C8231FD02705050 /* Debug */,
+				13448C13772418F7CDC360DE /* Profile */,
+				45DC4ABA69F23C6021D056D9 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -385,7 +1012,18 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				B5B01F3447FAA2DC72078E94 /* Debug */,
+				2AD45DD0B98ED0AED3303436 /* Profile */,
 				5857A0A7BD85AD2F7DB61E02 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F19DF5E96D23F0A84E5BAB30 /* Build configuration list for PBXNativeTarget "OttamLabUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				62B1297911AB6216BD24AD8E /* Debug */,
+				C74186FFCA5D66B5F22C0572 /* Profile */,
+				1973C2825501B830BD80D7C1 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

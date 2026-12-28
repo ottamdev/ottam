@@ -1,0 +1,67 @@
+#if DEBUG
+import SwiftUI
+
+/// Development only: replays the transcript fixtures into each candidate
+/// container, to compare them by hand or by measurement.
+struct TranscriptLab: View {
+    @State private var options = LabOptions()
+
+    var body: some View {
+        Form {
+            Picker("Container", selection: $options.container) {
+                Text("ScrollView").tag(LabContainer.stack)
+                Text("List").tag(LabContainer.list)
+                Text("UICollectionView").tag(LabContainer.collection)
+            }
+            Picker("Text", selection: $options.text) {
+                Text("SwiftUI Text").tag(LabTextKind.swiftUI)
+                Text("UITextView").tag(LabTextKind.uiKit)
+            }
+            Picker("History", selection: $options.history) {
+                Text("40 turns, 250 KB").tag(LabFixture.History.short)
+                Text("500 turns, 4 MB").tag(LabFixture.History.long)
+            }
+            NavigationLink("Stream a reply") { LabRunView(options: options) }
+        }
+        .navigationTitle("Transcript Lab")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct LabRunView: View {
+    @State private var runner: LabRunner
+
+    init(options: LabOptions) {
+        _runner = State(initialValue: LabRunner(options))
+    }
+
+    var body: some View {
+        ZStack {
+            if let transcript = runner.transcript {
+                LabTranscriptView(container: runner.options.container, transcript: transcript)
+                    .environment(\.labTextKind, runner.options.text)
+                    .environment(\.labTagsRows, [.open, .follow, .back, .hold].contains(runner.options.scenario))
+            } else {
+                ProgressView("Loading")
+            }
+        }
+        .navigationTitle(runner.options.container.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let place = runner.place {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Text(place.summary)
+                        .monospacedDigit()
+                        .fixedSize()
+                        .accessibilityIdentifier("lab.place")
+                    Spacer()
+                    Button("Grow", systemImage: "arrow.up.and.down", action: runner.growRowAbove)
+                    Button("Older", systemImage: "text.insert", action: runner.loadOlder)
+                    Button("Largest", systemImage: "textformat.size", action: runner.useLargestText)
+                }
+            }
+        }
+        .task { await runner.run() }
+    }
+}
+#endif

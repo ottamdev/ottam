@@ -1,0 +1,141 @@
+#if DEBUG
+import Foundation
+import OttamMarkdownParser
+import OttamTranscriptFixtures
+
+/// One row's identity: where it sits in the conversation, never its index in the
+/// whole transcript, so rows keep it when older turns load above them.
+nonisolated struct LabBlockID: Hashable, Sendable {
+    enum Part: Int, Sendable { case prompt, tool, reply }
+
+    var turn: Int
+    var part: Part
+    var index: Int
+}
+
+nonisolated struct LabTool: Equatable, Sendable {
+    var title: String
+    var output: String?
+    var isRunning = false
+}
+
+nonisolated enum LabContent: Equatable, Sendable {
+    case prompt(String)
+    case tool(LabTool)
+    case markdown(MarkdownBlockNode)
+}
+
+nonisolated struct LabRowData: Sendable {
+    var id: LabBlockID
+    var content: LabContent
+}
+
+/// The conversation a run replays: the repository's frozen transcript corpora,
+/// with a prompt and two tool cards added before each reply.
+nonisolated struct LabFixture: Sendable {
+    enum History: String, CaseIterable, Sendable {
+        /// 40 turns, 250 KB.
+        case short
+        /// 500 turns, 4 MB.
+        case long
+    }
+
+    /// Turns not shown at first, for loading an older page above the reader.
+    var older: [LabRowData]
+    var history: [LabRowData]
+    /// Markdown to stream after the history.
+    var reply: String
+    var replyTurn: Int
+
+    static let olderTurns = 20
+
+    @concurrent
+    static func load(_ history: History) async -> LabFixture {
+        let replies = switch history {
+        case .short: TranscriptFixtureCatalog.streamingTurns()
+        case .long: TranscriptFixtureCatalog.longHistoryReplies()
+        }
+        let turns = await withTaskGroup(of: (Int, [LabRowData]).self) { group in
+            for (turn, reply) in replies.enumerated() {
+                group.addTask { (turn, rows(turn: turn, reply: reply)) }
+            }
+            var turns = [[LabRowData]](repeating: [], count: replies.count)
+            for await (turn, rows) in group { turns[turn] = rows }
+            return turns
+        }
+        return LabFixture(
+            older: turns.prefix(olderTurns).flatMap(\.self),
+            history: turns.dropFirst(olderTurns).flatMap(\.self),
+            reply: TranscriptFixtureCatalog.singleReply(),
+            replyTurn: replies.count
+        )
+    }
+
+    static func opening(turn: Int) -> [LabRowData] {
+        var random = SeededRandom(state: 0x1AB ^ UInt64(turn))
+        let words = ["queue", "parser", "cache", "session", "index", "router"]
+        let prompt = (0...random.below(3)).map { _ in
+            "Check why the \(random.pick(words)) drops the \(random.pick(words)) after a restart."
+        }.joined(separator: " ")
+        let output = (0..<(2 + random.below(5))).map { line in
+            "Sources/\(random.pick(words)).swift:\(random.below(900)): match \(line)"
+        }.joined(separator: "\n")
+        return [
+            LabRowData(id: .init(turn: turn, part: .prompt, index: 0), content: .prompt(prompt)),
+            LabRowData(
+                id: .init(turn: turn, part: .tool, index: 0),
+                content: .tool(.init(title: "rg \(random.pick(words)) Sources", output: output))
+            ),
+            LabRowData(
+                id: .init(turn: turn, part: .tool, index: 1),
+                content: .tool(.init(title: "Read \(random.pick(words)).swift"))
+            ),
+        ]
+    }
+
+    private static func rows(turn: Int, reply: String) -> [LabRowData] {
+        opening(turn: turn) + MarkdownBlockTreeParser.nodes(from: reply).enumerated().map { index, node in
+            LabRowData(id: .init(turn: turn, part: .reply, index: index), content: .markdown(node))
+        }
+    }
+}
+
+/// Parses a reply as it streams. Text before the last blank line outside a fence
+/// is final, so a commit parses only what follows it and cost does not grow with
+/// the reply. That holds for this corpus; a list whose items are separated by
+/// blank lines would need the real projector.
+nonisolated struct LabReplyParser {
+    private(set) var source = ""
+    private var tail = ""
+    private var sealed = 0
+
+    /// Adds text and returns the blocks from `start` on, which replace whatever
+    /// was there.
+    mutating func append(_ text: String) -> (start: Int, nodes: [MarkdownBlockNode]) {
+        source += text
+        tail += text
+        let start = sealed
+        var nodes: [MarkdownBlockNode] = []
+        if let cut = Self.lastBoundary(in: tail) {
+            nodes = MarkdownBlockTreeParser.nodes(from: String(tail[..<cut]))
+            sealed += nodes.count
+            tail = String(tail[cut...])
+        }
+        nodes += MarkdownBlockTreeParser.nodes(from: tail)
+        return (start, nodes)
+    }
+
+    private static func lastBoundary(in text: String) -> String.Index? {
+        var boundary: String.Index?
+        var inFence = false
+        var line = text.startIndex
+        while let end = text[line...].firstIndex(of: "\n") {
+            let next = text.index(after: end)
+            if text[line..<end].hasPrefix("```") { inFence.toggle() }
+            if line == end, !inFence, line != text.startIndex { boundary = next }
+            line = next
+        }
+        return boundary
+    }
+}
+#endif
