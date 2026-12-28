@@ -2,7 +2,7 @@
 use crate::storage::{
     payload::{
         self,
-        cache::{Cache, Recovery},
+        cache::Recovery,
         RevisionKey,
     },
     Database, StorageError,
@@ -64,7 +64,7 @@ pub(super) async fn sweep(
         let current_limit = limit.take();
         let result = tokio::task::spawn_blocking(move || -> Result<_, StorageError> {
             let _gate = database.payload_cache_gate().lock().unwrap();
-            let mut cache = Cache::open(database.home()).map_err(error)?;
+            let mut cache = database.payload_cache().map_err(error)?;
             let mut protected = database.payload_leases().lock().unwrap().clone();
             protected.extend(database.payload_worker().active_keys());
             protected.extend(database.payload_cache_read_keys());

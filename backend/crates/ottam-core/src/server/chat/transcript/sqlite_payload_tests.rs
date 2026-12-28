@@ -141,7 +141,9 @@ async fn sqlite_payload_cache_clear_protects_reads_and_reports_unavailable_recov
         .await
         .unwrap();
     assert_eq!(cleared.cache_bytes, 0);
-    let recovery = crate::storage::payload::cache::Cache::open(chat.database.home())
+    let recovery = chat
+        .database
+        .payload_cache()
         .unwrap()
         .recovery(&key)
         .unwrap()

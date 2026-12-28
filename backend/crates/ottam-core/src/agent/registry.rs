@@ -449,6 +449,7 @@ pub struct AgentRegistry {
     services: AdapterServices,
     resolver: Arc<NodeResolver>,
     home_policy: Option<AgentHomePolicy>,
+    app_home: Option<std::path::PathBuf>,
     /// Absent in test registries and when the user has opted out; without it,
     /// launch falls back to npx-on-demand exactly as before installs existed.
     adapter_installs: Option<super::adapter_install::ManagedAdapterInstalls>,
@@ -489,24 +490,29 @@ pub(crate) struct AgentHomePolicy {
 }
 
 impl AgentHomePolicy {
-    fn from_environment() -> Option<Self> {
-        let ottam_home = crate::storage::ottam_home().ok()?;
-        Some(Self {
-            root: ottam_home.join("agents"),
-        })
+    fn in_app_home(app_home: &std::path::Path) -> Self {
+        Self {
+            root: app_home.join("agents"),
+        }
     }
 }
 
 impl AgentRegistry {
     /// The production registry over the built-in agents, building harnesses
     /// with the `factory` Core injects and lending each of them `services`.
-    pub fn built_in(factory: Arc<dyn AdapterFactory>, services: AdapterServices) -> Self {
+    /// `app_home` is the Ottam home Core resolved at startup; None leaves
+    /// agents without managed homes, installs, or runtime.
+    pub fn built_in(
+        factory: Arc<dyn AdapterFactory>,
+        services: AdapterServices,
+        app_home: Option<std::path::PathBuf>,
+    ) -> Self {
         // One resolver shared by the probe and the registry: the probe warms
         // the cache, and the launch rewrite below reads it. Production only:
         // the test constructors leave the managed runtime out entirely, so unit
         // tests never see `~/.ottam`.
         let resolver = Arc::new(NodeResolver::with_managed(
-            super::managed_node::ManagedNode::from_environment(),
+            super::managed_node::ManagedNode::from_environment(app_home.as_deref()),
         ));
         let mut registry = Self::with_components_and_resolver(
             built_in_definitions(),
@@ -517,10 +523,16 @@ impl AgentRegistry {
         registry.services = services;
         // Production only: the test constructors leave homes shared so unit
         // tests never touch the real filesystem.
-        registry.home_policy = AgentHomePolicy::from_environment();
+        registry.home_policy = app_home.as_deref().map(AgentHomePolicy::in_app_home);
         registry.adapter_installs =
-            super::adapter_install::ManagedAdapterInstalls::from_environment();
+            super::adapter_install::ManagedAdapterInstalls::from_environment(app_home.as_deref());
+        registry.app_home = app_home;
         registry
+    }
+
+    /// The Ottam home this registry was built in; None in test registries.
+    pub fn app_home(&self) -> Option<&std::path::Path> {
+        self.app_home.as_deref()
     }
 
     /// A registry with no user to answer its harnesses' requests.
@@ -578,6 +590,7 @@ impl AgentRegistry {
             services: AdapterServices::unattended(),
             resolver,
             home_policy: None,
+            app_home: None,
             adapter_installs: None,
             probed_auth: Arc::new(StdMutex::new(BTreeMap::new())),
             shared_auth: Arc::new(StdMutex::new(BTreeMap::new())),

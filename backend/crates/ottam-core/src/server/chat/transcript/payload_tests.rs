@@ -529,8 +529,7 @@ async fn payload_blocked_io_leaves_database_available_and_deletion_drains_writer
     );
     release.send(()).unwrap();
     deletion.await.unwrap();
-    let mut maintenance =
-        crate::storage::payload::maintenance::Maintenance::open(&chat.home).unwrap();
+    let mut maintenance = chat.database.payload_maintenance().unwrap();
     assert!(maintenance.candidates(0).unwrap().is_empty());
 }
 

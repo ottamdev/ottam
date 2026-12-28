@@ -29,6 +29,7 @@ mod attribution;
 mod conversation_recorder;
 mod conversation_runner;
 mod events;
+pub(super) mod instance_records;
 mod instance_requests;
 mod native_subagents;
 mod permission;
@@ -61,12 +62,18 @@ pub(super) struct AgentRuntimeBridge {
 }
 
 impl AgentRuntimeBridge {
-    pub(super) fn new(outbound: OutboundSink, client_link: ClientLink) -> Arc<Self> {
+    /// `app_home` is the Ottam home Core resolved at startup, the database's.
+    pub(super) fn new(
+        outbound: OutboundSink,
+        client_link: ClientLink,
+        app_home: &std::path::Path,
+    ) -> Arc<Self> {
         Self::new_with_limits(
             outbound,
             client_link,
             MAX_DEFERRED_AGENT_REQUESTS,
-            Arc::new(ModelCatalogService::load_default()),
+            Arc::new(ModelCatalogService::load_default(Some(app_home))),
+            Some(app_home.to_path_buf()),
         )
     }
 
@@ -75,6 +82,7 @@ impl AgentRuntimeBridge {
         client_link: ClientLink,
         regular_limit: usize,
         model_catalog: Arc<ModelCatalogService>,
+        app_home: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
         let attribution = SessionAttribution::default();
         let permission_broker = Arc::new(ServerPermissionBroker::new(
@@ -89,6 +97,7 @@ impl AgentRuntimeBridge {
             AdapterServices {
                 permission_broker: broker,
             },
+            app_home,
         ));
         let regular_lane = DeferredLane::new(regular_limit);
         let conversation: Arc<ConversationRunCoordinator> = Arc::new_cyclic(

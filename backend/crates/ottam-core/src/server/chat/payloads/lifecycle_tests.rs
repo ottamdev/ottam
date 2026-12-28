@@ -113,7 +113,8 @@ async fn payload_observer_revisits_changes_between_maintenance_batches() {
         tokio::time::resume();
         wait_for_pass(&service, count).await;
     }
-    assert!(payload::maintenance::Maintenance::open(home.path())
+    assert!(database
+        .payload_maintenance()
         .unwrap()
         .candidates(0)
         .unwrap()
@@ -141,7 +142,8 @@ async fn payload_maintenance_retries_failed_batch_before_advancing() {
         .batch_execute("DROP TRIGGER fail_cleanup")
         .unwrap();
     service.maintain(&mut cursor).await;
-    assert!(payload::maintenance::Maintenance::open(home.path())
+    assert!(database
+        .payload_maintenance()
         .unwrap()
         .candidates(0)
         .unwrap()
@@ -186,7 +188,8 @@ async fn payload_maintenance_revisits_released_orphan_after_short_batch_with_new
     }
     service.maintain(&mut cursor).await;
 
-    assert!(payload::maintenance::Maintenance::open(home.path())
+    assert!(database
+        .payload_maintenance()
         .unwrap()
         .candidates(0)
         .unwrap()

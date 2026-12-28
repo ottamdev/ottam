@@ -98,6 +98,19 @@ impl From<ottam_git::GitError> for CoreError {
 
 impl std::error::Error for CoreError {}
 
+/// A storage failure as the exit report Core sends before it stops, with its
+/// unfiltered detail (see `StorageError::into_parts`).
+pub(crate) fn storage_exit_error(
+    error: crate::storage::StorageError,
+) -> ottam_protocol::CoreExitError {
+    let (kind, message, details) = error.into_parts();
+    ottam_protocol::CoreExitError {
+        kind: kind.into(),
+        message,
+        details,
+    }
+}
+
 impl From<crate::storage::StorageError> for CoreError {
     fn from(error: crate::storage::StorageError) -> Self {
         Self::new(error.kind, error.message).recoverable(error.recoverable)

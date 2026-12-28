@@ -1628,8 +1628,6 @@ dependencies = [
  "core-foundation 0.10.1",
  "ctor",
  "diesel",
- "diesel_migrations",
- "fs2",
  "futures",
  "getrandom 0.2.17",
  "hex",
@@ -1637,6 +1635,7 @@ dependencies = [
  "libsqlite3-sys",
  "ottam-git",
  "ottam-protocol",
+ "ottam-storage",
  "portable-pty",
  "reqwest 0.12.28",
  "reqwest 0.13.5",
@@ -1656,7 +1655,6 @@ dependencies = [
  "tracing-subscriber",
  "unicode-segmentation",
  "uuid",
- "zstd",
 ]
 
 [[package]]
@@ -1686,6 +1684,26 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ottam-storage"
+version = "26.12.2"
+dependencies = [
+ "chrono",
+ "ctor",
+ "diesel",
+ "diesel_migrations",
+ "fs2",
+ "libsqlite3-sys",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "zstd",
 ]
 
 [[package]]

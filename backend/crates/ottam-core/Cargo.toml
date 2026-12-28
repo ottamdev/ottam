@@ -21,9 +21,8 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 ottam-git = { path = "../ottam-git" }
 ottam-protocol = { path = "../ottam-protocol" }
+ottam-storage = { path = "../ottam-storage" }
 diesel = { version = "=2.3.12", features = ["sqlite", "r2d2"] }
-diesel_migrations = "=2.3.2"
-fs2 = "0.4"
 futures = "0.3"
 getrandom = "0.2"
 hex = "0.4"
@@ -75,7 +74,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # accented letter. Already in the lock file through other crates.
 unicode-segmentation = "1"
 uuid ={ version = "=1.26.0", features = ["v7"] }
-zstd = "0.13"
 
 # MCP server secrets and OAuth tokens go in the login Keychain. Already in the
 # lock file through native-tls; other platforms keep them in memory.
@@ -87,8 +85,9 @@ core-foundation = "0.10"
 
 [dev-dependencies]
 # Turns off SQLite's memory statistics before the unit-test binary's first
-# connection; see `storage::test_home`.
+# connection; see `test_sqlite`.
 ctor = "=1.0.13"
+ottam-storage = { path = "../ottam-storage", features = ["test-support"] }
 tempfile = "3"
 # `start_paused` — the sign-in reveal and lifetime timers are minutes long, so
 # the flow tests run them on Tokio's clock rather than the wall.

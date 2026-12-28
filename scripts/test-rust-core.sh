@@ -96,11 +96,24 @@ cargo_test() {
 cd "$(dirname "${BASH_SOURCE[0]}")/../backend"
 ../scripts/prune-rust-target.sh
 if [[ -n "$selector$filter" ]]; then
-  args=(-p ottam-core)
-  # Core's MCP upstream tests spawn the fixture server from the library too.
-  cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-mcp
+  # An integration test runs in the crate that holds it (`--test chat_storage`
+  # is ottam-storage's); the library selector is always Core's.
+  package=ottam-core
+  if [[ "$selector" == test && ! -f "crates/ottam-core/tests/$target.rs" ]]; then
+    for test_file in crates/*/tests/"$target".rs; do
+      [[ -f "$test_file" ]] || continue
+      package="${test_file#crates/}"
+      package="${package%%/*}"
+    done
+  fi
+  args=(-p "$package")
+  # Only Core's tests spawn the fixture agents; its MCP upstream tests spawn
+  # the fixture server from the library too. Storage runs build neither.
+  if [[ "$package" == ottam-core ]]; then
+    cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-mcp
+    [[ "$selector" != test ]] || cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-acp
+  fi
   if [[ "$selector" == test ]]; then
-    cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-acp
     args+=(--test "$target")
   else
     args+=(--lib)
@@ -108,7 +121,7 @@ if [[ -n "$selector$filter" ]]; then
   [[ -z "$filter" ]] || args+=("$filter")
   args+=(--)
   [[ "$target" != jsonl_protocol ]] || args+=(--test-threads=4)
-  cargo_test "ottam-core / ${target:-library}${filter:+ [filter: $filter]}" "${args[@]}"
+  cargo_test "$package / ${target:-library}${filter:+ [filter: $filter]}" "${args[@]}"
   exit 0
 fi
 echo "Checks"
