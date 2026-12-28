@@ -335,9 +335,10 @@ tasks share (2026-12-13).
   back to deleting the folder. The source is archived only after Git
   succeeds, so a refusal changes nothing and leaves no forced removal owed.
 - Known limits: Git deletes ignored files with the folder, and a write racing
-  Git's own check can still be lost. Shutdown finishes a removal in flight,
-  and a crash between Git's removal and the archive leaves the child on a
-  missing folder only until the next launch archives it
+  Git's own check can still be lost. Shutdown waits a bounded time for a
+  removal in flight; one that outlasts it, or a crash between Git's removal
+  and the archive, leaves the child on a missing folder only until the next
+  launch archives it
   ([Worktree Sources](persistence.md#worktree-sources)). Reports and refusals say "removed" only for an archived source;
   a worktree detached because its project left the workspace is unavailable,
   not removed.

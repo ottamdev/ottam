@@ -651,9 +651,22 @@ fn a_settled_removal_is_never_retried() {
 /// A worktree folder that went while its source stayed active (a parent's
 /// removal cut short before the archive, or a folder deleted by hand) is
 /// archived at the next launch, so its conversation reads as detached and
-/// its unchanged branch goes.
+/// its unchanged branch goes. No one confirmed a removal, so a folder that
+/// comes back later is left alone.
 #[test]
 fn a_worktree_whose_folder_is_gone_is_archived_at_launch() {
+    archived_at_launch_after(|path| std::fs::remove_dir_all(path).unwrap());
+}
+
+/// The same when the whole worktrees folder is gone.
+#[test]
+fn worktrees_whose_root_is_gone_are_archived_at_launch() {
+    archived_at_launch_after(|path| {
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap()
+    });
+}
+
+fn archived_at_launch_after(remove: impl FnOnce(&Path)) {
     let repo = GitRepoFixture::init();
     repo.commit_empty("initial");
     let home = TempDir::new().expect("OTTAM_HOME");
@@ -675,7 +688,7 @@ fn a_worktree_whose_folder_is_gone_is_archived_at_launch() {
         .to_string();
     core.shutdown();
 
-    std::fs::remove_dir_all(&path).unwrap();
+    remove(&path);
     let mut core = CoreProcess::new_in_home(home.path());
     core.initialize();
     core.open_path(repo.path());
@@ -687,11 +700,8 @@ fn a_worktree_whose_folder_is_gone_is_archived_at_launch() {
         "params": {"workspaceID": workspace_id, "projectSourceID": source_id}
     }));
     assert_error_data_kind(&response, "worktreeUnavailable");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while branch_exists(repo.path(), &branch) {
-        assert!(Instant::now() < deadline, "the owed branch removal never ran");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // Deleted before Core serves anything.
+    assert!(!branch_exists(repo.path(), &branch));
     core.shutdown();
 
     // Repeated launches find nothing more to do.
@@ -700,6 +710,44 @@ fn a_worktree_whose_folder_is_gone_is_archived_at_launch() {
     core.open_path(repo.path());
     let reloaded = core.get_conversation(&project_id, &conversation_id);
     assert_eq!(reloaded["conversation"]["workingRoot"]["availability"], "detached");
+    core.shutdown();
+}
+
+/// A launch that archives a gone folder owes no removal of it: when the
+/// project's checkout is away then, so the branch cannot be settled, a
+/// folder restored later is still left alone.
+#[test]
+fn a_folder_restored_after_launch_archived_it_is_left_alone() {
+    let repo = GitRepoFixture::init();
+    repo.commit_empty("initial");
+    let home = TempDir::new().expect("OTTAM_HOME");
+    let mut core = CoreProcess::new_in_home(home.path());
+    core.initialize();
+    let opened = core.open_path(repo.path());
+    let project_id = opened["project"]["projectID"].as_str().unwrap().to_string();
+    let created = create_worktree_conversation(&mut core, &project_id, "Folder returns");
+    let path = worktree_path(&created);
+    core.shutdown();
+
+    std::fs::remove_dir_all(&path).unwrap();
+    let away = repo.path().with_extension("away");
+    std::fs::rename(repo.path(), &away).unwrap();
+    let mut core = CoreProcess::new_in_home(home.path());
+    core.initialize();
+    // The owed-removal retry runs off the dispatcher; give it time to act.
+    std::thread::sleep(Duration::from_millis(500));
+    core.shutdown();
+
+    std::fs::rename(&away, repo.path()).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("restored.txt"), "keep me\n").unwrap();
+    let mut core = CoreProcess::new_in_home(home.path());
+    core.initialize();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        assert!(path.join("restored.txt").exists(), "a restored folder was removed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     core.shutdown();
 }
 
@@ -728,7 +776,8 @@ fn a_folder_no_conversation_records_is_left_in_place() {
 
 /// Quitting while Git checks out a worktree chat's folder still records the
 /// conversation: shutdown waits for the checkout instead of abandoning it
-/// unrecorded.
+/// unrecorded. The hook holds the checkout until Core is shutting down, so
+/// the quit lands mid-checkout by construction.
 #[cfg(unix)]
 #[test]
 fn quitting_mid_checkout_still_records_the_worktree() {
@@ -738,11 +787,17 @@ fn quitting_mid_checkout_still_records_the_worktree() {
     repo.commit_empty("initial");
     let scratch = TempDir::new().expect("scratch");
     let started = scratch.path().join("checkout-started");
+    let release = scratch.path().join("checkout-release");
     let hook = repo.path().join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    // Bounded, so a failed test leaves no Git waiting.
     std::fs::write(
         &hook,
-        format!("#!/bin/sh\ntouch '{}'\nsleep 1\n", started.display()),
+        format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n",
+            started.display(),
+            release.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -770,7 +825,18 @@ fn quitting_mid_checkout_still_records_the_worktree() {
         assert!(Instant::now() < deadline, "the checkout never started");
         std::thread::sleep(Duration::from_millis(10));
     }
-    core.shutdown();
+    core.close_stdin();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !core.log_text().contains("waiting for worktree work before shutting down") {
+        assert!(Instant::now() < deadline, "shutdown never waited on the checkout");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::write(&release, "").unwrap();
+    let status = core
+        .wait_for_exit(Duration::from_secs(30))
+        .expect("Core exits once the checkout is done");
+    assert!(status.success(), "Core exited with {status}");
+    drop(core);
 
     let mut core = CoreProcess::new_in_home(home.path());
     core.initialize();

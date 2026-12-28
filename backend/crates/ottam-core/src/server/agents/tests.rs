@@ -11980,18 +11980,22 @@ async fn shutdown_finishes_a_parents_removal_in_flight() {
     };
     // The dispatcher hands Git the folder, then the client goes away.
     fixture.server.handle_worktree_command(command).await;
-    let held = fixture
+    fixture
         .server
         .settle_worktree_work(&mut fixture.commands)
         .await;
-    assert!(held.is_some(), "worktree work outlived the settle");
     call.await.map_err(|refusal| refusal.message).expect("removes");
     assert!(!checkout.exists());
     assert_eq!(
         fixture.root(&child).await.availability,
         WorkingRootAvailability::Detached
     );
-    drop(held);
+    // Nothing new starts for the rest of shutdown.
+    let error = fixture
+        .delegate("Late work", true)
+        .await
+        .expect_err("the lane is closed");
+    assert!(error.contains("busy creating or removing"), "{error}");
     fixture.harness.bridge.shutdown().await;
 }
 

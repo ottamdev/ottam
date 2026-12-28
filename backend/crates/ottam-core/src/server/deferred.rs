@@ -47,6 +47,15 @@ impl DeferredLane {
             .await
             .ok()
     }
+
+    pub(super) fn is_idle(&self) -> bool {
+        self.slots.available_permits() == self.capacity as usize
+    }
+
+    /// Refuse all new work for good; work already holding a slot runs on.
+    pub(super) fn close(&self) {
+        self.slots.close();
+    }
 }
 
 /// Owns deferred response tasks and routes each completed response back to the

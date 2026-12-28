@@ -450,9 +450,11 @@ pub(super) fn refuse_managed_project_path(home: &Path, canonical_path: &str) -> 
 ///
 /// An active source whose folder is gone (a parent's removal Git finished
 /// and Core never archived, or a folder deleted by hand) cannot run, so it is
-/// archived: its conversations read as detached, and the owed-removal retry
-/// settles its branch. Only a path inside this home's worktrees folder
-/// counts, so a moved or restored home archives nothing.
+/// archived: its conversations read as detached. No one confirmed removing
+/// the folder, so the row is settled as it is archived and never owes one:
+/// a folder that comes back is left alone. Its branch is deleted once, here,
+/// if unchanged. Only a path inside this home's worktrees folder counts, so a
+/// moved or restored home archives nothing.
 ///
 /// A folder there that no row holds is a checkout Core never recorded, or
 /// was never Core's: nothing proves which, so it is only counted, never
@@ -485,18 +487,51 @@ pub(super) async fn reconcile_on_launch(database: &Database) {
         let archived = database
             .run("worktree.archiveMissing", move |connection| {
                 recorded_transaction(connection, "worktree.archiveMissing", |connection| {
-                    ProjectRepository::archive_worktree_source_in_transaction(
-                        connection,
-                        &source_id,
-                        chrono::Utc::now(),
-                    )
+                    let now = chrono::Utc::now();
+                    let (released, archived) =
+                        ProjectRepository::archive_worktree_source_in_transaction(connection, &source_id, now)?;
+                    if archived {
+                        ProjectRepository::mark_worktree_cleaned(connection, &source_id, now)?;
+                    }
+                    Ok(archived.then_some(released))
                 })
             })
             .await;
-        match archived {
-            Ok(_) => tracing::info!("archived a worktree whose folder was gone"),
-            Err(error) => tracing::warn!(kind = error.kind, "a worktree whose folder was gone was not archived"),
-        }
+        let released = match archived {
+            Ok(Some(released)) => released,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(kind = error.kind, "a worktree whose folder was gone was not archived");
+                continue;
+            }
+        };
+        tracing::info!("archived a worktree whose folder was gone");
+        let _ = git::run_blocking("worktreeLaunchBranch", move || {
+            delete_unchanged_branch(&released);
+            Ok(())
+        })
+        .await;
+    }
+}
+
+/// Forget a gone folder's registration, then delete its branch if it is
+/// still at its base and nothing has it checked out.
+fn delete_unchanged_branch(released: &ReleasedWorktree) {
+    let Some(primary) = released
+        .primary_path
+        .as_deref()
+        .filter(|primary| Path::new(primary).is_dir())
+    else {
+        return;
+    };
+    if let Err(error) = git::worktree_prune(primary) {
+        tracing::warn!(kind = error.kind, "git worktree prune failed");
+        return;
+    }
+    if let Err(error) =
+        git::delete_branch_if_unchanged(primary, &released.worktree.branch, &released.worktree.base_commit)
+    {
+        tracing::warn!(kind = error.kind, "a gone worktree's branch was not checked");
     }
 }
 
@@ -506,9 +541,15 @@ fn scan_on_launch(
     home: &Path,
     sources: &[crate::storage::models::ProjectSource],
 ) -> (Vec<ProjectSourceId>, usize) {
-    // No worktrees folder: Core never made one here.
-    let Ok(root) = worktrees_root(home).canonicalize() else {
-        return (Vec::new(), 0);
+    // A worktrees folder that is gone takes every checkout with it; one
+    // that cannot be looked up proves nothing gone.
+    let root = match worktrees_root(home).canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match home.canonicalize() {
+            Ok(home) => worktrees_root(&home),
+            Err(_) => return (Vec::new(), 0),
+        },
+        Err(_) => return (Vec::new(), 0),
     };
     let missing = sources
         .iter()
@@ -1070,34 +1111,45 @@ impl AgentServer {
 
     /// At shutdown, before the agents stop: lets checkouts and removals in
     /// flight finish, a delegated checkout included, and finishes a parent's
-    /// removal Git is done with. A quit then leaves no checkout unrecorded and
-    /// no removed folder on an active source. Bounded by
-    /// [`WORKTREE_SETTLE_TIMEOUT`]; the slots it returns refuse new worktree
-    /// work for the rest of shutdown.
+    /// removal Git is done with, so a quit that finishes in time leaves no
+    /// checkout unrecorded and no removed folder on an active source.
+    ///
+    /// One [`WORKTREE_SETTLE_TIMEOUT`] bounds the wait and the finishing
+    /// alike. A finish cut short drops its reply, so the parent hears Ottam is
+    /// shutting down; the next launch archives what it left. Either way the
+    /// lane then refuses new worktree work for the rest of shutdown.
     pub(super) async fn settle_worktree_work(
         &mut self,
         commands: &mut mpsc::UnboundedReceiver<WorktreeCommand>,
-    ) -> Option<OwnedSemaphorePermit> {
-        let lane = self.worktree_lane.as_ref()?.lane().clone();
-        let idle = lane.acquire_all();
-        tokio::pin!(idle);
-        let deadline = tokio::time::sleep(WORKTREE_SETTLE_TIMEOUT);
-        tokio::pin!(deadline);
-        let held = loop {
-            tokio::select! {
-                held = &mut idle => break held,
-                Some(command) = commands.recv() => self.handle_worktree_command(command).await,
-                () = &mut deadline => {
-                    tracing::warn!("worktree work was still running at shutdown");
-                    break None;
-                }
-            }
+    ) {
+        let Some(lane) = self.worktree_lane.as_ref().map(|lane| lane.lane().clone()) else {
+            return;
         };
-        // A removal's task hands back its finish before letting go of its slot.
-        while let Ok(command) = commands.try_recv() {
-            self.handle_worktree_command(command).await;
+        if !lane.is_idle() {
+            tracing::info!("waiting for worktree work before shutting down");
         }
-        held
+        let settled = tokio::time::timeout(WORKTREE_SETTLE_TIMEOUT, async {
+            let idle = lane.acquire_all();
+            tokio::pin!(idle);
+            let held = loop {
+                tokio::select! {
+                    held = &mut idle => break held,
+                    Some(command) = commands.recv() => self.handle_worktree_command(command).await,
+                }
+            };
+            // A removal's task hands back its finish before letting go of
+            // its slot.
+            while let Ok(command) = commands.try_recv() {
+                self.handle_worktree_command(command).await;
+            }
+            held
+        })
+        .await;
+        // Closed before the held slots go, so nothing slips in between.
+        lane.close();
+        if settled.is_err() {
+            tracing::warn!("worktree work was still running at shutdown");
+        }
     }
 
     /// Checks a parent's removal on the dispatcher, where user runs start

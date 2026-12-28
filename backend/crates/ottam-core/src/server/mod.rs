@@ -524,8 +524,9 @@ impl AgentServer {
 
         // A quit mid-checkout or mid-removal would leave a checkout no row
         // records, or a removed folder on an active source; while the agents
-        // still run, let that work finish. Held slots refuse anything new.
-        let _worktree_slots = self.settle_worktree_work(&mut worktree_command_rx).await;
+        // still run, let that work finish, briefly. The lane then refuses
+        // anything new.
+        self.settle_worktree_work(&mut worktree_command_rx).await;
         // Nothing answers a worktree command now: its caller hears so
         // rather than waiting out the shutdown.
         drop(worktree_command_rx);
