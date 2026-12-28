@@ -689,10 +689,10 @@ impl PayloadService {
                     return true;
                 }
             };
-        let home = self.database.home().to_path_buf();
+        let database = self.database.clone();
         let after = *cursor;
         let Ok(Ok(candidates)) = tokio::task::spawn_blocking(move || {
-            payload::maintenance::Maintenance::open(&home)?.candidates(after)
+            database.payload_maintenance()?.candidates(after)
         })
         .await
         else {
@@ -728,9 +728,10 @@ impl PayloadService {
         };
         let mut protected = self.database.payload_leases().lock().unwrap().clone();
         protected.extend(self.database.payload_worker().active_keys());
-        let home = self.database.home().to_path_buf();
+        let database = self.database.clone();
+        let home = database.home().to_path_buf();
         let result = tokio::task::spawn_blocking(move || -> payload::Result<bool> {
-            let mut maintenance = payload::maintenance::Maintenance::open(&home)?;
+            let mut maintenance = database.payload_maintenance()?;
             for candidate in candidates {
                 if !protected.contains(&candidate.key) {
                     maintenance.remove(&candidate)?;

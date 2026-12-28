@@ -1,5 +1,6 @@
 import Foundation
 import OttamBackendClient
+import OttamLocalCore
 
 /// How the daemon process ended.
 enum ComputerUseDaemonExit: Equatable, Sendable {

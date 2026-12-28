@@ -380,8 +380,8 @@ pub enum HarnessUpdateKind {
     PromptSettled,
 }
 
-/// A prompt answer's token counts, as ACP's `PromptResponse.usage` gives
-/// them. What they cover depends on the agent
+/// A prompt answer's token counts, as its legacy `usage` object gives them
+/// (decoded in `agent/acp/prompt.rs`). What they cover depends on the agent
 /// ([`AgentDefinition::turn_usage_scope`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessTurnUsage {

@@ -13,6 +13,8 @@ behind a Swift `AgentConnection` boundary.
 |---|---|
 | Swift package | `app/Package.swift` |
 | App source / product | `app/Sources/OttamApp/` / `OttamApp` |
+| iPhone app (placeholder, sample data only) | `ios/project.yml` |
+| Swift shared by both apps | `shared/Package.swift` |
 | CLI product | `ottam` |
 | Rust workspace / core | `backend/Cargo.toml` / `backend/crates/ottam-core/` |
 | Launchable bundle | `scripts/build-app.sh` |
@@ -146,27 +148,31 @@ CI; resolve warnings you introduce. Incremental builds can hide cached
 diagnostics; audit with a fresh scratch path. Run one build or test gate at a
 time per worktree; concurrent suites share scratch paths and fail spuriously.
 A `--filter` that matches nothing fails. Test logs land in
-`.build/test-app-last.log` and `.build/test-rust-core-last.log`; for full
-output set `OTTAM_TEST_VERBOSE=1` (Rust) or pass `--verbose` (Swift).
+`.build/test-app-last.log`, `.build/test-shared-last.log` and
+`.build/test-rust-core-last.log`; for full output set `OTTAM_TEST_VERBOSE=1`
+(Rust) or pass `--verbose` (Swift).
 
 | Change | Check |
 |---|---|
-| Swift, focused | `./scripts/test-app.sh --filter <pattern>` |
+| Swift, focused | `./scripts/test-app.sh --filter <pattern>`, or `./scripts/test-shared.sh --filter <pattern>` for `shared/` |
+| Shared Swift | `./scripts/test-shared.sh` (this Mac, then an iOS Simulator), then both app builds below; pull request CI runs only its `--mac` half |
+| iPhone app | `./scripts/build-ios.sh`; `--run` also launches it in a simulator. After editing `ios/project.yml`, run `xcodegen generate --spec project.yml` from `ios/`. Pull request CI does not build it |
 | Swift app build | `swift build --package-path app --scratch-path .build/swift --product OttamApp -Xswiftc -warnings-as-errors` |
 | CLI or core Swift | the build above without `--product`, then `./scripts/smoke-core.sh` |
 | Rust core, focused | `./scripts/test-rust-core.sh --lib --filter <pattern>` or `--test chat_storage [--filter <pattern>]`; `--filter` alone implies `--lib` |
 | Other Rust crates | `cargo test -p <package> --quiet` from `backend/` |
-| Protocol | `cargo run --manifest-path backend/Cargo.toml -p ottam-protocol --bin generate-protocol-artifacts`, then `./scripts/check-protocol-alignment.sh` |
+| Protocol | `cargo run --manifest-path backend/Cargo.toml -p ottam-protocol --bin generate-protocol-artifacts`, then `./scripts/check-protocol-alignment.sh` and `./scripts/build-ios.sh` |
 | Packaging, resources, signing, screenshots | `./scripts/smoke-app-bundle.sh` |
 | Test seams, `#if DEBUG` gates, release contents | `./scripts/smoke-app-bundle.sh --release` |
 | Repository scripts, hooks, CI selection, launcher, naming, release rules | `./scripts/test-scripts.sh [suite ...]` (`--help` lists suites) |
 | Docs, scripts | `./scripts/check-docs.sh`, `git diff --check` |
 | `Cargo.lock` | `./scripts/generate-third-party-notices.sh` (needs `cargo-about`) refreshes `THIRD_PARTY_NOTICES.md` |
 
-Full gates: `./scripts/test-rust-core.sh` and `./scripts/test-app.sh`. CI's
-`full-tests` runs Rust tests, protocol guards, and Clippy on Linux, and
-affected Swift checks on macOS in parallel; it runs every gate on pushes to
-`main`. Report what ran; never imply pending CI passed.
+Full gates: `./scripts/test-rust-core.sh`, `./scripts/test-app.sh` and
+`./scripts/test-shared.sh`. CI's `full-tests` runs Rust tests, protocol guards,
+and Clippy on Linux, and affected Swift checks on macOS in parallel; it runs
+every gate on pushes to `main`, where the `ios` workflow adds the shared tests
+on iOS and the iPhone build. Report what ran; never imply pending CI passed.
 `./scripts/install-git-hooks.sh` installs the pre-commit hook (whitespace, append-only
 migrations, secrets, plus the docs check when Markdown changes); fix failures
 rather than bypassing it.
@@ -209,7 +215,7 @@ Swift logs use the bundle id as subsystem (`dev.ottam.Ottam`, or
 `dev.ottam.Ottam.dev.<id>` for `run-app.sh` instances). Backend logs live under
 `${OTTAM_LOG_DIR:-${OTTAM_HOME:-$HOME/.ottam}/logs}`; `run-app.sh` instances
 log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
-`RUST_LOG`, default `ottam_core=info,warn`.
+`RUST_LOG`, default `ottam_core=info,ottam_git=info,ottam_storage=info,warn`.
 
 ```sh
 ./scripts/logs-app.sh --all --last 10m
@@ -231,5 +237,5 @@ log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
   `docs/architecture/backend/acp.md`); find it with
   `rg 'Unhandled agent traffic' .build/run-app/*/logs ~/.ottam/logs`. To see
   the raw ACP wire for a bounded local session, run
-  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
+  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,ottam_git=info,ottam_storage=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
   then delete those logs.

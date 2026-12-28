@@ -2,7 +2,7 @@
 //! agent advertised, and what Ottam's client implements.
 //!
 //! Rows were swept from `agent-client-protocol-schema` 1.4 (`src/v1`) and
-//! last re-swept at 1.25 (`agent-client-protocol` 5.9): the method-name constants,
+//! last re-swept at 1.26.1 (`agent-client-protocol` 5.10): the method-name constants,
 //! the `SessionUpdate` variants, the agent and client request/notification
 //! enums, the capability structs, and the vendor `_meta` namespaces
 //! `crate::agent::metadata` already knows. Re-run that sweep when the
@@ -64,6 +64,7 @@ pub enum AcpFeature {
     SessionArchive,
     #[serde(rename = "session.status")]
     SessionStatus,
+    /// `session/options` previews, and initial `configOptions` on setup.
     #[serde(rename = "session.options")]
     SessionOptions,
     /// `session/set_title`.
@@ -118,7 +119,9 @@ pub enum AcpFeature {
     AvailableCommandsUpdate,
     #[serde(rename = "session_info_update")]
     SessionInfoUpdate,
-    /// Token usage on the `session/prompt` response at end of turn.
+    /// Token usage on the `session/prompt` response at end of turn. Schema
+    /// 1.26 replaced it with `token_usage` updates, but adapters still send
+    /// it, so core decodes it itself.
     #[serde(rename = "prompt.usage")]
     PromptUsage,
     /// The programmatic tool name as a top-level `name` on the first
@@ -178,17 +181,24 @@ pub enum AcpFeature {
     /// `cursor_update` session updates.
     #[serde(rename = "session.cursors")]
     SessionCursors,
-    /// `session/rewind` and `session_rewound` session updates.
+    /// `session/rewind` and `session_rewound` session updates. Protocol v2
+    /// only since schema 1.26.
     #[serde(rename = "session.rewind")]
     SessionRewind,
+    /// Per-call `token_usage` session updates, sent only when the client
+    /// advertises `session.tokenUsage`. The running total arrives as
+    /// `usage_update.cumulativeUsage` without it.
+    #[serde(rename = "session.tokenUsage")]
+    SessionTokenUsage,
 
     // Extensions outside the schema: adapter `_meta` conventions and AIR.
     /// Terminal auth methods, plus the `terminal-auth` `_meta` flag that
     /// makes `claude-agent-acp` attach an explicit login command.
     #[serde(rename = "auth.terminal")]
     AuthTerminal,
-    /// `_meta.terminal_output: true` on `initialize`, read by both adapters
-    /// to stream tool-terminal output on tool-call updates.
+    /// `_meta.terminal_output: true` on `initialize`, read by the ACP
+    /// adapters and Oh-My-Pi to stream tool-terminal output on tool-call
+    /// updates.
     #[serde(rename = "terminal_output")]
     TerminalOutputMeta,
     #[serde(rename = "_auth/status_update")]
@@ -363,6 +373,7 @@ impl AcpFeature {
         Self::SessionPromptSuggestions,
         Self::SessionCursors,
         Self::SessionRewind,
+        Self::SessionTokenUsage,
         Self::AuthTerminal,
         Self::TerminalOutputMeta,
         Self::AuthStatusUpdate,
@@ -446,7 +457,8 @@ impl AcpFeature {
             | Self::Subagents
             | Self::SessionPromptSuggestions
             | Self::SessionCursors
-            | Self::SessionRewind => ClientCapability,
+            | Self::SessionRewind
+            | Self::SessionTokenUsage => ClientCapability,
             Self::AuthTerminal
             | Self::TerminalOutputMeta
             | Self::AuthStatusUpdate
@@ -474,9 +486,9 @@ impl AcpFeature {
 
     /// The SDK layer. Feature names are cargo features of the schema crate;
     /// `enabled` mirrors `agent-client-protocol` in `ottam-core/Cargo.toml`.
-    /// `agent-client-protocol` 5.9 (schema 1.25) forwards every v1 unstable
-    /// feature. Auth status, speed config category, and session titles are
-    /// stable there.
+    /// `agent-client-protocol` 5.10 (schema 1.26.1) forwards every v1 unstable
+    /// feature. Auth status, speed config category, session titles, and
+    /// session options are stable there.
     pub fn sdk_status(self) -> SdkStatus {
         use SdkStatus::*;
         match self {
@@ -488,9 +500,15 @@ impl AcpFeature {
                 feature: "unstable_session_fork",
                 enabled: true,
             },
-            Self::PromptUsage => Unstable {
-                feature: "unstable_end_turn_token_usage",
-                enabled: true,
+            // The SDK dropped it with schema 1.26; every pinned adapter
+            // still sends it.
+            Self::PromptUsage => Extension {
+                vendor: "adapter",
+                adapters: &[],
+            },
+            Self::SessionTokenUsage => Unstable {
+                feature: "unstable_token_usage",
+                enabled: false,
             },
             Self::Providers => Unstable {
                 feature: "unstable_llm_providers",
@@ -508,10 +526,6 @@ impl AcpFeature {
                 feature: "unstable_session_status",
                 enabled: false,
             },
-            Self::SessionOptions => Unstable {
-                feature: "unstable_session_options",
-                enabled: false,
-            },
             Self::SessionPromptSuggestions => Unstable {
                 feature: "unstable_prompt_suggestions",
                 enabled: false,
@@ -520,16 +534,19 @@ impl AcpFeature {
                 feature: "unstable_session_cursors",
                 enabled: false,
             },
+            // v2 only since schema 1.26: the feature adds nothing to the v1
+            // client core runs, so turning it on cannot support this row.
             Self::SessionRewind => Unstable {
                 feature: "unstable_session_rewind",
                 enabled: false,
             },
-            Self::TerminalOutputMeta
-            | Self::AuthStatusUpdate
-            | Self::SessionSteering
-            | Self::TerminalMeta => Extension {
+            Self::AuthStatusUpdate | Self::SessionSteering => Extension {
                 vendor: "adapter",
                 adapters: ACP_ADAPTERS,
+            },
+            Self::TerminalOutputMeta | Self::TerminalMeta => Extension {
+                vendor: "adapter",
+                adapters: TERMINAL_ADAPTERS,
             },
             Self::AirSessionFailure
             | Self::AirAsyncTasks
@@ -687,6 +704,7 @@ pub const CLIENT_FEATURES: &[(AcpFeature, ClientSupport)] = {
         (SessionPromptSuggestions, Unsupported),
         (SessionCursors, Unsupported),
         (SessionRewind, Unsupported),
+        (SessionTokenUsage, Unsupported),
         (AuthTerminal, Supported),
         (TerminalOutputMeta, Supported),
         (AuthStatusUpdate, Supported),
@@ -739,6 +757,10 @@ pub struct FeatureCompatibility {
 
 /// The adapter packages whose shared `_meta` conventions core implements.
 const ACP_ADAPTERS: &[&str] = &["claude-agent-acp", "codex-acp"];
+
+/// The adapters that stream tool-terminal output through `_meta.terminal_*`:
+/// the ACP adapters, and Oh-My-Pi for its bash tool.
+const TERMINAL_ADAPTERS: &[&str] = &["claude-agent-acp", "codex-acp", "omp"];
 
 /// Join the table with what one agent advertised. `None` for `advertised`
 /// means the agent was never probed, so every row's agent side is `None`.
@@ -859,6 +881,7 @@ pub(super) fn advertised_features(
             AcpFeature::SessionSystemPrompt,
             session.system_prompt.is_some(),
         ),
+        (AcpFeature::SessionOptions, session.options.is_some()),
         (AcpFeature::SessionTitle, session.title.is_some()),
         (AcpFeature::AuthLogout, capabilities.auth.logout.is_some()),
         (AcpFeature::AuthStatus, capabilities.auth.status.is_some()),
@@ -969,6 +992,9 @@ mod tests {
         assert!(capabilities.pointer("/session/promptSuggestions").is_none());
         assert!(capabilities.pointer("/session/cursors").is_none());
         assert!(capabilities.pointer("/session/rewind").is_none());
+        // codex-acp drops the prompt answer's `usage`, which turn usage reads
+        // (`prompt.rs`), for a client that advertises this.
+        assert!(capabilities.pointer("/session/tokenUsage").is_none());
         // Opt-in update families the adapters gate on these flags: absent,
         // so both keep their pre-RFD text fallbacks.
         assert!(capabilities.pointer("/session/compaction").is_none());
@@ -1003,6 +1029,9 @@ mod tests {
             !has(&unprobed, AcpFeature::AirPhase),
             "codex-only rows mean nothing to claude"
         );
+        let omp = compatibility(None, Some("omp"));
+        assert!(has(&omp, AcpFeature::TerminalMeta));
+        assert!(!has(&omp, AcpFeature::SessionSteering));
 
         // No adapter package: only the shared and AIR extension rows stay,
         // and nothing outside the Extension group is ever dropped.

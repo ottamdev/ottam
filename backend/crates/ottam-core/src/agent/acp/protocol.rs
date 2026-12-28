@@ -661,7 +661,7 @@ pub(super) fn refresh_lock_turn(
 
 /// claude-agent-acp's answer to a prompt for a session whose query already
 /// ended, given before the prompt is queued, or to a queued prompt that never
-/// started (`v1/acp-agent.js` `SESSION_ENDED_MESSAGE` in 0.118.1).
+/// started (`v1/acp-agent.js` `SESSION_ENDED_MESSAGE` in 0.119.2).
 const CLAUDE_SESSION_ENDED: &str = "The Claude Agent session has ended.";
 
 /// Answers that prove the agent never took the prompt, whatever its kind.
@@ -931,12 +931,13 @@ mod tests {
         let fixtures: Vec<Value> =
             serde_json::from_str(include_str!("../fixtures/session-signals.json")).unwrap();
         let failure = crate::agent::metadata::session_signal(&fixtures[5]);
-        let response: agent_client_protocol::v1::schema::PromptResponse = serde_json::from_value(
+        // Decoded as `observed_prompt` decodes a real answer.
+        let answer: super::super::prompt::PromptAnswer = serde_json::from_value(
             serde_json::json!({"stopReason":"end_turn","_meta":fixtures[5]["_meta"]}),
         )
         .unwrap();
         assert_eq!(
-            crate::agent::metadata::session_signal(&to_json(&response)),
+            crate::agent::metadata::session_signal(&serde_json::json!({"_meta": answer.meta})),
             failure
         );
         let error = map_observed_prompt((StopReason::EndTurn, failure.clone())).unwrap_err();
@@ -1162,7 +1163,7 @@ mod tests {
         assert_eq!(delivery(lock).0, Delivery::Uncertain);
     }
 
-    /// What claude-agent-acp 0.118.1 answers before it queues a prompt
+    /// What claude-agent-acp 0.119.2 answers before it queues a prompt
     /// (`startTurn` in `v1/acp-agent.js`), in the SDK's shapes: an unknown
     /// session (`RequestError.sessionNotFound`) and one whose query ended
     /// (`RequestError.internalError(undefined, SESSION_ENDED_MESSAGE)`).

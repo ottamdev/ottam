@@ -23,7 +23,8 @@ class Workflows(unittest.TestCase):
             (self.root / directory).mkdir(parents=True)
         for name in ("test-app.sh", "test-rust-core.sh", "prune-rust-target.sh",
                      "check-migrations.sh", "check-secrets.sh", "lib/check_secrets.py",
-                     "install-git-hooks.sh", "lib/xcode-developer-dir.sh"):
+                     "install-git-hooks.sh", "lib/xcode-developer-dir.sh",
+                     "lib/swift-test.sh"):
             shutil.copy2(ROOT / "scripts" / name, self.root / "scripts" / name)
         shutil.copy2(ROOT / ".githooks/pre-commit", self.root / ".githooks/pre-commit")
         self.env = dict(os.environ, PATH=str(self.root / "bin") + ":" + os.environ["PATH"])
@@ -65,6 +66,15 @@ class Workflows(unittest.TestCase):
             "build --quiet -p ottam-test-acp",
             "test --quiet -p ottam-core --test jsonl_protocol agent -- --test-threads=4"])
         calls.unlink()
+        # An integration test outside Core runs in the crate that holds it,
+        # without building Core's fixture agents.
+        (self.root / "backend/crates/ottam-storage/tests").mkdir(parents=True)
+        self.write("backend/crates/ottam-storage/tests/chat_storage.rs", "")
+        result = self.run_cmd("scripts/test-rust-core.sh", "--test", "chat_storage")
+        self.assertEqual(calls.read_text().splitlines(), [
+            "test --quiet -p ottam-storage --test chat_storage --"])
+        self.assertIn("PASS  ottam-storage / chat_storage", result)
+        calls.unlink()
         self.env["OTTAM_TEST_VERBOSE"] = "1"
         self.env["FAKE_STATUS"] = "17"
         self.run_cmd("scripts/test-rust-core.sh", "--lib", status=17)
@@ -81,12 +91,14 @@ class Workflows(unittest.TestCase):
             (["scripts/lib/check_docs.py"], dict(rust=False, swift=False, docs=True)),
             (["backend/crates/ottam-core/src/lib.rs"], dict(rust=True, swift=True, docs=False)),
             (["app/Sources/OttamApp/Main.swift"], dict(rust=True, swift=True, docs=False)),
+            (["shared/Sources/OttamCore/Example.swift"], dict(rust=True, swift=True, docs=False)),
             (["scripts/check-protocol-alignment.sh"], dict(rust=True, swift=True, docs=False)),
             ([".github/workflows/full-tests.yml"], dict(rust=True, swift=True, docs=False)),
             (["rust-toolchain.toml"], dict(rust=True, swift=True, docs=False)),
             (["rust-toolchain"], dict(rust=True, swift=True, docs=False)),
             (["ui-testing/project.yml"], dict(rust=False, swift=False, docs=False)),
             (["ui-testing/README.md"], dict(rust=False, swift=False, docs=True)),
+            (["ios/project.yml"], dict(rust=False, swift=False, docs=False)),
             ([], dict(rust=False, swift=False, docs=False)),
         ]
         for paths, expected in cases:
@@ -216,6 +228,10 @@ class Workflows(unittest.TestCase):
             ("◇ Test run started.\n✘ example: assertion failed\n✘ Test run with 1 test failed.\n", 1, 1),
             ("error: compile failed\n", 2, 2),
             ("◇ Test run started.\n", 0, 70),
+            # Each test target reports for itself; one finishing hides nothing.
+            ("◇ Test run started.\n✔ Test run with 5 tests in 1 suite passed after 0.001 seconds.\n"
+             "◇ Test run started.\n", 0, 70),
+            ("◇ Test run started.\n✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.\n", 0, 65),
         ):
             self.write("output", output)
             self.env["FAKE_STATUS"] = str(code)
@@ -229,7 +245,45 @@ class Workflows(unittest.TestCase):
         result = self.run_cmd("scripts/test-app.sh", "--filter", "typo", status=65)
         self.assertIn("test-app.sh: 0 tests matched the filter", result)
         self.assertEqual((self.root / ".build/test-app-last.log").read_text(), output)
-        self.run_cmd("scripts/test-app.sh")
+        self.assertIn("test-app.sh: no tests ran", self.run_cmd("scripts/test-app.sh", status=65))
+        # A filter usually matches in one target; the others report 0 tests.
+        self.write("output", "◇ Test run started.\n✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.\n"
+                   "◇ Test run started.\n✔ Test run with 1 test in 1 suite passed after 0.001 seconds.\n")
+        self.run_cmd("scripts/test-app.sh", "--filter", "Example")
+
+    def test_ios_simulator_choice(self):
+        spec = importlib.util.spec_from_file_location("ios_simulator", ROOT / "scripts/lib/ios_simulator.py")
+        simulator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(simulator)
+
+        def device(udid, kind, name=None, state="Shutdown"):
+            return {"udid": udid, "name": name or kind.replace("-", " "), "state": state,
+                    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType." + kind}
+
+        prefix = "com.apple.CoreSimulator.SimRuntime."
+        listing = {"devices": {
+            prefix + "iOS-18-5": [device("old", "iPhone-16", state="Booted")],
+            prefix + "iOS-27-0": [device("ipad", "iPad-A16", name="iPhone stand-in", state="Booted"),
+                                  device("pro", "iPhone-18-Pro"), device("mine", "iPhone-17", name="Test phone")],
+            prefix + "iOS-27-3": [device("newest", "iPhone-18-Pro")],
+            prefix + "watchOS-27-3": [device("watch", "Apple-Watch-Series-12-46mm")],
+        }}
+        choose = simulator.choose
+        # Not the booted phone on an unsupported iOS, nor an iPad by name.
+        self.assertEqual(choose(listing, (27, 3)), "newest")
+        # Nothing newer than the selected Xcode's SDK.
+        self.assertEqual(choose(listing, (27, 1)), "pro")
+        listing["devices"][prefix + "iOS-27-0"][2]["state"] = "Booted"
+        self.assertEqual(choose(listing, (27, 3)), "mine")
+        self.assertEqual(choose(listing, (27, 3), "iPhone 18 Pro"), "newest")
+        self.assertEqual(choose(listing, (27, 3), "pro"), "pro")
+        for sdk, wanted, message in (((27, 3), "iPhone 16", "'iPhone 16' runs iOS 18.5; iOS 26.0 or later is needed"),
+                                     ((27, 3), "iPhone 4", "no iOS Simulator named 'iPhone 4'"),
+                                     ((26, 5), "", "no iPhone simulator with iOS 26.0 to 26.5 is installed")):
+            with self.assertRaises(LookupError) as failure:
+                choose(listing, sdk, wanted)
+            self.assertEqual(str(failure.exception), message)
+        self.assertEqual(simulator.major_minor("27.2.1"), (27, 2))
 
     def test_hooks(self):
         self.env.pop("DEVELOPER_DIR", None)
@@ -275,7 +329,7 @@ class Workflows(unittest.TestCase):
         self.run_cmd("git", "config", "commit.gpgsign", "false")
         self.run_cmd("git", "commit", "-q", "--allow-empty", "-m", "base")
         self.run_cmd("scripts/install-git-hooks.sh")
-        migrations = self.root / "backend/crates/ottam-core/migrations"
+        migrations = self.root / "backend/crates/ottam-storage/migrations"
         first = migrations / "00000000000001_first"
         first.mkdir(parents=True)
         (first / "up.sql").write_text("CREATE TABLE a (id TEXT);\n")
@@ -288,7 +342,7 @@ class Workflows(unittest.TestCase):
         (first / "down.sql").unlink()
         (first / "up.sql").write_text("CREATE TABLE a (id TEXT, b TEXT);\n")
         self.run_cmd("git", "add", "-A", str(migrations))
-        self.assertIn("M backend/crates/ottam-core/migrations/00000000000001_first/up.sql",
+        self.assertIn("M backend/crates/ottam-storage/migrations/00000000000001_first/up.sql",
                       self.run_cmd("git", "commit", "-qm", "edit", status=1))
         self.env["OTTAM_ALLOW_MIGRATION_EDIT"] = "1"
         self.run_cmd("git", "commit", "-qm", "approved reset")
@@ -301,10 +355,68 @@ class Workflows(unittest.TestCase):
         # CI compares the range with its base: a hook bypass that edits a
         # migration the base has is caught, while a migration the range adds
         # may change within it.
-        self.assertIn("M backend/crates/ottam-core/migrations/00000000000001_first/up.sql",
+        self.assertIn("M backend/crates/ottam-storage/migrations/00000000000001_first/up.sql",
                       self.run_cmd("scripts/check-migrations.sh", "HEAD~2", "HEAD", status=1))
         self.run_cmd("scripts/check-migrations.sh", "HEAD~3", "HEAD")
         self.run_cmd("scripts/check-migrations.sh", "HEAD~1", "HEAD")
+
+    def test_migrations_move_between_roots_only_unchanged(self):
+        self.env.pop("DEVELOPER_DIR", None)
+        self.run_cmd("git", "init", "-q")
+        self.run_cmd("git", "config", "user.name", "Contract Test")
+        self.run_cmd("git", "config", "user.email", "test@example.invalid")
+        self.run_cmd("git", "config", "commit.gpgsign", "false")
+        self.run_cmd("git", "commit", "-q", "--allow-empty", "-m", "base")
+        self.run_cmd("scripts/install-git-hooks.sh")
+        old = "backend/crates/ottam-core/migrations"
+        new = "backend/crates/ottam-storage/migrations"
+        first = self.root / old / "00000000000001_first"
+        first.mkdir(parents=True)
+        (first / "up.sql").write_text("CREATE TABLE a (id TEXT);\n")
+        self.run_cmd("git", "add", "-A", old)
+        # History from before the move, when the retired root was current.
+        self.run_cmd("git", "commit", "-q", "--no-verify", "-m", "add first")
+        (self.root / new).parent.mkdir(parents=True)
+        # An exact move keeps every path below the root and every byte.
+        self.run_cmd("git", "mv", old, new)
+        self.run_cmd("git", "commit", "-qm", "move")
+        self.run_cmd("scripts/check-migrations.sh", "HEAD~1", "HEAD")
+        self.run_cmd("git", "tag", "moved")
+        # The retired root takes no file: not a new migration...
+        second = self.root / old / "00000000000002_second"
+        second.mkdir(parents=True)
+        (second / "up.sql").write_text("CREATE TABLE b (id TEXT);\n")
+        self.run_cmd("git", "add", "-A", old)
+        added = f"A {old}/00000000000002_second/up.sql"
+        self.assertIn(added, self.run_cmd("git", "commit", "-qm", "add to retired", status=1))
+        self.run_cmd("git", "commit", "-q", "--no-verify", "-m", "add to retired")
+        self.assertIn(added, self.run_cmd("scripts/check-migrations.sh", "moved", "HEAD",
+                                          status=1))
+        # ...and not a migration moved back, even unchanged.
+        self.run_cmd("git", "reset", "-q", "--hard", "moved")
+        (self.root / old).parent.mkdir(parents=True, exist_ok=True)
+        self.run_cmd("git", "mv", new, old)
+        back = f"A {old}/00000000000001_first/up.sql"
+        output = self.run_cmd("git", "commit", "-qm", "move back", status=1)
+        self.assertIn(back, output)
+        self.assertIn(f"D {new}/00000000000001_first/up.sql", output)
+        self.run_cmd("git", "commit", "-q", "--no-verify", "-m", "move back")
+        self.assertIn(back, self.run_cmd("scripts/check-migrations.sh", "moved", "HEAD",
+                                         status=1))
+        self.run_cmd("git", "reset", "-q", "--hard", "moved")
+        # A move that also edits a committed migration is refused by the hook
+        # and, when the hook is bypassed, by the range check.
+        self.run_cmd("git", "reset", "-q", "--hard", "HEAD~1")
+        (self.root / new).parent.mkdir(parents=True, exist_ok=True)
+        self.run_cmd("git", "mv", old, new)
+        (self.root / new / "00000000000001_first/up.sql").write_text(
+            "CREATE TABLE a (id TEXT, b TEXT);\n")
+        self.run_cmd("git", "add", "-A", new)
+        edited = f"A {new}/00000000000001_first/up.sql"
+        self.assertIn(edited, self.run_cmd("git", "commit", "-qm", "move and edit", status=1))
+        self.run_cmd("git", "commit", "-q", "--no-verify", "-m", "move and edit")
+        self.assertIn(edited, self.run_cmd("scripts/check-migrations.sh", "HEAD~1", "HEAD",
+                                           status=1))
 
     def test_secrets_are_refused(self):
         self.env.pop("DEVELOPER_DIR", None)

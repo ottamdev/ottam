@@ -82,8 +82,9 @@ pub(super) fn message_to_wire(
             MessageSource::Delegation => WireMessageSource::Delegation,
             MessageSource::NoteDelivery => WireMessageSource::NoteDelivery,
         },
-        // A record that no longer reads is shown as a plain message.
-        note: (message.source != MessageSource::Delegation)
+        // A record that no longer reads is shown as a plain message. A note
+        // delivery's record lists the notes it carried; it is not a note.
+        note: (message.source == MessageSource::User)
             .then_some(message.note_json.as_deref())
             .flatten()
             .and_then(|json| serde_json::from_str(json).ok()),

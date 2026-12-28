@@ -1,6 +1,7 @@
 import AppKit
 import OttamBackendClient
 import OttamCore
+import OttamLocalCore
 import Foundation
 import Testing
 @testable import OttamApp

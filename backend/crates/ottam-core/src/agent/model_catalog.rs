@@ -245,13 +245,10 @@ fn split_persisted_features(features: ProviderFeatures) -> (ProviderFeatures, Pr
 }
 
 impl ModelCatalogService {
-    /// Load the catalog persisted under the ottam home directory. A
-    /// missing or unreadable home degrades to an in-memory-only catalog.
-    pub fn load_default() -> Self {
-        let path = crate::storage::ottam_home()
-            .ok()
-            .map(|home| home.join(CATALOG_FILE_NAME));
-        Self::load(path)
+    /// Load the catalog persisted under the Ottam home Core resolved. No
+    /// home, or an unreadable one, degrades to an in-memory-only catalog.
+    pub fn load_default(app_home: Option<&std::path::Path>) -> Self {
+        Self::load(app_home.map(|home| home.join(CATALOG_FILE_NAME)))
     }
 
     pub fn load(path: Option<PathBuf>) -> Self {

@@ -32,8 +32,11 @@ named with an observation is where it was taken, not rechecked at the pin.
 
 ### Token And Plan Usage
 
-`PromptResponse.usage` needs the SDK's `unstable_end_turn_token_usage`
-feature. What a turn's usage counts differs per adapter
+Turn usage comes from `usage` on the `session/prompt` answer. Schema 1.26
+dropped that field for `token_usage` updates, but the adapters still send it,
+so core decodes the answer with its own type (`agent/acp/prompt.rs`). Core
+doesn't advertise `session.tokenUsage`: codex-acp would then move its
+counts to the new updates. What a turn's usage counts differs per adapter
 (`AgentDefinition::turn_usage_scope`): Claude and OpenCode count the main
 agent without subagents, Codex only the turn's last model request, others the
 whole turn. `cost` is not surfaced. Plan usage is account-wide
@@ -228,7 +231,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   managed profiles share the Mac's login (`SignInScope::Mac`). Sessions read
   the Keychain item (service `gemini`, account `antigravity`) directly, and
   the catalog probe's session is what shows it exists; only a session's
-  `-32000` "Authentication required" shows it stopped working. The 1.6.1
+  `-32000` "Authentication required" shows it stopped working. The 1.6.4
   binary reads as saving a login to a file token in the managed home while a
   keyring-timeout marker is under an hour old, and to the Keychain otherwise,
   replacing the CLI's token; no completed login has confirmed which. Ottam
@@ -242,7 +245,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   default sign-in is its `terminal-login`: the launch plus `--login`. Models
   arrive as `configOptions` selects (family, thinking level), which core
   reads, and again as legacy `models` ids with the effort baked in, which it
-  ignores. At 1.6.1 a bare `session/new` writes a conversation, so the probe
+  ignores. At 1.6.4 a bare `session/new` writes a conversation, so the probe
   runs on a scratch `--gemini-dir`. A CLI setup is always the default
   `~/.gemini`, launched with no `--gemini-dir`. Detection never runs the
   user's `agy` (it updates itself), and counts only a Keychain sign-in: a
@@ -328,8 +331,8 @@ stopped while the home's sign-in refresh lock is held, and counts as a live
 child for Quit; one per home waits at a time. Recheck on a CLI setup re-probes
 whatever the catalog's age, since one already signed in never signs in
 through Ottam and its own terminal can change what it offers.
-ACP's unstable `session/options` replaces the probe for an agent that
-advertises `sessionCapabilities.options`.
+Core doesn't use ACP's `session/options` yet (stable since schema 1.26), so
+the probe runs even for an agent that advertises `sessionCapabilities.options`.
 
 ## Runtime Probe Budget
 
@@ -347,9 +350,14 @@ off the user's engine. Real probe errors still fail the list
 Core declares `clientCapabilities._meta.jetbrains.air` v1. Both pinned
 adapters omit unchanged fields and `_meta` keys from tool-call updates, so
 transcript assembly merges updates and a fact sent once stays known. Command
-output arrives only as `_meta.terminal_output[_delta]` with
-`_meta.terminal_exit`; edits as `diff` blocks (Claude's `rawInput` has no
-old/new strings); Codex phase as `_meta.jetbrains.air.phase`.
+output arrives as `_meta.terminal_output[_delta]` with `_meta.terminal_exit`.
+When its streamed chunks fell short of the command's output, codex-acp 2.18+
+sends the whole output as a text block instead, which replaces them.
+Oh-My-Pi 19.8.10+ streams bash output the same way, and its completion
+references the terminal while `rawOutput` holds its model-facing text and a
+shell trace; a terminal reference keeps the streamed chunks. Edits
+arrive as `diff` blocks (Claude's `rawInput` has no old/new strings), and
+Codex phase as `_meta.jetbrains.air.phase`.
 
 Subagents: core declares AIR `nativeSubagentSessions` and
 `clientCapabilities.subagents`. Without native sessions Claude withholds

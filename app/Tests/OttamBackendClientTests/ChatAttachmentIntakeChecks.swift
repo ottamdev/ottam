@@ -1,11 +1,11 @@
 import CoreGraphics
-import OttamCore
+import OttamLocalCore
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
 /// Covers the composer's image intake path. The app target has no test target
-/// of its own, which is why this logic lives in `OttamCore` — and the
+/// of its own, which is why this logic lives in `OttamLocalCore` — and the
 /// TIFF→PNG conversion below is the piece most likely to regress silently,
 /// because ⌘⌃⇧4 puts TIFF on the pasteboard and nothing else in the app looks
 /// at pasteboard image types.

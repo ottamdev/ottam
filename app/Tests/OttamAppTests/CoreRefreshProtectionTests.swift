@@ -1,6 +1,7 @@
 import Foundation
 import Testing
-@testable import OttamBackendClient
+import OttamBackendClient
+@testable import OttamLocalCore
 
 struct CoreRefreshProtectionTests {
     @Test func idleSharedHomesDoNotBlockQuitOrPermitForceKill() {

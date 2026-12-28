@@ -418,7 +418,7 @@ impl AgentSignInService {
             None => AuthTerminalRoot::AgentHome(
                 self.registry
                     .agent_home(agent_id)
-                    .or_else(|| crate::storage::ottam_home().ok())
+                    .or_else(|| self.registry.app_home().map(std::path::Path::to_path_buf))
                     .unwrap_or_else(std::env::temp_dir),
             ),
         }

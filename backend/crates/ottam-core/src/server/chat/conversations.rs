@@ -821,11 +821,12 @@ impl ChatService {
         self.transcript_coordinator
             .payloads
             .forget_conversation(&wire_conversation.0);
-        let payload_home = home.clone();
+        let payload_database = self.database.clone();
         let payload_workspace = self.workspace_id.0.clone();
         let payload_conversation = wire_conversation.0.clone();
         let _ = tokio::task::spawn_blocking(move || -> crate::storage::payload::Result<()> {
-            crate::storage::payload::maintenance::Maintenance::open(&payload_home)?
+            payload_database
+                .payload_maintenance()?
                 .delete_conversation(&payload_workspace, &payload_conversation)
         })
         .await;

@@ -83,9 +83,9 @@ require_toolchain() {
   command -v xcodebuild >/dev/null ||
     environment_unavailable "xcodebuild is unavailable"
   command -v xcodegen >/dev/null ||
-    environment_unavailable "XcodeGen 2.46.0 is required"
-  if [[ "$(xcodegen version)" != *"2.46.0"* ]]; then
-    environment_unavailable "XcodeGen 2.46.0 is required"
+    environment_unavailable "XcodeGen 2.49.1 is required"
+  if [[ "$(xcodegen version)" != *"2.49.1"* ]]; then
+    environment_unavailable "XcodeGen 2.49.1 is required"
   fi
 }
 
@@ -262,6 +262,8 @@ build_isolated_source_app() {
         "$ROOT_DIR/app/Package.resolved" \
         "$ROOT_DIR/app/Sources" \
         "$ROOT_DIR/app/Resources" \
+        "$ROOT_DIR/shared/Package.swift" \
+        "$ROOT_DIR/shared/Sources" \
         "$ROOT_DIR/backend/Cargo.toml" \
         "$ROOT_DIR/backend/Cargo.lock" \
         "$ROOT_DIR/backend/crates" \

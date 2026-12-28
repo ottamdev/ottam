@@ -1,4 +1,5 @@
 import OttamBackendClient
+import OttamLocalCore
 import OttamPresentationLogic
 import Foundation
 import Observation

@@ -101,11 +101,11 @@ pub(crate) struct ManagedNode {
 impl ManagedNode {
     /// None when the user has opted out, or when there is no usable app home —
     /// both mean "behave exactly as Ottam did before this existed".
-    pub fn from_environment() -> Option<Self> {
+    pub fn from_environment(app_home: Option<&Path>) -> Option<Self> {
         if std::env::var("OTTAM_MANAGED_NODE").as_deref() == Ok("off") {
             return None;
         }
-        let root = crate::storage::ottam_home().ok()?.join("runtime/node");
+        let root = app_home?.join("runtime/node");
         Some(Self::at(root))
     }
 

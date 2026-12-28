@@ -108,16 +108,17 @@ fn recorded_omp_device_writes_are_tool_calls() {
 /// full its context is on `usage_update`; core keeps both.
 #[test]
 fn recorded_sessions_carry_turn_usage_and_context_usage() {
-    use agent_client_protocol::v1::schema::{PromptResponse, SessionUpdate};
+    use super::prompt::PromptAnswer;
+    use agent_client_protocol::v1::schema::SessionUpdate;
     for (agent, recording) in [
         (
             "claude",
-            include_str!("../fixtures/claude-agent-acp-0.118.1.json"),
+            include_str!("../fixtures/claude-agent-acp-0.119.2.json"),
         ),
-        ("codex", include_str!("../fixtures/codex-acp-2.16.1.json")),
-        ("opencode", include_str!("../fixtures/opencode-2.6.4.json")),
-        ("omp", include_str!("../fixtures/omp-19.8.4.json")),
-        ("agy", include_str!("../fixtures/agy-acp-1.6.1.json")),
+        ("codex", include_str!("../fixtures/codex-acp-2.18.0.json")),
+        ("opencode", include_str!("../fixtures/opencode-2.6.7.json")),
+        ("omp", include_str!("../fixtures/omp-19.8.14.json")),
+        ("agy", include_str!("../fixtures/agy-acp-1.6.4.json")),
     ] {
         let messages = serde_json::from_str::<Vec<serde_json::Value>>(recording).unwrap();
         // A cancelled answer may carry no usage (Oh-My-Pi, OpenCode).
@@ -125,15 +126,15 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
             .iter()
             .filter(|message| message["result"]["stopReason"] == "end_turn")
             .map(|message| {
-                serde_json::from_value::<PromptResponse>(message["result"].clone())
+                serde_json::from_value::<PromptAnswer>(message["result"].clone())
                     .expect("prompt response decodes")
             })
             .collect::<Vec<_>>();
         assert!(!turns.is_empty(), "{agent} recorded a prompt response");
         for turn in turns {
             let usage = super::actor::turn_usage(
-                turn.usage
-                    .as_ref()
+                &turn
+                    .usage()
                     .unwrap_or_else(|| panic!("{agent} reports turn usage")),
             );
             assert!(usage.total_tokens > 0, "{agent}: {usage:?}");
@@ -173,7 +174,7 @@ fn recorded_sessions_carry_turn_usage_and_context_usage() {
 fn recorded_agy_session_offers_families_efforts_and_a_terminal_login() {
     use agent_client_protocol::v1::schema::{InitializeResponse, NewSessionResponse};
     let frames = serde_json::from_str::<Vec<serde_json::Value>>(include_str!(
-        "../fixtures/agy-acp-1.6.1.json"
+        "../fixtures/agy-acp-1.6.4.json"
     ))
     .unwrap();
     let initialize =
@@ -233,8 +234,8 @@ fn recorded_air_sessions_decode_with_the_pinned_schema() {
     let mut air_capabilities = Vec::new();
     let mut auth_methods = Vec::new();
     let recordings = [
-        include_str!("../fixtures/codex-acp-2.16.1.json"),
-        include_str!("../fixtures/claude-agent-acp-0.118.1.json"),
+        include_str!("../fixtures/codex-acp-2.18.0.json"),
+        include_str!("../fixtures/claude-agent-acp-0.119.2.json"),
     ];
     for message in recordings
         .into_iter()
@@ -766,11 +767,11 @@ fn unhandled_nothing_in_the_recorded_sessions() {
         SessionNotification,
     };
     let recorded = [
-        include_str!("../fixtures/codex-acp-2.16.1.json"),
-        include_str!("../fixtures/claude-agent-acp-0.118.1.json"),
-        include_str!("../fixtures/opencode-2.6.4.json"),
-        include_str!("../fixtures/omp-19.8.4.json"),
-        include_str!("../fixtures/agy-acp-1.6.1.json"),
+        include_str!("../fixtures/codex-acp-2.18.0.json"),
+        include_str!("../fixtures/claude-agent-acp-0.119.2.json"),
+        include_str!("../fixtures/opencode-2.6.7.json"),
+        include_str!("../fixtures/omp-19.8.14.json"),
+        include_str!("../fixtures/agy-acp-1.6.4.json"),
     ]
     .into_iter()
     .flat_map(|text| serde_json::from_str::<Vec<serde_json::Value>>(text).unwrap());

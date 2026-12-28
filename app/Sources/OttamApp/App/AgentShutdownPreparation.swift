@@ -1,5 +1,6 @@
 import AppKit
 import OttamBackendClient
+import OttamLocalCore
 import Observation
 import SwiftUI
 

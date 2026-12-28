@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OttamBackendClient
+import OttamLocalCore
 import OttamPresentationLogic
 
 /// What the controller needs from core, apart so tests can stand in for it.

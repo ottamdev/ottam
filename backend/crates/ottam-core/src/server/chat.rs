@@ -20,7 +20,7 @@ mod wire;
 
 pub(super) use attachments::sweep_attachments;
 pub(super) use conversations::NewWorktreeSource;
-pub(super) use delegation::{ChildLink, DelegatedChild, NewChild, WaitingNote};
+pub(super) use delegation::{ChildLink, DelegatedChild, NewChild, PutBack, WaitingNote};
 pub(super) use history::{HISTORY_DEFAULT_ENTRIES, HISTORY_MAX_ENTRIES};
 pub(super) use runs::{BeginRunRecord, ConfirmedSelection};
 
@@ -63,6 +63,12 @@ impl ChatService {
             transcript_outbound: None,
             transcript_instance: None,
         }
+    }
+
+    /// The database, for a test that makes a write fail.
+    #[cfg(test)]
+    pub(in crate::server) fn database(&self) -> &Database {
+        &self.database
     }
 
     pub(super) fn with_transcript_coordinator(

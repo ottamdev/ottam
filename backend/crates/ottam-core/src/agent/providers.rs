@@ -37,9 +37,13 @@ impl AdapterFactory for CoreAdapterFactory {
 
 impl Default for AgentRegistry {
     /// The built-in agents over Core's providers, with no user to answer
-    /// their requests.
+    /// their requests and no Ottam home.
     fn default() -> Self {
-        Self::built_in(Arc::new(CoreAdapterFactory), AdapterServices::unattended())
+        Self::built_in(
+            Arc::new(CoreAdapterFactory),
+            AdapterServices::unattended(),
+            None,
+        )
     }
 }
 

@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OttamBackendClient
+import OttamLocalCore
 
 /// The process side of `ComputerUseDaemon`, a seam so its state machine can be
 /// tested without a driver. The blocking calls run off the main actor.

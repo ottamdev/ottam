@@ -142,12 +142,12 @@ impl ManagedAdapterInstalls {
     /// requirement. The integration-test harness sets the opt-out globally so
     /// existing suites stay hermetic; only the install tests turn it back on.
     /// Release builds have no opt-out, since it re-enables unverified npx.
-    pub fn from_environment() -> Option<Self> {
+    pub fn from_environment(app_home: Option<&Path>) -> Option<Self> {
         #[cfg(test_seams)]
         if std::env::var("OTTAM_ADAPTER_INSTALLS").as_deref() == Ok("off") {
             return None;
         }
-        let root = crate::storage::ottam_home().ok()?.join("agents");
+        let root = app_home?.join("agents");
         Some(Self::at(root))
     }
 

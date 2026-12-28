@@ -60,7 +60,56 @@ impl fmt::Display for CoreError {
     }
 }
 
+/// Git failures keep the kinds clients already match on, and every one stays
+/// `recoverable: true`, as clients have always seen it.
+impl From<ottam_git::GitError> for CoreError {
+    fn from(error: ottam_git::GitError) -> Self {
+        use ottam_git::GitErrorKind as Kind;
+        let kind = match error.kind {
+            Kind::CommandFailed => "gitCommandFailed",
+            Kind::ExitedNonZero => "gitCommandExitedNonZero",
+            Kind::Timeout => "gitTimeout",
+            Kind::OutputLimitExceeded => "gitOutputLimitExceeded",
+            Kind::PathRequired => "pathRequired",
+            Kind::NotRepository => "notGitRepository",
+            Kind::EmptyRoot => "emptyGitRoot",
+            Kind::CanonicalizeFailed => "canonicalizeFailed",
+            Kind::InvalidBaseRef => "worktreeInvalidBaseRef",
+            Kind::InvalidRef => "gitInvalidRef",
+            Kind::InvalidCommit => "gitInvalidCommit",
+            Kind::AmbiguousCommit => "gitAmbiguousCommit",
+            Kind::BranchCreateFailed => "worktreeCreateFailed",
+            Kind::Busy => "gitBusy",
+            Kind::LockFailed => "gitLockFailed",
+            Kind::ProjectRootRequired => "projectRootRequired",
+            Kind::BaseRefNotFound => "gitBaseRefNotFound",
+            Kind::BaseUnavailable => "gitBaseUnavailable",
+            Kind::NoMergeBase => "gitNoMergeBase",
+            Kind::CommitNotFound => "gitCommitNotFound",
+            Kind::DiffParseFailed => "diffParseFailed",
+        };
+        let translated = Self::new(kind, error.message).recoverable(true);
+        match error.path {
+            Some(path) => translated.with_path(path),
+            None => translated,
+        }
+    }
+}
+
 impl std::error::Error for CoreError {}
+
+/// A storage failure as the exit report Core sends before it stops, with its
+/// unfiltered detail (see `StorageError::into_parts`).
+pub(crate) fn storage_exit_error(
+    error: crate::storage::StorageError,
+) -> ottam_protocol::CoreExitError {
+    let (kind, message, details) = error.into_parts();
+    ottam_protocol::CoreExitError {
+        kind: kind.into(),
+        message,
+        details,
+    }
+}
 
 impl From<crate::storage::StorageError> for CoreError {
     fn from(error: crate::storage::StorageError) -> Self {

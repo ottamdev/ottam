@@ -46,6 +46,7 @@ mod named_agents;
 mod outbound;
 mod request_params;
 mod responses;
+mod runtime_store;
 mod storage_cache;
 mod text;
 mod transport;
@@ -95,20 +96,26 @@ pub fn serve_stdio() -> Result<(), ottam_protocol::CoreExitError> {
 }
 
 async fn serve_stdio_async() -> Result<(), ottam_protocol::CoreExitError> {
-    let database = tokio::task::spawn_blocking(Database::open_from_environment)
+    // The one place Core resolves its home; everything else is handed it.
+    let home = crate::home::ottam_home().map_err(|_| ottam_protocol::CoreExitError {
+        kind: crate::home::HomeUnset::KIND.into(),
+        message: crate::home::HomeUnset::MESSAGE.into(),
+        details: None,
+    })?;
+    let database = tokio::task::spawn_blocking(move || Database::open(home))
         .await
         .map_err(|error| {
             ottam_protocol::CoreExitError::server(format!(
                 "database startup task failed: {error}"
             ))
         })?
-        .map_err(crate::storage::StorageError::into_core_exit_error)?;
+        .map_err(crate::core_error::storage_exit_error)?;
     let primary_sources = database
         .run("project.preloadPrimarySources", |connection| {
             ProjectRepository::all_active_primary_sources(connection)
         })
         .await
-        .map_err(crate::storage::StorageError::into_core_exit_error)?;
+        .map_err(crate::core_error::storage_exit_error)?;
     // Startup recovery: runs left non-terminal by a previous core process fail
     // with a typed `coreRestarted` error, and inputs caught mid-send surface as
     // deliveryUnknown for the user to resolve. Never auto-retried.
@@ -120,7 +127,7 @@ async fn serve_stdio_async() -> Result<(), ottam_protocol::CoreExitError> {
             )
         })
         .await
-        .map_err(crate::storage::StorageError::into_core_exit_error)?;
+        .map_err(crate::core_error::storage_exit_error)?;
     if recovered.failed_runs > 0 || recovered.ambiguous_inputs > 0 {
         tracing::info!(
             failed_runs = recovered.failed_runs,
@@ -312,13 +319,11 @@ impl AgentServer {
                 .as_ref()
                 .expect("client link installed")
                 .clone(),
+            self.database.home(),
         ));
         let instances = self
             .database
-            .run(
-                "agent.instances.load",
-                crate::storage::repositories::AgentInstanceRepository::list,
-            )
+            .run("agent.instances.load", agents::instance_records::list)
             .await
             .map_err(|error| error.to_string())?;
         self.agent_bridge

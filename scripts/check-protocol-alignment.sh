@@ -5,7 +5,7 @@
 #   2. App build: the real consumer compiles against the generated public API.
 #   3. Swift fixture gate: the generated Swift types decode and round-trip the
 #      Rust fixtures, and talk JSONL to a real debug core.
-#   4. App unit tests: the pure logic targets that build on those types.
+#   4. Swift unit tests: the app package, and shared/ on this Mac.
 # Fails whenever either side changes without running:
 #   cargo run --manifest-path backend/Cargo.toml -p ottam-protocol --bin generate-protocol-artifacts
 # Narrower than test-rust-core.sh: no clippy and no workspace tests.
@@ -19,8 +19,8 @@ for argument in "$@"; do
     *) echo "Usage: scripts/check-protocol-alignment.sh [--skip-protocol-tests]" >&2; exit 64 ;;
   esac
 done
-# One Xcode toolchain and one scratch path for every Swift command, shared
-# with test-app.sh.
+# One Xcode toolchain for every Swift command, and one scratch path for the app
+# package, shared with test-app.sh.
 source scripts/lib/xcode-developer-dir.sh
 scratch=.build/swift-tests
 if (( protocol_tests )); then
@@ -32,3 +32,4 @@ OTTAM_BACKEND_CLIENT_INTEGRATION_CORE="$PWD/backend/target/debug/ottam-core" \
 OTTAM_REPO_ROOT="$PWD" \
   swift run --package-path app --scratch-path "$scratch" -Xswiftc -warnings-as-errors --quiet OttamBackendClientTests
 ./scripts/test-app.sh
+./scripts/test-shared.sh --mac

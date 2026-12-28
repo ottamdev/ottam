@@ -145,21 +145,49 @@ async fn payload_terminal_chunks_append_and_survive_local_reload() {
     );
 }
 
-/// Both pinned adapters' recorded tool calls, decoded by the SDK as core
-/// receives them. AIR sends each fact once: the command's bytes only as a
-/// terminal chunk, and Claude's edit only as a diff block.
+/// codex-acp's recovery when its streamed chunks fall short of a command's
+/// output: the completion carries the whole output as a text block and no
+/// terminal chunk. It replaces the partial chunks rather than adding to them.
+#[tokio::test]
+async fn payload_codex_recovered_output_replaces_short_terminal_chunks() {
+    let (_home, chat, conversation, run) = fixture().await;
+    update(&chat, &conversation, &run, json!({"toolCallId":"shell","kind":"execute","status":"in_progress","_meta":{"terminal_output":{"terminal_id":"shell","data":"line 1\n"}}})).await;
+    update(&chat, &conversation, &run, json!({"toolCallId":"shell","status":"completed","content":[{"type":"content","content":{"type":"text","text":"line 1\nline 2\n"}}],"_meta":{"terminal_exit":{"terminal_id":"shell","exit_code":0,"signal":null}}})).await;
+    chat.transcript_coordinator.drain().await;
+    let saved = items(&chat, &conversation).await;
+    let tool = saved.iter().find_map(|i| i.tool.as_ref()).unwrap();
+    assert_eq!(tool.exit_code, Some(0));
+    assert_eq!(tool.payloads.len(), 1);
+    let response = read(&chat, &conversation, &tool.payloads[0], 0).await;
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(response.data)
+            .unwrap(),
+        b"line 1\nline 2\n"
+    );
+}
+
+/// The AIR adapters' and Oh-My-Pi's recorded tool calls, decoded by the SDK
+/// as core receives them. AIR sends each fact once: the command's bytes only
+/// as a terminal chunk, and Claude's edit only as a diff block. Oh-My-Pi's
+/// completion references the terminal and carries a `rawOutput` result
+/// envelope, which must not replace the streamed bytes.
 #[tokio::test]
 async fn payload_recorded_air_tool_calls_keep_terminal_bytes_and_diffs() {
     use agent_client_protocol::v1::schema::{SessionNotification, SessionUpdate};
     // Claude 0.94 and later drop the command's trailing newline.
     for (recording, listed) in [
         (
-            include_str!("../../../agent/fixtures/codex-acp-2.16.1.json"),
+            include_str!("../../../agent/fixtures/codex-acp-2.18.0.json"),
             &b"README.md\nnotes.txt\nsrc\nhello-from-shell\n"[..],
         ),
         (
-            include_str!("../../../agent/fixtures/claude-agent-acp-0.118.1.json"),
+            include_str!("../../../agent/fixtures/claude-agent-acp-0.119.2.json"),
             &b"notes.txt\nREADME.md\nsrc\nhello-from-shell"[..],
+        ),
+        (
+            include_str!("../../../agent/fixtures/omp-19.8.14.json"),
+            &b"README.md\nnotes.txt\nsrc\nhello-from-shell\n"[..],
         ),
     ] {
         let (_home, chat, conversation, run) = fixture().await;
@@ -501,8 +529,7 @@ async fn payload_blocked_io_leaves_database_available_and_deletion_drains_writer
     );
     release.send(()).unwrap();
     deletion.await.unwrap();
-    let mut maintenance =
-        crate::storage::payload::maintenance::Maintenance::open(&chat.home).unwrap();
+    let mut maintenance = chat.database.payload_maintenance().unwrap();
     assert!(maintenance.candidates(0).unwrap().is_empty());
 }
 

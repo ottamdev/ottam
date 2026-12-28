@@ -17,13 +17,14 @@ use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::{AgentServer, ConnectionId};
 use crate::core_error::CoreError;
-use crate::git;
+use crate::git::run_blocking;
 use crate::storage::database::recorded_transaction;
 use crate::storage::models::{
     ConversationId, ManagedWorktree, ProjectId, ProjectSourceId, WorkspaceId,
 };
 use crate::storage::repositories::{ProjectRepository, ReleasedWorktree, WorkspaceRepository};
 use crate::storage::{worktrees_root, Database, StorageError};
+use ottam_git::git;
 use ottam_protocol::{
     ConversationCreateParams, ConversationID, ConversationListChangedParams, ProjectSourceID,
     ProtocolNotification, ProtocolRequest, RequestID, WorkingRootSelection, WorkspaceID,
@@ -47,6 +48,17 @@ const BRANCH_WORDS: usize = 4;
 const BRANCH_WORDS_MAX_CHARS: usize = 32;
 /// Tries at a free branch and directory name before giving up.
 const NAME_ATTEMPTS: usize = 8;
+
+/// Branches Core makes for its worktrees, `ottam/<name>`. Pickers list them
+/// after the user's own.
+pub(super) const MANAGED_BRANCH_PREFIX: &str = "ottam/";
+
+/// Where removal keeps a worktree's unbranched commits: `ottam/<name>` keeps
+/// them under `refs/ottam/removed/<name>`.
+fn recovery_ref(branch: &str) -> String {
+    let name = branch.strip_prefix(MANAGED_BRANCH_PREFIX).unwrap_or(branch);
+    format!("refs/ottam/removed/{name}")
+}
 
 /// A checkout Core made and has not recorded yet.
 pub(super) struct CreatedCheckout {
@@ -154,7 +166,7 @@ pub(super) fn create_checkout(
     .recoverable(true));
     for _ in 0..NAME_ATTEMPTS {
         let name = format!("{words}-{}", random_suffix());
-        let branch = format!("ottam/{name}");
+        let branch = format!("{MANAGED_BRANCH_PREFIX}{name}");
         let path = project_dir.join(&name);
         if taken.0.iter().any(|held| Path::new(held) == path)
             || taken.1.contains(&branch)
@@ -198,7 +210,7 @@ pub(super) fn create_checkout(
             }
             Err(error) => {
                 let _ = std::fs::remove_dir(&path);
-                outcome = Err(error);
+                outcome = Err(error.into());
                 break;
             }
         }
@@ -209,7 +221,7 @@ pub(super) fn create_checkout(
                 // what exists now is its own: a failing post-checkout hook or
                 // the timeout leaves the checkout registered.
                 discard_checkout(&created);
-                Err(error)
+                Err(error.into())
             }
         };
         break;
@@ -226,14 +238,16 @@ pub(super) fn discard_checkout(created: &CreatedCheckout) {
             tracing::warn!(%error, "an unrecorded worktree was not removed");
         }
     }
-    if let Err(error) = git::worktree_prune(&created.primary_path) {
+    if let Err(error) = git::worktree_prune(&created.primary_path).map_err(CoreError::from) {
         tracing::warn!(kind = error.kind, "git worktree prune failed");
     }
     if let Err(error) = git::delete_branch_if_unchanged(
         &created.primary_path,
         &created.worktree.branch,
         &created.worktree.base_commit,
-    ) {
+    )
+    .map_err(CoreError::from)
+    {
         tracing::warn!(kind = error.kind, "an unrecorded worktree's branch was not deleted");
     }
 }
@@ -310,7 +324,9 @@ pub(super) fn remove_checkout(
                 &released.source.canonical_path,
                 &released.worktree.branch,
                 parent_path,
-            ) {
+            )
+            .map_err(CoreError::from)
+            {
                 Ok((lock, true)) => Some(lock),
                 Ok((_, false)) => {
                     removal.message = Some(
@@ -327,7 +343,10 @@ pub(super) fn remove_checkout(
                 }
             }
         } else if primary.is_some() && path.join(".git").exists() {
-            match git::keep_unbranched_head(&released.source.canonical_path, &released.worktree.branch) {
+            let reference = recovery_ref(&released.worktree.branch);
+            match git::keep_unbranched_head(&released.source.canonical_path, &reference)
+                .map_err(CoreError::from)
+            {
                 Ok((lock, kept)) => {
                     kept_ref = kept;
                     Some(lock)
@@ -346,7 +365,7 @@ pub(super) fn remove_checkout(
             None
         };
         if let (true, Some(primary)) = (checked, primary) {
-            if let Err(error) = git::worktree_remove_clean(primary, &path) {
+            if let Err(error) = git::worktree_remove_clean(primary, &path).map_err(CoreError::from) {
                 tracing::info!(kind = error.kind, "git kept a worktree a parent asked to remove");
                 removal.message = Some(checked_refusal(&error.message));
                 return (removal, false);
@@ -354,6 +373,7 @@ pub(super) fn remove_checkout(
         }
         let removed_by_git = checked || primary.is_some_and(|primary| {
             git::worktree_remove(primary, &path)
+                .map_err(CoreError::from)
                 .inspect_err(|error| {
                     tracing::warn!(kind = error.kind, "git worktree remove failed; deleting the folder")
                 })
@@ -379,7 +399,7 @@ pub(super) fn remove_checkout(
         removal.message = Some("The project's checkout is gone, so its branch was left alone.".into());
         return (removal, false);
     };
-    if let Err(error) = git::worktree_prune(primary) {
+    if let Err(error) = git::worktree_prune(primary).map_err(CoreError::from) {
         // Its stale registration still holds the branch checked out, so the
         // removal stays owed rather than settling with the branch kept.
         tracing::warn!(kind = error.kind, "git worktree prune failed");
@@ -394,7 +414,9 @@ pub(super) fn remove_checkout(
         primary,
         &released.worktree.branch,
         &released.worktree.base_commit,
-    ) {
+    )
+    .map_err(CoreError::from)
+    {
         Ok(kept) => removal.branch_kept = kept,
         Err(error) => {
             tracing::warn!(kind = error.kind, "a worktree branch was not checked");
@@ -473,7 +495,7 @@ pub(super) async fn reconcile_on_launch(database: &Database) {
         }
     };
     let home = database.home().to_path_buf();
-    let scanned = git::run_blocking("worktreeLaunchScan", move || Ok(scan_on_launch(&home, &sources))).await;
+    let scanned = run_blocking("worktreeLaunchScan", move || Ok(scan_on_launch(&home, &sources))).await;
     let Ok((missing, unrecorded)) = scanned else {
         return;
     };
@@ -506,7 +528,7 @@ pub(super) async fn reconcile_on_launch(database: &Database) {
             }
         };
         tracing::info!("archived a worktree whose folder was gone");
-        let _ = git::run_blocking("worktreeLaunchBranch", move || {
+        let _ = run_blocking("worktreeLaunchBranch", move || {
             delete_unchanged_branch(&released);
             Ok(())
         })
@@ -524,12 +546,13 @@ fn delete_unchanged_branch(released: &ReleasedWorktree) {
     else {
         return;
     };
-    if let Err(error) = git::worktree_prune(primary) {
+    if let Err(error) = git::worktree_prune(primary).map_err(CoreError::from) {
         tracing::warn!(kind = error.kind, "git worktree prune failed");
         return;
     }
     if let Err(error) =
         git::delete_branch_if_unchanged(primary, &released.worktree.branch, &released.worktree.base_commit)
+            .map_err(CoreError::from)
     {
         tracing::warn!(kind = error.kind, "a gone worktree's branch was not checked");
     }
@@ -605,7 +628,7 @@ pub(super) async fn retry_owed_removals(database: Database) {
             continue;
         }
         let home = home.clone();
-        let removal = git::run_blocking("worktreeRemove", move || {
+        let removal = run_blocking("worktreeRemove", move || {
             Ok(remove_checkout(&home, &released, RemovalMode::Confirmed))
         })
         .await;
@@ -648,7 +671,7 @@ async fn remove_released(
     released: Vec<ReleasedWorktree>,
 ) -> Vec<WorktreeRemoval> {
     let owed = released.clone();
-    let removals = git::run_blocking("worktreeRemove", move || {
+    let removals = run_blocking("worktreeRemove", move || {
         Ok(released
             .iter()
             .map(|released| remove_checkout(&home, released, RemovalMode::Confirmed))
@@ -737,6 +760,8 @@ pub(in crate::server) enum WorktreeCommand {
         released: Box<ReleasedWorktree>,
         removal: WorktreeRemoval,
         settled: bool,
+        /// [`SoleRemoval::mark`], dropped once this is settled.
+        mark: Box<dyn RemovalMark>,
         reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
     },
 }
@@ -748,6 +773,19 @@ pub(in crate::server) struct SoleRemoval {
     pub source_id: ProjectSourceId,
     pub conversation: ConversationId,
     pub parent_path: String,
+    /// What the caller keeps in place while the removal runs, as
+    /// delegation's folder mark: dropped once the removal is settled, or
+    /// refused or abandoned before Git starts, whether or not the caller
+    /// still waits.
+    pub mark: Box<dyn RemovalMark>,
+}
+
+/// Delegation's folder mark, carried with a parent's removal
+/// ([`SoleRemoval::mark`]).
+pub(in crate::server) trait RemovalMark: Send {
+    /// Git removed the folder; called before the mark drops, so it can tell
+    /// a removal that kept the folder from one that did not.
+    fn folder_removed(&mut self);
 }
 
 /// Worktrees for work that runs beside the dispatcher, as delegation does.
@@ -796,7 +834,7 @@ impl WorktreeHost {
             taken,
         } = checkout_inputs(&self.database, workspace_id, project_id).await?;
         let home = self.database.home().to_path_buf();
-        let created = git::run_blocking("worktreeAdd", move || {
+        let created = run_blocking("worktreeAdd", move || {
             create_checkout(
                 &home,
                 &project_name,
@@ -815,7 +853,7 @@ impl WorktreeHost {
 
     /// Undo a checkout whose conversation was never recorded.
     pub(in crate::server) async fn discard(&self, held: HeldCheckout) {
-        let _ = git::run_blocking("worktreeDiscard", move || {
+        let _ = run_blocking("worktreeDiscard", move || {
             discard_checkout(&held.created);
             Ok(())
         })
@@ -919,7 +957,7 @@ impl AgentServer {
         let spawned = lane.spawn(origin, async move {
             let message = params.message.as_ref().map(|message| message.body.clone());
             let base_ref = params.worktree_base_ref.clone();
-            let created = git::run_blocking("worktreeAdd", move || {
+            let created = run_blocking("worktreeAdd", move || {
                 create_checkout(
                     &home,
                     &project_name,
@@ -963,7 +1001,7 @@ impl AgentServer {
                 }
                 Err(error) => {
                     tracing::warn!(kind = error.kind, "worktree conversation was not recorded");
-                    let _ = git::run_blocking("worktreeDiscard", move || {
+                    let _ = run_blocking("worktreeDiscard", move || {
                         discard_checkout(&created);
                         Ok(())
                     })
@@ -1099,11 +1137,18 @@ impl AgentServer {
                 released,
                 removal,
                 settled,
+                mut mark,
                 reply,
             } => {
+                if removal.removed {
+                    mark.folder_removed();
+                }
                 let result = self
                     .finish_sole_removal(&workspace_id, *released, removal, settled)
                     .await;
+                // Settled: the folder is archived or kept. Gone before the
+                // caller hears, so its answer finds nothing marked.
+                drop(mark);
                 let _ = reply.send(result);
             }
         }
@@ -1165,7 +1210,9 @@ impl AgentServer {
             source_id,
             conversation,
             parent_path,
+            mark,
         } = request;
+        // A refusal below drops `mark` with this frame, before Git starts.
         let refuse = |error: CoreError, reply| Err(Box::new((error, reply)));
         // A slot first, so a busy lane refuses before anything is checked.
         let Some(Ok(permit)) = self.worktree_lane.as_ref().map(|lane| lane.try_admit()) else {
@@ -1216,7 +1263,7 @@ impl AgentServer {
         let home = self.database.home().to_path_buf();
         lane.spawn_admitted_quiet(permit, async move {
             let checking = released.clone();
-            let (removal, settled) = git::run_blocking("worktreeRemove", move || {
+            let (removal, settled) = run_blocking("worktreeRemove", move || {
                 let mode = RemovalMode::Checked {
                     parent_path: &parent_path,
                 };
@@ -1224,13 +1271,14 @@ impl AgentServer {
             })
             .await
             .unwrap_or_else(|error| (owed_removal(&released, &error.message), false));
-            // A dispatcher gone drops the reply; the parent hears Ottam is
-            // shutting down.
+            // A dispatcher gone drops the reply, and the mark with the
+            // command; the parent hears Ottam is shutting down.
             let _ = commands.send(WorktreeCommand::FinishSole {
                 workspace_id,
                 released: Box::new(released),
                 removal,
                 settled,
+                mark,
                 reply,
             });
         });
@@ -1327,8 +1375,9 @@ impl AgentServer {
         let spawned = deferred.spawn(origin, async move {
             let status_path = path.clone();
             let status_worktree = worktree.clone();
-            match git::run_blocking("worktreeStatus", move || {
+            match run_blocking("worktreeStatus", move || {
                 git::worktree_changes(&status_path, &status_worktree.branch, &status_worktree.base_commit)
+                    .map_err(CoreError::from)
             })
             .await
             {
@@ -1438,8 +1487,8 @@ impl AgentServer {
         };
         let id = request.id.clone();
         let spawned = deferred.spawn(origin, async move {
-            match git::run_blocking("worktreeBaseBranches", move || {
-                git::worktree_base_branches(&primary_path)
+            match run_blocking("worktreeBaseBranches", move || {
+                git::worktree_base_branches(&primary_path, MANAGED_BRANCH_PREFIX).map_err(CoreError::from)
             })
             .await
             {
