@@ -12634,6 +12634,34 @@ async fn shutdown_finishes_a_parents_removal_in_flight() {
     fixture.harness.bridge.shutdown().await;
 }
 
+/// Work that outlasts the settle does not hold up shutdown past its
+/// deadline, and the lane is closed to new work all the same, even once
+/// that work lets go of its slot.
+#[tokio::test]
+async fn a_settle_that_times_out_still_closes_the_lane() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let stuck = fixture
+        .server
+        .worktree_lane
+        .as_ref()
+        .expect("a worktree lane")
+        .try_admit()
+        .expect("a free slot");
+    let started = std::time::Instant::now();
+    fixture
+        .server
+        .settle_worktree_work(&mut fixture.commands)
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    drop(stuck);
+    let error = fixture
+        .delegate("Late work", true)
+        .await
+        .expect_err("the lane is closed");
+    assert!(error.contains("busy creating or removing"), "{error}");
+    fixture.harness.bridge.shutdown().await;
+}
+
 /// Continue on a child whose worktree is being removed is refused, so no
 /// run starts in a folder Git is removing.
 #[tokio::test]

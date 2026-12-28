@@ -1173,7 +1173,7 @@ impl AgentServer {
         if !lane.is_idle() {
             tracing::info!("waiting for worktree work before shutting down");
         }
-        let settled = tokio::time::timeout(WORKTREE_SETTLE_TIMEOUT, async {
+        let work = async {
             let idle = lane.acquire_all();
             tokio::pin!(idle);
             let held = loop {
@@ -1188,9 +1188,11 @@ impl AgentServer {
                 self.handle_worktree_command(command).await;
             }
             held
-        })
-        .await;
-        // Closed before the held slots go, so nothing slips in between.
+        };
+        tokio::pin!(work);
+        let settled = tokio::time::timeout(WORKTREE_SETTLE_TIMEOUT, &mut work).await;
+        // Closed while `work` still holds every slot it took, timed out or
+        // not, so none is free between letting go and closing.
         lane.close();
         if settled.is_err() {
             tracing::warn!("worktree work was still running at shutdown");
