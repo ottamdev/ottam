@@ -713,7 +713,7 @@ pub(super) async fn record_lost(tasks: Vec<LostTask>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::Database;
+    use ottam_storage::Database;
     use serde_json::json;
 
     const KEY: (&str, &str) = ("codex", "session");

@@ -1,0 +1,48 @@
+[package]
+name = "ottam-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Keeps the test seams in an optimized build (see `build.rs`); debug builds
+# always have them. Core's `test-seams` feature turns this on; a release
+# bundle never does.
+test-seams = []
+# The in-memory harness and test fixtures for Core's unit tests. Only
+# dev-dependencies enable it; a release core never links it.
+test-support = []
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+hex = "0.4"
+libc = "0.2"
+ottam-protocol = { path = "../ottam-protocol" }
+# Downloads of the managed runtime, adapter packages, and binary agents. The
+# same version and features as Core's, so both resolve to one copy:
+# `default-tls` is native-tls, which on macOS is Security.framework, so
+# downloads trust the system keychain and the build stays plain `cargo`;
+# `macos-system-configuration` picks up the system proxy settings. No
+# `stream` feature — `Response::chunk` covers streaming.
+reqwest = { version = "0.12", default-features = false, features = [
+    "charset",
+    "default-tls",
+    "http2",
+    "json",
+    "macos-system-configuration",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "net", "fs", "process"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+toml = "0.9"
+tracing = "0.1"
+uuid = { version = "=1.26.0", features = ["v7"] }
+
+[dev-dependencies]
+tempfile = "3"
+# `start_paused` — the sign-in reveal and lifetime timers are minutes long, so
+# the flow tests run them on Tokio's clock rather than the wall.
+tokio = { version = "1", features = ["test-util"] }

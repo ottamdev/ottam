@@ -783,21 +783,18 @@ pub fn compatibility(
         .collect()
 }
 
-/// An ACP surface's key in the harness-neutral report is its wire name.
+/// An ACP surface's key in the harness-neutral report is its wire name, so
+/// `(AcpFeature, bool)` pairs collect into a `ProviderFeatures`.
 impl From<AcpFeature> for String {
     fn from(feature: AcpFeature) -> Self {
         feature.wire_name()
     }
 }
 
-/// The ACP surfaces are this provider's names in the harness-neutral report.
-impl FromIterator<(AcpFeature, bool)> for ProviderFeatures {
-    fn from_iter<I: IntoIterator<Item = (AcpFeature, bool)>>(entries: I) -> Self {
-        entries
-            .into_iter()
-            .map(|(feature, advertised)| (feature.wire_name(), advertised))
-            .collect()
-    }
+/// The names the model catalog keeps in `agentAdvertises`: the ACP surfaces
+/// this build knows, the only names an older build reads back there.
+pub fn is_acp_feature_name(name: &str) -> bool {
+    AcpFeature::from_wire_name(name).is_some()
 }
 
 pub(super) fn client_supports(feature: AcpFeature) -> bool {
@@ -909,6 +906,25 @@ pub(super) fn advertised_features(
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    /// agy advertises `auth.logout`, but Ottam never sends it: its Google
+    /// login is shared by every managed profile and the user's own CLI, so
+    /// signing a profile out would sign the CLI out.
+    #[test]
+    fn auth_logout_is_never_sent() {
+        assert!(CLIENT_FEATURES.contains(&(AcpFeature::AuthLogout, ClientSupport::Unsupported)));
+    }
+
+    /// The model catalog keeps exactly the ACP surfaces in `agentAdvertises`,
+    /// the only names an older build reads back there.
+    #[test]
+    fn catalog_vocabulary_is_the_acp_surfaces() {
+        for feature in AcpFeature::ALL {
+            assert!(is_acp_feature_name(&feature.wire_name()), "{feature:?}");
+        }
+        assert!(!is_acp_feature_name("native.checkpoint"));
+        assert!(!is_acp_feature_name(""));
+    }
 
     #[test]
     fn client_features_table_has_one_row_per_feature() {

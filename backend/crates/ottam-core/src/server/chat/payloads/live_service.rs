@@ -1,6 +1,6 @@
 //! Live descriptors and publication leases; byte queues belong exclusively to Worker.
 use super::*;
-use crate::storage::payload::{self, worker::OutputId, Reader, RevisionKey};
+use ottam_storage::payload::{self, worker::OutputId, Reader, RevisionKey};
 use std::time::Duration;
 
 #[derive(Clone, Hash, PartialEq, Eq)]

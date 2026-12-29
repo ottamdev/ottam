@@ -1,6 +1,7 @@
 use super::engines::{engine_auth_method, harness_engine};
 use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
+use super::runtime_store::WorkspaceRuntimeStore;
 use super::*;
 use crate::agent::AdapterLifecycleState;
 use crate::core_error::CoreError;
@@ -8,12 +9,11 @@ use ottam_git::diff::{
     load_git_branches, load_git_diff_snapshot, load_git_log, DiffTarget, SourceBase,
 };
 use ottam_git::git::{canonical_git_root, run_git};
-use crate::storage::repositories::{
+use ottam_protocol::*;
+use ottam_storage::repositories::{
     CoreSettingsRepository, ProjectRepository, WorkspaceRepository,
     ALWAYS_ALLOW_TOOL_ACTIONS_DEFAULT,
 };
-use super::runtime_store::WorkspaceRuntimeStore;
-use ottam_protocol::*;
 use serde_json::Value;
 use std::path::Path;
 
@@ -152,7 +152,7 @@ impl AgentServer {
                             project_source_id: source_id,
                             project_id,
                             kind: match opened.source.kind {
-                                crate::storage::models::ProjectSourceKind::LocalGit => {
+                                ottam_storage::models::ProjectSourceKind::LocalGit => {
                                     ProjectSourceKind::LocalGit
                                 }
                             },
@@ -201,7 +201,7 @@ impl AgentServer {
         match database
             .run("projectSource.resolve", move |connection| {
                 let source_id =
-                    crate::storage::models::ProjectSourceId::try_from(source_id_for_query)?;
+                    ottam_storage::models::ProjectSourceId::try_from(source_id_for_query)?;
                 ProjectRepository::get_opened_by_source_id(connection, &source_id)
             })
             .await
@@ -241,7 +241,7 @@ impl AgentServer {
         let source_id = project_source_id.0.clone();
         self.database
             .run("projectSource.base", move |connection| {
-                let source_id = crate::storage::models::ProjectSourceId::try_from(source_id)?;
+                let source_id = ottam_storage::models::ProjectSourceId::try_from(source_id)?;
                 let source = ProjectRepository::get_source(connection, &source_id)?;
                 Ok(source
                     .worktree
@@ -1038,7 +1038,7 @@ impl AgentServer {
             let removed = self
                 .database
                 .run("agent.removed", move |connection| {
-                    crate::storage::repositories::AgentInstanceRepository::is_deleted(
+                    ottam_storage::repositories::AgentInstanceRepository::is_deleted(
                         connection, &id,
                     )
                 })

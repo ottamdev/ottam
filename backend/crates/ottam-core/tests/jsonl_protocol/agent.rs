@@ -251,10 +251,10 @@ fn shared_home_shutdown_and_cancel_remain_observable_over_jsonl() {
     // Represent models learned during a prior real session. A shared home's
     // recheck only re-reads sign-in itself (the catalog probe it may start is
     // gated off here), so it must retain them.
-    use ottam_core::agent::{AgentId, AgentRegistry, ModelCatalogService};
+    use ottam_core::agent::{unattended_registry, AgentId, ModelCatalogService};
     let catalog_path = ottam_home.path().join("model-catalog.json");
     let id = AgentId::new(cli.clone());
-    let package = AgentRegistry::default()
+    let package = unattended_registry()
         .definition(&AgentId::new("claude"))
         .unwrap()
         .adapter

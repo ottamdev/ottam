@@ -10,8 +10,8 @@
 
 use super::catalog_probe;
 use super::registry::AgentRegistry;
-use super::{AcpFeature, ProviderFeatures};
-use crate::agent::{
+use super::ProviderFeatures;
+use crate::{
     AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentId, AgentModelOption,
     AgentModelSelects, AgentSessionSelects, HarnessAuthState, HarnessError, HarnessErrorKind,
 };
@@ -181,6 +181,7 @@ pub struct ModelCatalogService {
     /// with that adapter's generation, keyed by agent id. In memory only: a
     /// restarted Core has no running adapter left to repeat it.
     superseded_live_models: Mutex<BTreeMap<String, (u64, Vec<AgentModelOption>)>>,
+    persisted_feature_names: PersistedFeatureNames,
 }
 
 /// An entry's live provenance, held while a refresh's probe runs.
@@ -191,13 +192,13 @@ struct LiveProvenance {
 }
 
 /// Each caller owns its fence, including cancellation while waiting for a probe.
-pub(crate) struct CatalogDeleteFence<'a> {
+pub struct CatalogDeleteFence<'a> {
     catalog: &'a ModelCatalogService,
     agent_id: AgentId,
 }
 
 impl CatalogDeleteFence<'_> {
-    pub(crate) async fn wait(&self) {
+    pub async fn wait(&self) {
         let waiter = self
             .catalog
             .in_flight
@@ -234,21 +235,41 @@ impl CatalogEntry {
     }
 }
 
-/// Splits a report into the ACP surface names `agentAdvertises` has always
-/// held and everything else.
-fn split_persisted_features(features: ProviderFeatures) -> (ProviderFeatures, ProviderFeatures) {
-    let (acp, other): (Vec<_>, Vec<_>) = features
+/// Whether a feature name belongs in a persisted entry's `agentAdvertises`:
+/// the names an older build reads back there. Core passes its provider's
+/// vocabulary; every other name is kept in `otherFeatures`.
+pub type PersistedFeatureNames = fn(&str) -> bool;
+
+/// Splits a report into the names `agentAdvertises` has always held and
+/// everything else.
+fn split_persisted_features(
+    features: ProviderFeatures,
+    persisted_names: PersistedFeatureNames,
+) -> (ProviderFeatures, ProviderFeatures) {
+    let (known, other): (Vec<_>, Vec<_>) = features
         .iter()
         .map(|(name, advertised)| (name.to_string(), advertised))
-        .partition(|(name, _)| AcpFeature::from_wire_name(name).is_some());
-    (acp.into_iter().collect(), other.into_iter().collect())
+        .partition(|(name, _)| persisted_names(name));
+    (known.into_iter().collect(), other.into_iter().collect())
 }
 
 impl ModelCatalogService {
     /// Load the catalog persisted under the Ottam home Core resolved. No
     /// home, or an unreadable one, degrades to an in-memory-only catalog.
-    pub fn load_default(app_home: Option<&std::path::Path>) -> Self {
+    /// `persisted_names` picks the feature names `agentAdvertises` holds.
+    pub fn load_default(
+        app_home: Option<&std::path::Path>,
+        persisted_names: PersistedFeatureNames,
+    ) -> Self {
         Self::load(app_home.map(|home| home.join(CATALOG_FILE_NAME)))
+            .with_persisted_feature_names(persisted_names)
+    }
+
+    /// Which feature names this catalog writes to `agentAdvertises`. A
+    /// catalog built without one keeps every name in `otherFeatures`.
+    fn with_persisted_feature_names(mut self, persisted_names: PersistedFeatureNames) -> Self {
+        self.persisted_feature_names = persisted_names;
+        self
     }
 
     pub fn load(path: Option<PathBuf>) -> Self {
@@ -271,6 +292,7 @@ impl ModelCatalogService {
             harness_slots: Mutex::new(BTreeMap::new()),
             deleting: Mutex::new(BTreeMap::new()),
             superseded_live_models: Mutex::new(BTreeMap::new()),
+            persisted_feature_names: |_| false,
         }
     }
 
@@ -366,7 +388,8 @@ impl ModelCatalogService {
                 .entries
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let (acp, other) = split_persisted_features(agent_advertises);
+            let (acp, other) =
+                split_persisted_features(agent_advertises, self.persisted_feature_names);
             match entries.get_mut(&agent_id.0) {
                 Some(existing)
                     if existing.agent_advertises.as_ref() == Some(&acp)
@@ -504,7 +527,7 @@ impl ModelCatalogService {
     /// Seed a new registry with the durable verdicts from the last successful
     /// probe. The registry ignores an observed `Unknown`; legacy entries have
     /// no value and are forced through a fresh probe by `needs_probe`.
-    pub(crate) fn restore_probed_auth(&self, registry: &AgentRegistry) {
+    pub fn restore_probed_auth(&self, registry: &AgentRegistry) {
         let entries = self
             .entries
             .lock()
@@ -541,7 +564,7 @@ impl ModelCatalogService {
     /// catalog. A live `session/new` is fresher than any probe: Claude's CLI,
     /// for one, refreshes its model list in the background, so a short-lived
     /// probe can capture an answer the next real session already contradicts.
-    pub(crate) fn record_live(&self, definition: &AgentDefinition, status: &AdapterStatus) {
+    pub fn record_live(&self, definition: &AgentDefinition, status: &AdapterStatus) {
         if status.lifecycle != AdapterLifecycleState::Ready {
             return;
         }
@@ -553,11 +576,7 @@ impl ModelCatalogService {
     /// so the snapshot's final lifecycle cannot invalidate that observation.
     /// Retained fields are omitted by the watcher; engine.list instead uses
     /// record_live so stopped snapshots cannot refresh their freshness clocks.
-    pub(crate) fn record_session_change(
-        &self,
-        definition: &AgentDefinition,
-        status: &AdapterStatus,
-    ) {
+    pub fn record_session_change(&self, definition: &AgentDefinition, status: &AdapterStatus) {
         if status.models.is_empty()
             && status.session_selects.is_none()
             && status.model_selects.is_empty()
@@ -863,7 +882,7 @@ impl ModelCatalogService {
 
     /// True when a probe was attempted (any outcome) within the backoff window,
     /// so a failed or empty probe isn't retried on every `engine.list` poll.
-    pub(crate) fn recently_attempted(&self, agent_id: &AgentId) -> bool {
+    pub fn recently_attempted(&self, agent_id: &AgentId) -> bool {
         self.last_attempt
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -885,7 +904,7 @@ impl ModelCatalogService {
     /// A successful sign-in invalidates the probe verdict captured while the
     /// agent was signed out. Clear it durably so a Core restart cannot restore
     /// `Missing`; the absent field also forces the next catalog probe.
-    pub(crate) fn forget_auth_state(&self, agent_id: &AgentId) {
+    pub fn forget_auth_state(&self, agent_id: &AgentId) {
         let changed = {
             let mut entries = self
                 .entries
@@ -905,7 +924,7 @@ impl ModelCatalogService {
     /// the providers it holds credentials for. A live session's models from
     /// before it would otherwise outrank the next probe for `CATALOG_TTL`, so
     /// drop the live provenance and let that probe's answer stand.
-    pub(crate) fn forget_live_observations(&self, agent_id: &AgentId) {
+    pub fn forget_live_observations(&self, agent_id: &AgentId) {
         self.take_live_observations(agent_id);
     }
 
@@ -975,7 +994,7 @@ impl ModelCatalogService {
 
     /// `status` without a model list a refresh has since replaced, so neither
     /// `record_live` nor the engine summary prefers it over the catalog.
-    pub(crate) fn without_superseded_models(
+    pub fn without_superseded_models(
         &self,
         agent_id: &AgentId,
         mut status: AdapterStatus,
@@ -997,7 +1016,7 @@ impl ModelCatalogService {
 
     /// Whether any probe ever recorded the agent signed in, whatever adapter
     /// pin recorded it.
-    pub(crate) fn recorded_signed_in(&self, agent_id: &AgentId) -> bool {
+    pub fn recorded_signed_in(&self, agent_id: &AgentId) -> bool {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1132,7 +1151,7 @@ impl ModelCatalogService {
     /// user may have just changed the agent outside Ottam, but honors the
     /// test gate. Like a sign-in, it drops live provenance, so the probe's
     /// answer replaces what an earlier session advertised.
-    pub(crate) fn reprobe_in_background(
+    pub fn reprobe_in_background(
         self: &Arc<Self>,
         registry: &Arc<AgentRegistry>,
         agent_id: &AgentId,
@@ -1156,7 +1175,7 @@ impl ModelCatalogService {
     /// spawned, so nothing reaches the network and the next prepare after
     /// the install probes at once. A probe that finds the agent signed out
     /// fails too: the list it left is the old one.
-    pub(crate) async fn refresh_now(
+    pub async fn refresh_now(
         self: &Arc<Self>,
         registry: &Arc<AgentRegistry>,
         agent_id: &AgentId,
@@ -1263,7 +1282,7 @@ impl ModelCatalogService {
     /// for background polling don't apply. If a probe for the agent is already
     /// in flight, joins it instead of starting a second one. A probe whose
     /// `session/new` failed still succeeds: what `initialize` said counts.
-    pub(crate) async fn probe_now(
+    pub async fn probe_now(
         self: &Arc<Self>,
         registry: &Arc<AgentRegistry>,
         agent_id: &AgentId,
@@ -1407,7 +1426,7 @@ impl ModelCatalogService {
         match catalog_probe::probe(registry, agent_id).await {
             Ok(probe) => {
                 tracing::info!(
-                    target: "ottam_core::agent",
+                    target: "ottam_agent",
                     agent_id = %agent_id,
                     model_count = probe.models.len(),
                     default_model_id = ?probe.default_model_id,
@@ -1435,7 +1454,7 @@ impl ModelCatalogService {
             }
             Err(error) => {
                 tracing::warn!(
-                    target: "ottam_core::agent",
+                    target: "ottam_agent",
                     agent_id = %agent_id,
                     error = %error,
                     "model catalog probe failed; keeping any cached catalog"
@@ -1445,7 +1464,7 @@ impl ModelCatalogService {
         }
     }
 
-    pub(crate) fn fence_delete(&self, agent_id: &AgentId) -> CatalogDeleteFence<'_> {
+    pub fn fence_delete(&self, agent_id: &AgentId) -> CatalogDeleteFence<'_> {
         *self
             .deleting
             .lock()
@@ -1493,7 +1512,7 @@ impl ModelCatalogService {
         let tmp = path.with_extension("json.tmp");
         if let Err(error) = std::fs::write(&tmp, &data) {
             tracing::warn!(
-                target: "ottam_core::agent",
+                target: "ottam_agent",
                 path = %tmp.display(),
                 error = %error,
                 "failed to write model catalog temp file"
@@ -1502,7 +1521,7 @@ impl ModelCatalogService {
         }
         if let Err(error) = std::fs::rename(&tmp, path) {
             tracing::warn!(
-                target: "ottam_core::agent",
+                target: "ottam_agent",
                 path = %path.display(),
                 error = %error,
                 "failed to persist model catalog"
@@ -1521,7 +1540,7 @@ fn background_probes_off() -> bool {
 /// The pinned `package@version` an npm-launched adapter runs, as recorded on a
 /// catalog entry. `None` for agents launched some other way (the in-process
 /// test agent), which then age out on the TTL alone.
-pub(crate) fn pinned_adapter_package(definition: &AgentDefinition) -> Option<String> {
+pub fn pinned_adapter_package(definition: &AgentDefinition) -> Option<String> {
     definition.adapter.as_ref().map(|package| package.spec())
 }
 
@@ -1716,7 +1735,7 @@ mod tests {
         assert_eq!(catalog.models_for(&agent_id), vec![option("sonnet-5")]);
 
         let mut live = AdapterStatus::stopped();
-        live.lifecycle = crate::agent::AdapterLifecycleState::Ready;
+        live.lifecycle = crate::AdapterLifecycleState::Ready;
         live.models = vec![option("sonnet-5"), option("sonnet-5-5")];
         live.default_model_id = Some("sonnet-5-5".to_string());
         live.capabilities.prompt_image = true;
@@ -1736,7 +1755,7 @@ mod tests {
 
     fn live_status(models: Vec<AgentModelOption>) -> AdapterStatus {
         let mut status = AdapterStatus::stopped();
-        status.lifecycle = crate::agent::AdapterLifecycleState::Ready;
+        status.lifecycle = crate::AdapterLifecycleState::Ready;
         status.default_model_id = models.first().map(|model| model.model_id.clone());
         status.models = models;
         status.session_selects = no_selects();
@@ -1791,7 +1810,7 @@ mod tests {
         let agent_id = &definition.agent_id;
         let catalog = ModelCatalogService::load(Some(path.clone()));
         let level = |id: &str| AgentModelSelects {
-            thought_levels: vec![crate::agent::AgentSelectOption {
+            thought_levels: vec![crate::AgentSelectOption {
                 id: id.into(),
                 display_name: id.into(),
                 ..Default::default()
@@ -1891,25 +1910,30 @@ mod tests {
         );
     }
 
+    /// Stands in for the vocabulary Core injects: the names an older build
+    /// reads back from `agentAdvertises`.
+    fn older_reader_names(name: &str) -> bool {
+        matches!(name, "loadSession" | "session.list" | "session.fork")
+    }
+
     #[test]
     fn another_providers_feature_names_do_not_break_an_older_catalog_reader() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("model-catalog.json");
         let agent_id = AgentId::new("claude");
-        let catalog = ModelCatalogService::load(Some(path.clone()));
-        let mut features: ProviderFeatures =
-            [(AcpFeature::LoadSession, true)].into_iter().collect();
+        let catalog = ModelCatalogService::load_default(Some(dir.path()), older_reader_names);
+        assert_eq!(catalog.path.as_deref(), Some(path.as_path()));
+        let mut features: ProviderFeatures = [("loadSession", true)].into_iter().collect();
         features.insert("native.checkpoint", true);
         catalog.record_advertised_features(&agent_id, features.clone());
 
-        // An older build reads the ACP field as ACP surfaces and ignores
-        // fields it does not know.
+        // An older build reads only its own names in `agentAdvertises` and
+        // ignores fields it does not know.
         let persisted: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let older: BTreeMap<AcpFeature, bool> =
-            serde_json::from_value(persisted["claude"]["agentAdvertises"].clone())
-                .expect("only ACP names in the ACP field");
-        assert_eq!(older, BTreeMap::from([(AcpFeature::LoadSession, true)]));
+        let older: BTreeMap<String, bool> =
+            serde_json::from_value(persisted["claude"]["agentAdvertises"].clone()).unwrap();
+        assert_eq!(older, BTreeMap::from([("loadSession".to_string(), true)]));
         assert_eq!(
             persisted["claude"]["otherFeatures"]["native.checkpoint"],
             true
@@ -1919,6 +1943,40 @@ mod tests {
         assert_eq!(
             reloaded.advertised_features_for(&agent_id, None),
             Some(features)
+        );
+    }
+
+    /// Loading never sorts names into fields: whatever either field holds,
+    /// known to this build or not, is reported back as persisted.
+    #[test]
+    fn unknown_persisted_feature_names_survive_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model-catalog.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "claude": {
+                    "models": [],
+                    "probedAtUnix": 1,
+                    "agentAdvertises": {"loadSession": true, "session.future": false},
+                    "otherFeatures": {"native.checkpoint": true, "loadSession": false}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let catalog = ModelCatalogService::load(Some(path.clone()))
+            .with_persisted_feature_names(older_reader_names);
+        let expected: ProviderFeatures = [
+            ("loadSession", false),
+            ("session.future", false),
+            ("native.checkpoint", true),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            catalog.advertised_features_for(&AgentId::new("claude"), None),
+            Some(expected)
         );
     }
 
@@ -2099,10 +2157,10 @@ mod tests {
         let catalog = ModelCatalogService::load(Some(path));
 
         for lifecycle in [
-            crate::agent::AdapterLifecycleState::Stopped,
-            crate::agent::AdapterLifecycleState::Starting,
-            crate::agent::AdapterLifecycleState::Stopping,
-            crate::agent::AdapterLifecycleState::Dead,
+            crate::AdapterLifecycleState::Stopped,
+            crate::AdapterLifecycleState::Starting,
+            crate::AdapterLifecycleState::Stopping,
+            crate::AdapterLifecycleState::Dead,
         ] {
             let mut stopped = live.clone();
             stopped.lifecycle = lifecycle;
@@ -2184,13 +2242,13 @@ mod tests {
         let catalog = ModelCatalogService::load(Some(path.clone()));
         let agent_id = AgentId::new("claude");
         let selects = AgentSessionSelects {
-            modes: vec![crate::agent::AgentSelectOption {
+            modes: vec![crate::AgentSelectOption {
                 id: "plan".to_string(),
                 display_name: "Plan".to_string(),
                 ..Default::default()
             }],
             default_mode_id: Some("plan".to_string()),
-            thought_levels: vec![crate::agent::AgentSelectOption {
+            thought_levels: vec![crate::AgentSelectOption {
                 id: "high".to_string(),
                 display_name: "High".to_string(),
                 ..Default::default()
@@ -2387,16 +2445,16 @@ mod tests {
     #[test]
     fn the_pinned_package_is_the_definitions_adapter_spec() {
         let definition = AgentDefinition {
-            launch: crate::agent::AgentLaunchSpec {
+            launch: crate::AgentLaunchSpec {
                 command: "npx".to_string(),
                 arguments: vec!["-y".to_string(), "pkg@1.2.3".to_string()],
                 environment: Vec::new(),
                 minimum_node_major: 18,
             },
-            adapter: Some(crate::agent::AdapterPackage {
+            adapter: Some(crate::AdapterPackage {
                 name: "pkg".to_string(),
                 version: "1.2.3".to_string(),
-                source: crate::agent::AdapterSource::Npm,
+                source: crate::AdapterSource::Npm,
             }),
             ..AgentDefinition::for_test("claude")
         };
@@ -2406,7 +2464,7 @@ mod tests {
         );
 
         let in_process = AgentDefinition {
-            launch: crate::agent::AgentLaunchSpec {
+            launch: crate::AgentLaunchSpec {
                 command: "in-process".to_string(),
                 arguments: Vec::new(),
                 ..definition.launch.clone()
@@ -2695,12 +2753,9 @@ mod tests {
             None
         );
 
-        let advertised: ProviderFeatures = [
-            (AcpFeature::LoadSession, true),
-            (AcpFeature::SessionList, false),
-        ]
-        .into_iter()
-        .collect();
+        let advertised: ProviderFeatures = [("loadSession", true), ("session.list", false)]
+            .into_iter()
+            .collect();
         catalog.record_advertised_features(&agent_id, advertised.clone());
         // An entry with only the advertised set still needs the rest probed.
         assert!(catalog.needs_probe(&agent_id, pin().as_deref()));
@@ -2793,13 +2848,13 @@ mod tests {
 
     mod probe_now {
         use super::*;
-        use crate::agent::AdapterFactory;
-        use crate::agent::{
+        use crate::AdapterFactory;
+        use crate::{
             AdapterStatus, AgentLaunchSpec, AgentRuntimeStatus, HarnessAdapter, HarnessFuture,
             HarnessPrompt, HarnessSessionId, HarnessSessionSummary, HarnessStopReason,
             HarnessUpdateReceiver, HarnessUpdateSender, SessionConfigRequest,
         };
-        use crate::agent::{ProbeCleanup, RuntimeProbe};
+        use crate::{ProbeCleanup, RuntimeProbe};
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::watch;
@@ -2985,7 +3040,7 @@ mod tests {
                 &self,
                 definition: AgentDefinition,
                 generation: u64,
-                _services: crate::agent::AdapterServices,
+                _services: crate::AdapterServices,
             ) -> Arc<dyn HarnessAdapter> {
                 self.created.fetch_add(1, Ordering::SeqCst);
                 self.log
@@ -3028,12 +3083,9 @@ mod tests {
         /// What the fake adapter's `initialize` "said"; the probe must carry
         /// it into the catalog unchanged.
         fn fake_advertised() -> ProviderFeatures {
-            [
-                (AcpFeature::LoadSession, true),
-                (AcpFeature::SessionFork, false),
-            ]
-            .into_iter()
-            .collect()
+            [("loadSession", true), ("session.fork", false)]
+                .into_iter()
+                .collect()
         }
 
         pub(super) fn definition() -> AgentDefinition {
@@ -3044,10 +3096,10 @@ mod tests {
                     environment: Vec::new(),
                     minimum_node_major: 20,
                 },
-                adapter: Some(crate::agent::AdapterPackage {
+                adapter: Some(crate::AdapterPackage {
                     name: "adapter".to_string(),
                     version: "1.0.0".to_string(),
-                    source: crate::agent::AdapterSource::Npm,
+                    source: crate::AdapterSource::Npm,
                 }),
                 ..AgentDefinition::for_test("claude")
             }
@@ -3074,11 +3126,11 @@ mod tests {
                 .collect();
             registry.load_instances(
                 ids.iter()
-                    .map(|id| crate::agent::AgentInstance {
+                    .map(|id| crate::AgentInstance {
                         id: id.clone(),
-                        harness_id: crate::agent::HarnessId("claude".into()),
+                        harness_id: crate::HarnessId("claude".into()),
                         label: id.0.clone(),
-                        home: crate::agent::HomeLayout::Managed,
+                        home: crate::HomeLayout::Managed,
                     })
                     .collect(),
             );
@@ -3144,9 +3196,7 @@ mod tests {
         #[tokio::test]
         async fn a_recheck_reprobe_waits_out_a_pending_teardown() {
             let home = tempfile::tempdir().unwrap();
-            let lock = home
-                .path()
-                .join(crate::agent::refresh_lock::CLAUDE_REFRESH_LOCK);
+            let lock = home.path().join(crate::refresh_lock::CLAUDE_REFRESH_LOCK);
             std::fs::create_dir(&lock).unwrap();
             let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
             let registry = registry(factory.clone());
@@ -3366,9 +3416,7 @@ mod tests {
         #[tokio::test]
         async fn a_refresh_waits_out_a_pending_teardown() {
             let home = tempfile::tempdir().unwrap();
-            let lock = home
-                .path()
-                .join(crate::agent::refresh_lock::CLAUDE_REFRESH_LOCK);
+            let lock = home.path().join(crate::refresh_lock::CLAUDE_REFRESH_LOCK);
             std::fs::create_dir(&lock).unwrap();
             let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
             let registry = registry(factory.clone());
@@ -3409,11 +3457,11 @@ mod tests {
 
         fn publish_existing(registry: &AgentRegistry, home: &std::path::Path) -> AgentId {
             let id = AgentId::new("claude.existing");
-            registry.publish_instance(crate::agent::AgentInstance {
+            registry.publish_instance(crate::AgentInstance {
                 id: id.clone(),
-                harness_id: crate::agent::HarnessId("claude".into()),
+                harness_id: crate::HarnessId("claude".into()),
                 label: "CLI Claude".into(),
-                home: crate::agent::HomeLayout::Existing {
+                home: crate::HomeLayout::Existing {
                     path: home.into(),
                     environment: BTreeMap::from([("CLAUDE_CONFIG_DIR".into(), None)]),
                 },
@@ -3455,9 +3503,7 @@ mod tests {
         #[tokio::test]
         async fn a_held_refresh_lock_defers_teardown_but_not_the_probe() {
             let home = tempfile::tempdir().unwrap();
-            let lock = home
-                .path()
-                .join(crate::agent::refresh_lock::CLAUDE_REFRESH_LOCK);
+            let lock = home.path().join(crate::refresh_lock::CLAUDE_REFRESH_LOCK);
             std::fs::create_dir(&lock).unwrap();
             let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
             let registry = registry(factory.clone());
@@ -3506,9 +3552,7 @@ mod tests {
         #[tokio::test]
         async fn a_pending_teardown_refuses_another_probe() {
             let home = tempfile::tempdir().unwrap();
-            let lock = home
-                .path()
-                .join(crate::agent::refresh_lock::CLAUDE_REFRESH_LOCK);
+            let lock = home.path().join(crate::refresh_lock::CLAUDE_REFRESH_LOCK);
             std::fs::create_dir(&lock).unwrap();
             let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
             let registry = registry(factory.clone());
@@ -3545,11 +3589,11 @@ mod tests {
                 .collect();
             registry.load_instances(
                 ids.iter()
-                    .map(|id| crate::agent::AgentInstance {
+                    .map(|id| crate::AgentInstance {
                         id: id.clone(),
-                        harness_id: crate::agent::HarnessId("claude".into()),
+                        harness_id: crate::HarnessId("claude".into()),
                         label: id.0.clone(),
-                        home: crate::agent::HomeLayout::Managed,
+                        home: crate::HomeLayout::Managed,
                     })
                     .collect(),
             );
@@ -3646,9 +3690,7 @@ mod tests {
         #[tokio::test]
         async fn preparing_during_a_pending_teardown_retries_without_backoff() {
             let home = tempfile::tempdir().unwrap();
-            let lock = home
-                .path()
-                .join(crate::agent::refresh_lock::CLAUDE_REFRESH_LOCK);
+            let lock = home.path().join(crate::refresh_lock::CLAUDE_REFRESH_LOCK);
             std::fs::create_dir(&lock).unwrap();
             let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
             let registry = registry(factory.clone());
@@ -3788,8 +3830,7 @@ mod tests {
             factory: Arc<FakeProbeFactory>,
             store: &std::path::Path,
         ) -> Arc<AgentRegistry> {
-            let installs =
-                crate::agent::adapter_install::ManagedAdapterInstalls::at(store.to_path_buf());
+            let installs = crate::adapter_install::ManagedAdapterInstalls::at(store.to_path_buf());
             Arc::new(
                 AgentRegistry::with_components(
                     vec![definition()],
@@ -3947,7 +3988,7 @@ mod tests {
             // The adapter stops before the stale answer lands: there is no
             // subsequent engine.list/live record available to repair it.
             let mut stopped = live.clone();
-            stopped.lifecycle = crate::agent::AdapterLifecycleState::Stopped;
+            stopped.lifecycle = crate::AdapterLifecycleState::Stopped;
             catalog.record_live(&definition, &stopped);
             gate.cancel();
             probe.await.unwrap().expect("probe still succeeds");

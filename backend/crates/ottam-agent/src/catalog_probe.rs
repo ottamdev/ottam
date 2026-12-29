@@ -25,7 +25,7 @@
 
 use super::registry::AgentRegistry;
 use super::ProviderFeatures;
-use crate::agent::{
+use crate::{
     AdapterStatus, AgentId, AgentModelOption, AgentSessionSelects, HarnessAdapter,
     HarnessAuthMethod, HarnessAuthMethodKind, HarnessAuthState, HarnessError, HarnessErrorKind,
     HarnessSessionId, RuntimeAvailability, SessionConfigRequest,
@@ -202,7 +202,7 @@ pub(super) async fn probe(
             let mut session_error = None;
             if let Some(Err(error)) = &session {
                 tracing::info!(
-                    target: "ottam_core::agent",
+                    target: "ottam_agent",
                     agent_id = %agent_id,
                     error = %error,
                     auth_method_count = status.auth_methods.len(),
@@ -323,7 +323,7 @@ fn remove_dir(path: &Path) -> std::io::Result<()> {
 /// a leftover session is worth fixing, not worth an empty model list.
 fn left_behind(agent_id: &AgentId, error: &str) {
     tracing::warn!(
-        target: "ottam_core::agent",
+        target: "ottam_agent",
         agent_id = %agent_id,
         error = %error,
         "model catalog probe left a session behind"

@@ -13,9 +13,9 @@ use crate::agent::{
 };
 use crate::mcp::{CallOrigin, ComputerConsent, ComputerTargets, ControlHold};
 use crate::server::outbound::OutboundSink;
-use crate::storage::Database;
 use futures::future::BoxFuture;
 use ottam_protocol::{ComputerUseAppRuleKind, ConversationID, ConversationRunID};
+use ottam_storage::Database;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -22,8 +22,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{AdapterPackage, AdapterSource, BinaryAdapter, BinaryArchive};
 use crate::net::{DownloadError, DownloadRequest, HttpClient};
+use crate::{AdapterPackage, AdapterSource, BinaryAdapter, BinaryArchive};
 
 /// npm resolves and downloads a full dependency tree; give it real time, but
 /// not forever — a wedged registry connection must not pin the install UI.
@@ -226,7 +226,7 @@ impl ManagedAdapterInstalls {
                 };
                 if let Err(error) = recovered {
                     tracing::warn!(
-                        target: "ottam_core::agent",
+                        target: "ottam_agent",
                         agent_id,
                         version,
                         error = %error,
@@ -820,7 +820,7 @@ mod tests {
         AdapterPackage {
             name: "@scope/test-acp".to_string(),
             version: "1.2.3".to_string(),
-            source: crate::agent::AdapterSource::Npm,
+            source: crate::AdapterSource::Npm,
         }
     }
 
@@ -893,7 +893,7 @@ mod tests {
         let binary = |url: &str, sha256: &str| AdapterPackage {
             source: AdapterSource::Binary(BinaryAdapter {
                 command: "test-acp".to_string(),
-                artifacts: vec![crate::agent::BinaryArtifact {
+                artifacts: vec![crate::BinaryArtifact {
                     arch: std::env::consts::ARCH,
                     url: url.to_string(),
                     sha256: sha256.to_string(),

@@ -13,20 +13,8 @@ use super::wire::{
 use super::ChatService;
 use crate::agent::HarnessPromptImage;
 use crate::core_error::CoreError;
-use crate::storage::database::recorded_transaction;
-use crate::storage::error::StorageError;
-use crate::storage::fingerprint::{source_scope_fingerprint, ScopeRoot};
-use crate::storage::models::{
-    AgentSession, AgentSessionId, AgentSessionStatus, ConversationId, ConversationProjectRole,
-    ConversationRun, DeliveryMode, ProjectId, ProjectSourceId, RunSourceRole,
-    WorkingRootKind as DomainWorkingRootKind, WorkspaceId,
-};
-use crate::storage::repositories::{
-    AttachmentRepository, AutonomousRunParams, ConversationRepository, CreateRunParams,
-    DeliveryResolutionAction, FinalizeRunParams, InterruptFollowupParams, ProjectRepository,
-    RunRepository, RunSourceSnapshot, WorkspaceRepository, JSON_PAYLOAD_MAX_BYTES,
-};
 use chrono::Utc;
+use diesel::sqlite::SqliteConnection;
 use ottam_protocol::{
     AgentSessionID, AgentStopReason, ConversationAttachmentID, ConversationContextUsage,
     ConversationEventDeltaParams, ConversationEventKind, ConversationHistoryReplay, ConversationID,
@@ -34,7 +22,19 @@ use ottam_protocol::{
     ConversationRunStatus, ConversationRunSummary, ConversationRunUsage, EngineID, ProjectID,
     RunInputDeliveryResolution, SessionOrigin, WorkingRootAvailability, WorkingRootKind,
 };
-use diesel::sqlite::SqliteConnection;
+use ottam_storage::database::recorded_transaction;
+use ottam_storage::error::StorageError;
+use ottam_storage::fingerprint::{source_scope_fingerprint, ScopeRoot};
+use ottam_storage::models::{
+    AgentSession, AgentSessionId, AgentSessionStatus, ConversationId, ConversationProjectRole,
+    ConversationRun, DeliveryMode, ProjectId, ProjectSourceId, RunSourceRole,
+    WorkingRootKind as DomainWorkingRootKind, WorkspaceId,
+};
+use ottam_storage::repositories::{
+    AttachmentRepository, AutonomousRunParams, ConversationRepository, CreateRunParams,
+    DeliveryResolutionAction, FinalizeRunParams, InterruptFollowupParams, ProjectRepository,
+    RunRepository, RunSourceSnapshot, WorkspaceRepository, JSON_PAYLOAD_MAX_BYTES,
+};
 use serde_json::{json, Value};
 use std::path::Path;
 

@@ -10,20 +10,8 @@ use super::wire::{
 use super::{ensure_workspace_active, ChatService, NewChild};
 use crate::core_error::CoreError;
 use crate::server::workspaces::workspace_summary;
-use crate::storage::database::{read_snapshot, recorded_transaction};
-use crate::storage::ensure_workspace_paths;
-use crate::storage::error::StorageError;
-use crate::storage::models::{
-    Conversation, ConversationId, ConversationProject, ConversationProjectRole, ConversationRun,
-    ConversationRunId, ManagedWorktree, ProjectSourceId, WorkingRootKind as DomainWorkingRootKind,
-    WorkspaceId,
-};
-use crate::storage::repositories::{
-    AttachmentRepository, ConversationListRecord, ConversationRepository,
-    ConversationRootSelection, CreateConversationParams, InitialMessage, NamedAgentRepository,
-    PageRequest, ProjectRepository, ReleasedWorktree, RunRepository, WorkspaceRepository,
-};
 use chrono::Utc;
+use diesel::sqlite::SqliteConnection;
 use ottam_protocol::{
     AgentSessionPage, ConversationAttachmentID, ConversationCreateResult, ConversationDetail,
     ConversationID, ConversationInitialMessage, ConversationListEventsResult,
@@ -31,7 +19,19 @@ use ottam_protocol::{
     ConversationRunInputPage, ConversationRunPage, ConversationRunSummary, ConversationSummary,
     ProjectID, WorkingRootAvailability, WorkingRootSelection, WorkingRootSummary, WorkspaceID,
 };
-use diesel::sqlite::SqliteConnection;
+use ottam_storage::database::{read_snapshot, recorded_transaction};
+use ottam_storage::ensure_workspace_paths;
+use ottam_storage::error::StorageError;
+use ottam_storage::models::{
+    Conversation, ConversationId, ConversationProject, ConversationProjectRole, ConversationRun,
+    ConversationRunId, ManagedWorktree, ProjectSourceId, WorkingRootKind as DomainWorkingRootKind,
+    WorkspaceId,
+};
+use ottam_storage::repositories::{
+    AttachmentRepository, ConversationListRecord, ConversationRepository,
+    ConversationRootSelection, CreateConversationParams, InitialMessage, NamedAgentRepository,
+    PageRequest, ProjectRepository, ReleasedWorktree, RunRepository, WorkspaceRepository,
+};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -824,7 +824,7 @@ impl ChatService {
         let payload_database = self.database.clone();
         let payload_workspace = self.workspace_id.0.clone();
         let payload_conversation = wire_conversation.0.clone();
-        let _ = tokio::task::spawn_blocking(move || -> crate::storage::payload::Result<()> {
+        let _ = tokio::task::spawn_blocking(move || -> ottam_storage::payload::Result<()> {
             payload_database
                 .payload_maintenance()?
                 .delete_conversation(&payload_workspace, &payload_conversation)
@@ -884,10 +884,10 @@ impl ChatService {
         source_id: &ottam_protocol::ProjectSourceID,
     ) -> Option<bool> {
         let source_id =
-            crate::storage::models::ProjectSourceId::try_from(source_id.0.as_str()).ok()?;
+            ottam_storage::models::ProjectSourceId::try_from(source_id.0.as_str()).ok()?;
         self.database
             .run("worktree.removed", move |connection| {
-                crate::storage::repositories::ProjectRepository::get_source(connection, &source_id)
+                ottam_storage::repositories::ProjectRepository::get_source(connection, &source_id)
             })
             .await
             .ok()

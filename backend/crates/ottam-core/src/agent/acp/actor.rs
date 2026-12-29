@@ -48,8 +48,8 @@ pub(super) const COMMAND_CAPACITY: usize = 64;
 /// connection has sent that, the standard form is its duplicate.
 pub(super) const STANDARD_AUTH_STATUS_UPDATE: &str = "auth/status_update";
 /// The quota RFD's notification. `codex-acp` 2.14+ and `claude-agent-acp`
-/// 0.117+ push it without a client capability; `agent/plan_usage.rs` owns plan
-/// limits, so core claims it unread.
+/// 0.117+ push it without a client capability; `ottam-agent`'s plan usage owns
+/// plan limits, so core claims it unread.
 pub(super) const QUOTA_STATUS_UPDATE: &str = "quota/status_update";
 
 /// Connection-scoped identity reported by Claude and Codex ACP. Unknown future
@@ -706,7 +706,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
     let question_broker = Arc::clone(&permission_broker);
     let question_shared = Arc::clone(&shared);
     let form_skip = definition.form_skip;
-    let omp = definition.harness_id() == crate::agent::registry::OMP_AGENT_ID;
+    let omp = definition.harness_id() == crate::agent::OMP_AGENT_ID;
     // Oh-My-Pi before 19 ran MCP tools as `xd://` device writes
     // (`xd_devices`); 19 runs them as shell commands, which pass unchanged.
     let devices = move |update| {
@@ -954,7 +954,8 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                     Ok(Handled::Yes)
                 }
                 // Codex and Claude push the unstable quota RFD's notification
-                // unprompted; `agent/plan_usage.rs` reads plan limits separately.
+                // unprompted; `ottam-agent`'s plan usage reads plan limits
+                // separately.
                 Dispatch::Notification(notification)
                     if notification.method == QUOTA_STATUS_UPDATE =>
                 {
@@ -985,7 +986,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                     result = &mut initializing => break result,
                     command = command_rx.recv() => match command {
                         Some(AdapterCommand::Shutdown { mut reply }) => {
-                            while super::super::refresh_lock::is_refreshing(refresh_lock_path.as_deref()) {
+                            while super::super::is_refreshing(refresh_lock_path.as_deref()) {
                                 tokio::select! {
                                     _ = reply.closed() => continue 'initialize,
                                     _ = tokio::time::sleep(Duration::from_millis(100)) => {}
@@ -994,7 +995,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                             if reply.send(()).is_ok() { return Ok(()) }
                         }
                         None => {
-                            super::super::refresh_lock::wait_for_release(refresh_lock_path.as_deref()).await;
+                            super::super::wait_for_release(refresh_lock_path.as_deref()).await;
                             return Ok(())
                         }
                         Some(_) => {} // only Shutdown is admitted before Ready
@@ -1004,7 +1005,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
             let initialization = match initialization {
                 Ok(initialization) => initialization,
                 Err(error) => {
-                    super::super::refresh_lock::wait_for_release(refresh_lock_path.as_deref()).await;
+                    super::super::wait_for_release(refresh_lock_path.as_deref()).await;
                     send_ready(&connection_ready_tx, Err(map_acp_error(&error)));
                     return Err(error);
                 }
@@ -1045,7 +1046,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                 match connection_shared.set_ready(&ready) {
                     Ok(status) => break status,
                     Err(error) => {
-                        super::super::refresh_lock::wait_for_release(refresh_lock_path.as_deref()).await;
+                        super::super::wait_for_release(refresh_lock_path.as_deref()).await;
                         // Cancel may restore Starting while a refresh fences
                         // teardown. Reuse the initialization on this transport.
                         if connection_shared.status().lifecycle != AdapterLifecycleState::Starting {
@@ -1057,7 +1058,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
             };
             send_ready(&connection_ready_tx, Ok(status));
             let result = run_command_loop(&connection, &mut command_rx, &connection_shared, refresh_lock_path.as_deref()).await;
-            super::super::refresh_lock::wait_for_release(refresh_lock_path.as_deref()).await;
+            super::super::wait_for_release(refresh_lock_path.as_deref()).await;
             result.map_err(harness_to_acp_error)
         })
         .await;
@@ -2410,7 +2411,7 @@ pub(super) async fn run_command_loop(
                         extensions.stop_async_task(connection, session_id, async_task_id, reply);
                     }
                     AdapterCommand::Shutdown { mut reply } => {
-                        while super::super::refresh_lock::is_refreshing(refresh_lock_path) {
+                        while super::super::is_refreshing(refresh_lock_path) {
                             tokio::select! {
                                 _ = reply.closed() => continue 'commands,
                                 _ = tokio::time::sleep(Duration::from_millis(100)) => {}

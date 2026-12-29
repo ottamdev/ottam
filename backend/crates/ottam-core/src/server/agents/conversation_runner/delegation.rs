@@ -23,16 +23,14 @@ use crate::orchestration::{
     ReadToolCall, Refusal, RefusalKind, RemovedWorktree, Role,
 };
 use crate::server::attention::{Ended, Settle};
+use crate::server::chat::NewWorktreeSource;
 use crate::server::chat::{
     ChatService, ChildLink, DelegatedChild, NewChild, PutBack, WaitingNote,
     HISTORY_DEFAULT_ENTRIES, HISTORY_MAX_ENTRIES,
 };
-use crate::server::chat::NewWorktreeSource;
 use crate::server::text::excerpt;
 use crate::server::worktrees::{HeldCheckout, RemovalMark, SoleRemoval, WorktreeHost};
-use crate::storage::models::{ConversationId, ProjectId, ProjectSourceId, WorkspaceId};
-use crate::storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
-use crate::storage::Database;
+use futures::future::BoxFuture;
 use ottam_protocol::{
     ConversationContextUsage, ConversationDeleteResult, ConversationDetail, ConversationID,
     ConversationInitialMessage, ConversationListChangedParams, ConversationRunID,
@@ -42,7 +40,9 @@ use ottam_protocol::{
     WorkingRootAvailability, WorkingRootKind, WorkingRootSelection, WorkingRootSummary,
     WorkspaceID, DELEGATION_ACK_DIRECTIVE, METHOD_CONVERSATION_LIST_CHANGED,
 };
-use futures::future::BoxFuture;
+use ottam_storage::models::{ConversationId, ProjectId, ProjectSourceId, WorkspaceId};
+use ottam_storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
+use ottam_storage::Database;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

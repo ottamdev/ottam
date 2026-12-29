@@ -6,8 +6,8 @@ use crate::agent::{
     HarnessFuture, HarnessPrompt, HarnessSessionId, HarnessSessionState, HarnessSessionSummary,
     HarnessStopReason, HarnessUpdateReceiver, HarnessUpdateSender, SessionConfigRequest,
 };
-use ottam_protocol::{ConversationID, WorkspaceID};
 use futures::future::BoxFuture;
+use ottam_protocol::{ConversationID, WorkspaceID};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -552,8 +552,8 @@ async fn proxy_finish_drops_endpoints_held_by_unclosed_stateful_sessions() {
 mod config {
     use crate::mcp::secrets::{MemorySecretStore, SecretStore};
     use crate::mcp::McpServers;
-    use crate::storage::Database;
     use ottam_protocol::{McpConfigValue, McpServerConfig, McpServerTransport};
+    use ottam_storage::Database;
     use std::sync::Arc;
     use tempfile::TempDir;
 
@@ -759,11 +759,11 @@ mod runtime {
     use crate::mcp::secrets::MemorySecretStore;
     use crate::mcp::upstream::{McpWorkspace, Upstream, UpstreamError};
     use crate::mcp::{McpNotice, McpRuntime, McpServers};
-    use crate::storage::Database;
     use ottam_protocol::{
         McpConfigValue, McpServerConfig, McpServerID, McpServerState, McpServerStatus,
         McpServerTransport, WorkspaceID,
     };
+    use ottam_storage::Database;
     use rmcp::model::{CallToolRequestParams, CallToolResponse};
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -1451,12 +1451,12 @@ mod proxied {
         ComputerRoute, McpGrant, McpNotice, McpProxy, McpRuntime, McpServers, McpService,
         McpTokens, SessionGrant,
     };
-    use crate::storage::repositories::WorkspaceRepository;
-    use crate::storage::Database;
     use ottam_protocol::{
         AgentQuestionAnswer, ConversationID, McpServerConfig, McpServerID, McpServerTransport,
         WorkspaceID,
     };
+    use ottam_storage::repositories::WorkspaceRepository;
+    use ottam_storage::Database;
     use rmcp::model::{
         CallToolRequest, CallToolRequestParams, CallToolResponse, ClientRequest, ProtocolVersion,
         ResultType, ServerNotification, SubscriptionFilter,
@@ -2436,7 +2436,7 @@ mod proxied {
     #[tokio::test]
     async fn a_server_stored_under_a_reserved_name_reports_failed() {
         let harness = Harness::new().await;
-        let record = crate::storage::repositories::McpServerRecord {
+        let record = ottam_storage::repositories::McpServerRecord {
             id: "legacy-computer".into(),
             name: "Computer".into(),
             transport_json: serde_json::to_string(&local("legacy", &[]).transport)
@@ -2447,7 +2447,7 @@ mod proxied {
         harness
             .database
             .run("test.mcp.legacy", move |connection| {
-                crate::storage::repositories::McpServerRepository::insert(connection, &record)
+                ottam_storage::repositories::McpServerRepository::insert(connection, &record)
             })
             .await
             .expect("stores");

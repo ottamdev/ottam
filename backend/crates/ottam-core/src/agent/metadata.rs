@@ -33,7 +33,7 @@ pub(crate) fn has_unknown_extensions(value: &Value) -> bool {
                         })
             }
             // `session_signal` reads the first three and plan usage reads
-            // `unifiedWindows` (`agent/plan_usage.rs`); the overage fields
+            // `unifiedWindows` (`ottam-agent`'s `plan_usage.rs`); the overage fields
             // and the per-scope `usageScopes` (0.118+) are unused.
             "_claude/rateLimit" => &[
                 "status",

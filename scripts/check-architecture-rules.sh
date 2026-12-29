@@ -61,6 +61,11 @@ reject "a storage dependency on Core, harnesses, or the protocol" \
 reject "a terminal dependency on Core, storage, harnesses, ACP, or MCP" \
   '^(ottam-(core|storage|git|agent|test-)|agent-client-protocol|rmcp)' \
   backend/crates/ottam-terminal/Cargo.toml
+# The agent runtime names no provider and no store: Core injects ACP and
+# converts storage records.
+reject "an agent runtime dependency on Core, storage, ACP, or MCP" \
+  '^(ottam-(core|storage|acp)|agent-client-protocol|rmcp|diesel)' \
+  backend/crates/ottam-agent/Cargo.toml
 # One Core process serves every window; only the app runtime builds its client.
 reject "Core client construction outside OttamAppRuntime" \
   'OttamCoreProcessClient[[:space:]]*\(' app/Sources/OttamApp \

@@ -18,12 +18,6 @@ use super::responses::{core_error_response, error_response, success_response};
 use super::{AgentServer, ConnectionId};
 use crate::core_error::CoreError;
 use crate::git::run_blocking;
-use crate::storage::database::recorded_transaction;
-use crate::storage::models::{
-    ConversationId, ManagedWorktree, ProjectId, ProjectSourceId, WorkspaceId,
-};
-use crate::storage::repositories::{ProjectRepository, ReleasedWorktree, WorkspaceRepository};
-use crate::storage::{worktrees_root, Database, StorageError};
 use ottam_git::git;
 use ottam_protocol::{
     ConversationCreateParams, ConversationID, ConversationListChangedParams, ProjectSourceID,
@@ -31,6 +25,12 @@ use ottam_protocol::{
     WorktreeRemoval, WorktreeRemoveResult, WorktreeSourceParams, WorktreeStatusResult,
     METHOD_CONVERSATION_LIST_CHANGED,
 };
+use ottam_storage::database::recorded_transaction;
+use ottam_storage::models::{
+    ConversationId, ManagedWorktree, ProjectId, ProjectSourceId, WorkspaceId,
+};
+use ottam_storage::repositories::{ProjectRepository, ReleasedWorktree, WorkspaceRepository};
+use ottam_storage::{worktrees_root, Database, StorageError};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
@@ -562,7 +562,7 @@ fn delete_unchanged_branch(released: &ReleasedWorktree) {
 /// worktrees root no source holds.
 fn scan_on_launch(
     home: &Path,
-    sources: &[crate::storage::models::ProjectSource],
+    sources: &[ottam_storage::models::ProjectSource],
 ) -> (Vec<ProjectSourceId>, usize) {
     // A worktrees folder that is gone takes every checkout with it; one
     // that cannot be looked up proves nothing gone.
@@ -1206,7 +1206,13 @@ impl AgentServer {
         &mut self,
         request: SoleRemoval,
         reply: oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
-    ) -> Result<(), Box<(CoreError, oneshot::Sender<Result<WorktreeRemoval, CoreError>>)>> {
+    ) -> Result<
+        (),
+        Box<(
+            CoreError,
+            oneshot::Sender<Result<WorktreeRemoval, CoreError>>,
+        )>,
+    > {
         let SoleRemoval {
             workspace_id,
             source_id,
@@ -1329,7 +1335,9 @@ impl AgentServer {
         source_id: Option<&ProjectSourceID>,
     ) -> Result<(), CoreError> {
         match source_id {
-            Some(source_id) if self.removing_sources.contains(source_id) => Err(worktree_removing()),
+            Some(source_id) if self.removing_sources.contains(source_id) => {
+                Err(worktree_removing())
+            }
             _ => Ok(()),
         }
     }
@@ -1466,7 +1474,7 @@ impl AgentServer {
                 let membership =
                     WorkspaceRepository::membership(connection, &workspace_id, &source.project_id)?;
                 if membership.removed_at.is_some() {
-                    return Err(crate::storage::StorageError::new(
+                    return Err(ottam_storage::StorageError::new(
                         "storageConstraint",
                         "the selected Project is not an active member of the Workspace",
                     )

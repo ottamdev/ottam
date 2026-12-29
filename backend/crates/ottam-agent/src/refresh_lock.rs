@@ -14,19 +14,19 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub(crate) const CLAUDE_REFRESH_LOCK: &str = ".oauth_refresh.lock";
+pub const CLAUDE_REFRESH_LOCK: &str = ".oauth_refresh.lock";
 const OWNER_RECORD: &str = ".oauth_refresh.lock.owner";
 /// The CLI reads at most this much of the record.
 const OWNER_RECORD_LIMIT: u64 = 4096;
 
 /// How long a managed home's own teardown waits for a refresh before it stops
 /// the adapter anyway. Shared homes have no such bound.
-pub(crate) const MANAGED_REFRESH_WAIT: Duration = Duration::from_secs(30);
+pub const MANAGED_REFRESH_WAIT: Duration = Duration::from_secs(30);
 
 /// Whether a refresh may be in progress. `path` is a home's current lock; the
 /// home's legacy lock counts too. A lock whose recorded owner is proven gone
 /// is not a refresh.
-pub(crate) fn is_refreshing(path: Option<&Path>) -> bool {
+pub fn is_refreshing(path: Option<&Path>) -> bool {
     path.is_some_and(|path| {
         let locks = Locks::of(path);
         locks.held() && abandoned(&locks, Host::current().as_ref()).is_none()
@@ -34,7 +34,7 @@ pub(crate) fn is_refreshing(path: Option<&Path>) -> bool {
 }
 
 /// No timer is allowed to destroy a transport while its shared home is refreshing.
-pub(crate) async fn wait_for_release(path: Option<&Path>) {
+pub async fn wait_for_release(path: Option<&Path>) {
     while is_refreshing(path) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -42,7 +42,7 @@ pub(crate) async fn wait_for_release(path: Option<&Path>) {
 
 /// [`wait_for_release`] for a home Core owns, which stops waiting after
 /// `bound`. False when the lock was still held.
-pub(crate) async fn wait_for_release_within(path: &Path, bound: Duration) -> bool {
+pub async fn wait_for_release_within(path: &Path, bound: Duration) -> bool {
     tokio::time::timeout(bound, wait_for_release(Some(path)))
         .await
         .is_ok()
@@ -119,13 +119,15 @@ struct Host {
 }
 
 impl Host {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     fn current() -> Option<Self> {
         Self::this_mac()
     }
 
-    /// Fixed, so tests on any platform can write a record that matches.
-    #[cfg(test)]
+    /// Fixed, so tests on any platform can write a record that matches:
+    /// this crate's own, and Core's through `test-support`, whose fixture
+    /// writes records against this host.
+    #[cfg(any(test, feature = "test-support"))]
     fn current() -> Option<Self> {
         Some(Self {
             domain: "darwin".into(),
@@ -135,7 +137,7 @@ impl Host {
 
     /// The CLI's `pidDomain` and `pidSpace` on macOS. Elsewhere its domain
     /// describes a namespace Core does not reproduce, so no record matches.
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
     fn this_mac() -> Option<Self> {
         if !cfg!(target_os = "macos") {
             return None;
@@ -231,7 +233,7 @@ fn clear_abandoned(locks: &Locks, host: Option<&Host>) -> bool {
         let _ = std::fs::remove_file(&locks.owner);
     }
     if removed {
-        tracing::info!(target: "ottam_core::agent",
+        tracing::info!(target: "ottam_agent",
             "removed an OAuth refresh lock whose owner has exited");
     }
     removed
@@ -331,13 +333,13 @@ impl HomeUse {
         }
         if removed {
             let _ = std::fs::remove_file(&locks.owner);
-            tracing::info!(target: "ottam_core::agent",
+            tracing::info!(target: "ottam_agent",
                 "removed an OAuth refresh lock from an exclusively owned agent home");
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod fixture {
     use super::*;
 
@@ -374,13 +376,13 @@ pub(crate) mod fixture {
         child.id()
     }
 
-    pub(crate) fn legacy_lock(home: &Path) -> PathBuf {
+    pub fn legacy_lock(home: &Path) -> PathBuf {
         Locks::of(&home.join(CLAUDE_REFRESH_LOCK)).legacy.unwrap()
     }
 
     /// The home as a refresh whose holder exited leaves it: both locks and
     /// a record naming a reaped pid.
-    pub(crate) fn abandoned_refresh(home: &Path) {
+    pub fn abandoned_refresh(home: &Path) {
         std::fs::create_dir(home.join(CLAUDE_REFRESH_LOCK)).unwrap();
         std::fs::create_dir(legacy_lock(home)).unwrap();
         write_owner(home, exited_pid(), None);

@@ -15,13 +15,12 @@ use super::agent_install_service::{InstallOutcome, RecordedOutcome};
 use super::managed_node::{InstallError, InstallProgress, ManagedNode};
 use super::node_resolver::{NodeResolution, NodeSource};
 use super::registry::AgentRegistry;
-use crate::agent::{HarnessError, HarnessErrorKind};
 use crate::net::{DownloadProgress, HttpClient};
+use crate::{HarnessError, HarnessErrorKind};
 
-pub(crate) type RuntimeInstallEventSink =
-    Arc<dyn Fn(RuntimeInstallEventParams) + Send + Sync + 'static>;
+pub type RuntimeInstallEventSink = Arc<dyn Fn(RuntimeInstallEventParams) + Send + Sync + 'static>;
 
-pub(crate) struct RuntimeInstallService {
+pub struct RuntimeInstallService {
     registry: Arc<AgentRegistry>,
     http: HttpClient,
     events: RuntimeInstallEventSink,
@@ -39,7 +38,7 @@ struct ActiveInstall {
 }
 
 /// What a caller learns when an install is accepted.
-pub(crate) struct AcceptedInstall {
+pub struct AcceptedInstall {
     pub install_id: RuntimeInstallID,
     pub version: String,
     pub phase: RuntimeInstallPhase,

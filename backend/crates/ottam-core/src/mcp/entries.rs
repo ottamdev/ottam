@@ -12,7 +12,7 @@
 //! and a server it would not start (turned off, or a Claude project server
 //! never approved) does not count.
 
-use crate::agent::setup_detection::read_config;
+use crate::agent::read_config;
 use ottam_protocol::{McpServerConfig, McpServerTransport};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};

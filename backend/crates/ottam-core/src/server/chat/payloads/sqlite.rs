@@ -1,9 +1,9 @@
 //! SQLite paging and descriptors using the existing RPC and checkpoint boundaries.
 use super::*;
-use crate::storage::payload::{Manifest, Reader, RevisionKey};
 use ottam_protocol::{
     ConversationReadTranscriptPayloadParams, ConversationReadTranscriptPayloadResult,
 };
+use ottam_storage::payload::{Manifest, Reader, RevisionKey};
 
 pub(super) fn descriptor(manifest: Manifest) -> TranscriptPayload {
     let unavailable = manifest

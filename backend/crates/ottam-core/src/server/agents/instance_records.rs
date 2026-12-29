@@ -5,12 +5,12 @@
 //! through these functions.
 
 use crate::agent::{existing_setup, AgentId, AgentInstance, HarnessId, HomeLayout};
-use crate::storage::repositories::{
+use diesel::SqliteConnection;
+use ottam_storage::repositories::{
     AgentInstanceRecord, AgentInstanceRepository, ExistingSetupPolicy, ExistingSetups,
     StoredAgentHome,
 };
-use crate::storage::StorageError;
-use diesel::SqliteConnection;
+use ottam_storage::StorageError;
 
 /// The runtime's setup policy for storage. `existing_setup` is a constant
 /// table, so the lookup is pure data, as a repository transaction needs.
@@ -153,7 +153,7 @@ mod tests {
     async fn opencode_setups_under_one_home_are_told_apart_by_their_database() {
         let scratch = tempfile::tempdir().unwrap();
         let database =
-            crate::storage::Database::open_test_home(scratch.path().join("ottam")).unwrap();
+            ottam_storage::Database::open_test_home(scratch.path().join("ottam")).unwrap();
         let home = scratch.path().join("opencode");
         std::fs::create_dir_all(&home).unwrap();
         let attach = |layout: HomeLayout| {

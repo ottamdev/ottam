@@ -1,6 +1,6 @@
 use super::catalog_probe::ProbeCleanup;
 use super::node_resolver::{NodeResolution, NodeResolver, NodeSource, ResolvedNodeRuntime};
-use crate::agent::{
+use crate::{
     AccountKind, AdapterFactory, AdapterLifecycleState, AdapterPackage, AdapterServices,
     AdapterSource, AdapterStatus, AgentDefinition, AgentId, AgentLaunchSpec, AgentModelOption,
     AgentModelSelects, AgentPresentation, AgentRuntimeStatus, AgentSessionSelects, BinaryAdapter,
@@ -21,22 +21,22 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-pub const CODEX_AGENT_ID: &str = "codex";
+pub(crate) const CODEX_AGENT_ID: &str = "codex";
 pub const CLAUDE_AGENT_ID: &str = "claude";
 pub const TEST_NATIVE_AGENT_ID: &str = "test.native";
-pub const OPENCODE_AGENT_ID: &str = "opencode";
+pub(crate) const OPENCODE_AGENT_ID: &str = "opencode";
 pub const OMP_AGENT_ID: &str = "omp";
-pub const AGY_AGENT_ID: &str = "agy";
+pub(crate) const AGY_AGENT_ID: &str = "agy";
 /// A binary-lane agent that installs from `OTTAM_TEST_BINARY_AGENT_URL`,
 /// for exercising the download path without a real vendor binary.
-pub const TEST_BINARY_AGENT_ID: &str = "test.binary";
+pub(crate) const TEST_BINARY_AGENT_ID: &str = "test.binary";
 /// Adapter versions are pinned rather than tracked with `@latest` so an
 /// upstream release cannot change what every user runs without an app release.
 /// Bump deliberately; `ModelCatalogService` re-probes when a pin moves. Each
 /// definition's `catalog_probe` rests on what that version stores for a bare
 /// `session/new`: recheck it with `scripts/check-probe-leftovers.py`. Each
-/// bump also re-records the agent's `fixtures/` session with
-/// `scripts/record-acp-fixture.py`.
+/// bump also re-records the agent's session in Core's `agent/fixtures/`
+/// with `scripts/record-acp-fixture.py`.
 const CODEX_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/codex-acp", "2.18.0");
 const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp", "0.119.2");
 /// Each adapter's own `engines.node`, per engine rather than one figure for
@@ -328,7 +328,7 @@ struct ManagedAdapter {
 }
 
 /// Keeps auth rechecks from replacing a handle before its session is bound.
-pub(crate) struct ConversationAdapterLease {
+pub struct ConversationAdapterLease {
     uses: Arc<AtomicUsize>,
 }
 
@@ -415,7 +415,7 @@ impl Drop for ToolchainLease {
 }
 
 #[derive(Debug)]
-pub(crate) struct ReplayAdmission {
+pub struct ReplayAdmission {
     _instance: tokio::sync::OwnedMutexGuard<()>,
     _auth: Option<super::auth::AgentSignInRemovalGuard>,
 }
@@ -536,7 +536,7 @@ impl AgentRegistry {
     }
 
     /// A registry with no user to answer its harnesses' requests.
-    pub(crate) fn with_components(
+    pub fn with_components(
         definitions: Vec<AgentDefinition>,
         probe: Arc<dyn RuntimeProbe>,
         factory: Arc<dyn AdapterFactory>,
@@ -546,6 +546,16 @@ impl AgentRegistry {
             probe,
             factory,
             Arc::new(NodeResolver::default()),
+        )
+    }
+
+    /// The built-in agents checked with `probe`, over in-memory harnesses.
+    #[cfg(test)]
+    pub(crate) fn with_runtime_probe(probe: Arc<dyn RuntimeProbe>) -> Self {
+        Self::with_components(
+            built_in_definitions(),
+            probe,
+            Arc::new(crate::memory_harness::MemoryHarnessFactory::default()),
         )
     }
 
@@ -601,11 +611,11 @@ impl AgentRegistry {
         }
     }
 
-    pub(crate) fn set_auth_change_sink(&self, sink: AuthChangeSink) {
+    pub fn set_auth_change_sink(&self, sink: AuthChangeSink) {
         let _ = self.auth_changes.set(sink);
     }
 
-    pub(crate) fn set_session_catalog_sink(&self, sink: SessionCatalogSink) {
+    pub fn set_session_catalog_sink(&self, sink: SessionCatalogSink) {
         let _ = self.session_catalogs.set(sink);
     }
 
@@ -714,7 +724,7 @@ impl AgentRegistry {
     }
 
     /// Forget the probed verdict — the adapter is gone, so it says nothing.
-    pub(crate) fn forget_probed_auth(&self, agent_id: &AgentId) {
+    pub fn forget_probed_auth(&self, agent_id: &AgentId) {
         self.probed_auth
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -729,14 +739,16 @@ impl AgentRegistry {
             .copied()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn with_home_policy(mut self, policy: AgentHomePolicy) -> Self {
         self.home_policy = Some(policy);
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_home_root(self, root: std::path::PathBuf) -> Self {
+    /// Managed homes under `root`, for tests; production registries take
+    /// theirs from the Ottam home.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_home_root(self, root: std::path::PathBuf) -> Self {
         self.with_home_policy(AgentHomePolicy { root })
     }
 
@@ -798,7 +810,7 @@ impl AgentRegistry {
     /// After a blocked refresh: removes the agent's refresh lock if its owner
     /// record proves the holder exited. True when the request is worth
     /// sending again. Existing CLI homes are never touched.
-    pub(crate) fn clear_abandoned_refresh_lock(&self, agent: &AgentId) -> bool {
+    pub fn clear_abandoned_refresh_lock(&self, agent: &AgentId) -> bool {
         self.with_refresh_home(agent, |_, home| {
             super::refresh_lock::clear_if_owner_gone(home)
         })
@@ -816,7 +828,7 @@ impl AgentRegistry {
         self.with_refresh_home(agent, |state, home| state.managed_start(home));
     }
 
-    pub(crate) fn load_instances(&self, instances: Vec<super::AgentInstance>) {
+    pub fn load_instances(&self, instances: Vec<super::AgentInstance>) {
         self.persistent_instances.store(true, Ordering::Release);
         let mut stored = self
             .instances
@@ -828,14 +840,14 @@ impl AgentRegistry {
             .collect();
     }
 
-    pub(crate) fn publish_instance(&self, instance: super::AgentInstance) {
+    pub fn publish_instance(&self, instance: super::AgentInstance) {
         self.instances
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(instance.id.clone(), instance);
     }
 
-    pub(crate) fn remove_instance(&self, id: &AgentId) {
+    pub fn remove_instance(&self, id: &AgentId) {
         self.instances
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -843,12 +855,12 @@ impl AgentRegistry {
         self.forget_probed_auth(id);
     }
 
-    pub(crate) async fn retire_instance(&self, id: &AgentId) {
+    pub async fn retire_instance(&self, id: &AgentId) {
         self.adapters.lock().await.remove(id);
         self.remove_instance(id);
     }
 
-    pub(crate) fn purge_home(
+    pub fn purge_home(
         &self,
         id: &AgentId,
         retained_cli_homes: &[PathBuf],
@@ -933,7 +945,7 @@ impl AgentRegistry {
 
     /// Existing-home attachment must not turn an Ottam-owned directory into
     /// a second instance's CLI home. Check canonical paths to catch aliases.
-    pub(crate) fn validate_attachment(&self, home: &super::HomeLayout) -> Result<(), HarnessError> {
+    pub fn validate_attachment(&self, home: &super::HomeLayout) -> Result<(), HarnessError> {
         let super::HomeLayout::Existing { path, .. } = home else {
             return Ok(());
         };
@@ -983,7 +995,13 @@ impl AgentRegistry {
         Ok(())
     }
 
-    pub(crate) fn instance_admission(&self, id: &AgentId) -> Arc<Mutex<()>> {
+    /// Serializes changes to the set of instances: creating, attaching,
+    /// renaming and deleting them.
+    pub async fn lock_instance_changes(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.instance_changes.lock().await
+    }
+
+    pub fn instance_admission(&self, id: &AgentId) -> Arc<Mutex<()>> {
         self.instance_admissions
             .lock()
             .unwrap()
@@ -992,7 +1010,7 @@ impl AgentRegistry {
             .clone()
     }
 
-    pub(crate) async fn delete_adapters(&self, id: &AgentId) -> Result<(), HarnessError> {
+    pub async fn delete_adapters(&self, id: &AgentId) -> Result<(), HarnessError> {
         let adapters = self
             .live_adapter_snapshot()
             .into_iter()
@@ -1005,7 +1023,7 @@ impl AgentRegistry {
         Ok(())
     }
 
-    pub(crate) async fn instance_in_use(&self, id: &AgentId) -> bool {
+    pub async fn instance_in_use(&self, id: &AgentId) -> bool {
         self.adapters
             .lock()
             .await
@@ -1022,7 +1040,7 @@ impl AgentRegistry {
             .unwrap_or_else(|| self.definition(id))
     }
 
-    pub(crate) fn prepare_home(&self, agent: &AgentId) -> Result<(), HarnessError> {
+    pub fn prepare_home(&self, agent: &AgentId) -> Result<(), HarnessError> {
         let definition = self.definition(agent)?;
         self.write_client_plugin(&definition)?;
         if let Some(home) = definition.existing_home() {
@@ -1042,13 +1060,13 @@ impl AgentRegistry {
 
     /// A managed profile needs a built-in harness that can point at a home of
     /// its own; reusing a CLI setup is `existing_setup`'s question.
-    pub(crate) fn supports_managed_profile(&self, harness_id: &str) -> bool {
+    pub fn supports_managed_profile(&self, harness_id: &str) -> bool {
         self.harnesses
             .get(&super::HarnessId(harness_id.into()))
             .is_some_and(|harness| harness.template_definition().has_home_override())
     }
 
-    pub(crate) fn harness_instances(&self, harness_id: &str) -> Vec<AgentId> {
+    pub fn harness_instances(&self, harness_id: &str) -> Vec<AgentId> {
         self.definitions()
             .into_iter()
             .filter(|definition| definition.harness_id() == harness_id)
@@ -1056,7 +1074,7 @@ impl AgentRegistry {
             .collect()
     }
 
-    pub(crate) fn shutdown_waiting_on(&self) -> Vec<String> {
+    pub fn shutdown_waiting_on(&self) -> Vec<String> {
         self.live_shared_definitions()
             .into_iter()
             .filter(|definition| {
@@ -1108,14 +1126,14 @@ impl AgentRegistry {
             .collect()
     }
 
-    pub(crate) fn active_refresh_lock_paths(&self) -> Vec<PathBuf> {
+    pub fn active_refresh_lock_paths(&self) -> Vec<PathBuf> {
         self.live_shared_definitions()
             .into_iter()
             .filter_map(|definition| definition.refresh_lock_path())
             .collect()
     }
 
-    pub(crate) fn begin_shutdown_operation(
+    pub fn begin_shutdown_operation(
         &self,
         key: &str,
     ) -> Result<ShutdownOperation<'_>, HarnessError> {
@@ -1151,7 +1169,7 @@ impl AgentRegistry {
         })
     }
 
-    pub(crate) fn cancel_shutdown_operation(&self, key: &str) {
+    pub fn cancel_shutdown_operation(&self, key: &str) {
         if key.is_empty() || key.len() > 80 {
             return;
         }
@@ -1184,7 +1202,7 @@ impl AgentRegistry {
         drop(owner);
     }
 
-    pub(crate) async fn prepare_shutdown(&self, key: &str) -> Result<(), HarnessError> {
+    pub async fn prepare_shutdown(&self, key: &str) -> Result<(), HarnessError> {
         let operation = self.begin_shutdown_operation(key)?;
         let _changes = tokio::select! {
             biased;
@@ -1248,6 +1266,14 @@ impl AgentRegistry {
         self.resolver.managed().cloned()
     }
 
+    /// The managed Node pin, while an older managed runtime stands in for it
+    /// until an app update's new pin is installed. None otherwise.
+    pub fn superseded_managed_node_pin(&self) -> Option<&'static str> {
+        let managed = self.managed_node()?;
+        managed.superseded_version()?;
+        Some(managed.version())
+    }
+
     /// The installed-adapter store, for the install service. None when the
     /// user opted out or there is no app home.
     pub(crate) fn adapter_installs(
@@ -1279,7 +1305,7 @@ impl AgentRegistry {
     /// PATH for local MCP servers: the login shell's, with the agents' Node
     /// first so a server configured as `npx …` runs on a Node that satisfies
     /// it, as `npm install` and the probes do.
-    pub(crate) fn mcp_server_path(&self) -> std::ffi::OsString {
+    pub fn mcp_server_path(&self) -> std::ffi::OsString {
         super::node_resolver::path_with_toolchain_first(
             &self.resolver.child_path_base(),
             self.node_bin_dir().as_deref(),
@@ -1317,7 +1343,7 @@ impl AgentRegistry {
 
     /// Each harness's template, whether or not an instance of it exists, in
     /// registration order. Its agent ID is the harness ID.
-    pub(crate) fn harness_templates(&self) -> Vec<AgentDefinition> {
+    pub fn harness_templates(&self) -> Vec<AgentDefinition> {
         self.order
             .iter()
             .filter_map(|id| self.harnesses.get(&super::HarnessId(id.0.clone())))
@@ -1472,7 +1498,7 @@ impl AgentRegistry {
 
     /// The installed version that launches now: the pin, or an older one
     /// standing in while an app update's new pin installs.
-    pub(crate) fn launched_adapter_version(&self, definition: &AgentDefinition) -> Option<String> {
+    pub fn launched_adapter_version(&self, definition: &AgentDefinition) -> Option<String> {
         self.launchable_adapter(definition)
             .map(|installed| installed.version)
     }
@@ -1677,18 +1703,15 @@ impl AgentRegistry {
         Ok(())
     }
 
-    pub(crate) fn set_replay_live_work_guard(&self, guard: ReplayLiveWorkGuard) {
+    pub fn set_replay_live_work_guard(&self, guard: ReplayLiveWorkGuard) {
         let _ = self.replay_live_work.set(guard);
     }
 
-    pub(crate) fn set_install_in_flight_guard(&self, guard: ReplayLiveWorkGuard) {
+    pub fn set_install_in_flight_guard(&self, guard: ReplayLiveWorkGuard) {
         let _ = self.install_in_flight.set(guard);
     }
 
-    pub(crate) fn set_replay_sign_in_service(
-        &self,
-        service: &Arc<super::auth::AgentSignInService>,
-    ) {
+    pub fn set_replay_sign_in_service(&self, service: &Arc<super::auth::AgentSignInService>) {
         let _ = self.replay_sign_in.set(Arc::downgrade(service));
     }
 
@@ -1743,7 +1766,7 @@ impl AgentRegistry {
         Ok(admission)
     }
 
-    pub(crate) async fn create_replay_adapter(
+    pub async fn create_replay_adapter(
         &self,
         agent_id: &AgentId,
     ) -> Result<
@@ -1833,7 +1856,7 @@ impl AgentRegistry {
     pub async fn cached_status(
         &self,
         agent_id: &AgentId,
-    ) -> Result<crate::agent::AdapterStatus, HarnessError> {
+    ) -> Result<crate::AdapterStatus, HarnessError> {
         self.definition(agent_id)?;
         let adapters = self.adapters.lock().await;
         Ok(adapters
@@ -1860,7 +1883,7 @@ impl AgentRegistry {
                 status
             })
             .unwrap_or_else(|| {
-                let mut status = crate::agent::AdapterStatus::stopped();
+                let mut status = crate::AdapterStatus::stopped();
                 // Nothing managed has run, but the catalog probe may have: a
                 // signed-out verdict from it is what lets Settings and the
                 // engine picker offer Sign In on a cold launch instead of
@@ -1869,9 +1892,9 @@ impl AgentRegistry {
                     status.auth_state = auth_state;
                 }
                 status.capabilities.steering = if agent_id.0 == TEST_NATIVE_AGENT_ID {
-                    crate::agent::SteeringCapability::Native
+                    crate::SteeringCapability::Native
                 } else {
-                    crate::agent::SteeringCapability::InterruptThenPrompt
+                    crate::SteeringCapability::InterruptThenPrompt
                 };
                 status
             }))
@@ -1913,7 +1936,7 @@ impl AgentRegistry {
         self.probe_runtime_definition(definition).await
     }
 
-    pub(crate) async fn install_runtime_status(
+    pub async fn install_runtime_status(
         &self,
         id: &AgentId,
     ) -> Result<AgentRuntimeStatus, HarnessError> {
@@ -1971,7 +1994,7 @@ impl AgentRegistry {
 
     /// Claim the adapter before returning it to a run, including the gap
     /// before session/new or session/load publishes a session summary.
-    pub(crate) async fn get_or_start_for_conversation(
+    pub async fn get_or_start_for_conversation(
         &self,
         agent_id: &AgentId,
     ) -> Result<(Arc<dyn HarnessAdapter>, ConversationAdapterLease), HarnessError> {
@@ -2108,13 +2131,13 @@ impl AgentRegistry {
             return;
         }
         tracing::info!(
-            target: "ottam_core::agent",
+            target: "ottam_agent",
             agent_id = %agent_id,
             "restarting an idle adapter onto its upgraded launch"
         );
         if let Err(error) = previous.shutdown().await {
             tracing::warn!(
-                target: "ottam_core::agent",
+                target: "ottam_agent",
                 agent_id = %agent_id,
                 error = %error.message,
                 "could not retire the stale adapter; it keeps running"
@@ -2141,7 +2164,7 @@ impl AgentRegistry {
 
     /// Ottam is quitting: shutdown preparation or teardown has begun,
     /// and adapters are stopping or stopped.
-    pub(crate) fn is_shutting_down(&self) -> bool {
+    pub fn is_shutting_down(&self) -> bool {
         self.shutting_down
             .load(std::sync::atomic::Ordering::Acquire)
     }
@@ -2213,10 +2236,7 @@ impl AgentRegistry {
     /// Authentication rechecks may replace only initialization-only adapters.
     /// Use the same gate as conversation acquisition, not a session snapshot
     /// taken before a later restart acquires its own gate.
-    pub(crate) async fn recheck_existing_auth(
-        &self,
-        agent_id: &AgentId,
-    ) -> Result<(), HarnessError> {
+    pub async fn recheck_existing_auth(&self, agent_id: &AgentId) -> Result<(), HarnessError> {
         // A browser sign-in's callback server lives in the adapter; a restart
         // would end it. The sign-in reports its own outcome.
         let signing_in = self
@@ -2297,7 +2317,7 @@ impl AgentRegistry {
     /// active, the definition pins a package, and the pin is not on disk.
     /// `false` for registries without a store (tests, opted-out machines),
     /// which then behave exactly as before installs existed.
-    pub(crate) fn adapter_needs_install(&self, definition: &AgentDefinition) -> bool {
+    pub fn adapter_needs_install(&self, definition: &AgentDefinition) -> bool {
         self.adapter_installs.is_some()
             && definition.adapter.is_some()
             && self.installed_entrypoint(definition).is_none()
@@ -2346,10 +2366,11 @@ impl AgentRegistry {
     }
 }
 
-pub(crate) struct ShutdownOperation<'a> {
+/// A shutdown the client asked for by key; dropping it ends the operation.
+pub struct ShutdownOperation<'a> {
     registry: &'a AgentRegistry,
     key: String,
-    pub(crate) cancel: tokio_util::sync::CancellationToken,
+    pub cancel: tokio_util::sync::CancellationToken,
 }
 
 impl Drop for ShutdownOperation<'_> {
@@ -2522,22 +2543,20 @@ fn apply_home_settings(home: &Path, settings: &[HomeSetting]) -> io::Result<()> 
 
 /// Create a managed home and the directories its variables name inside it.
 /// One agent's managed profile, laid out as for a real launch.
-#[cfg(test)]
-pub(crate) struct ManagedFixtureLaunch {
-    pub(crate) agent: AgentId,
-    pub(crate) home: PathBuf,
-    pub(crate) arguments: Vec<String>,
-    pub(crate) environment: Vec<(String, String)>,
+#[cfg(any(test, feature = "test-support"))]
+pub struct ManagedFixtureLaunch {
+    pub agent: AgentId,
+    pub home: PathBuf,
+    pub arguments: Vec<String>,
+    pub environment: Vec<(String, String)>,
 }
 
 /// Each built-in agent's managed profile under `root` as a real launch gets
 /// it: the home and plugin written, and the launch environment (home
 /// variables, plugin, shell environment). `scripts/record-acp-fixture.py`
 /// records in these rather than in its own copy of the layout.
-#[cfg(test)]
-pub(crate) fn managed_fixture_launches(
-    root: &Path,
-) -> Result<Vec<ManagedFixtureLaunch>, HarnessError> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn managed_fixture_launches(root: &Path) -> Result<Vec<ManagedFixtureLaunch>, HarnessError> {
     struct NoAdapters;
     impl AdapterFactory for NoAdapters {
         fn create(
@@ -2592,7 +2611,7 @@ fn create_managed_home(home: &Path, definition: &AgentDefinition) -> io::Result<
 
 /// Order is the default-pick order: with equal readiness, a new chat starts on
 /// the first agent here.
-pub(super) fn built_in_definitions() -> Vec<AgentDefinition> {
+pub fn built_in_definitions() -> Vec<AgentDefinition> {
     let claude = pinned(CLAUDE_ACP_PACKAGE);
     let codex = pinned(CODEX_ACP_PACKAGE);
     #[cfg_attr(not(test_seams), allow(unused_mut))]
@@ -2978,7 +2997,8 @@ fn opencode_definition() -> AgentDefinition {
 /// oh-my-pi ships signed Bun-compiled executables as raw GitHub release
 /// assets; the digests are the release's own `SHA256SUMS.txt`. omp changes
 /// ACP behavior in patch releases, so a bump re-records
-/// `fixtures/omp-<version>.json` and goes through the roster spec.
+/// Core's `agent/fixtures/omp-<version>.json` and goes through the roster
+/// spec.
 const OMP_VERSION: &str = "19.8.14";
 const OMP_ARTIFACTS: [(&str, &str, &str); 2] = [
     (
@@ -3294,7 +3314,7 @@ fn invalid_status_with_node(component: &str, node: String) -> AgentRuntimeStatus
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{
+    use crate::{
         AdapterLifecycleState, AdapterStatus, HarnessAuthState, HarnessFuture, HarnessPrompt,
         HarnessSessionId, HarnessSessionSummary, HarnessStopReason, HarnessUpdateReceiver,
         HarnessUpdateSender,
@@ -4456,8 +4476,11 @@ mod tests {
             .launch
             .environment
             .contains(&("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into())));
-        assert_eq!(definition.launch_unset, ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
-        let unset = super::super::acp::definition_unset_variables(&definition);
+        assert_eq!(
+            definition.launch_unset,
+            ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+        );
+        let unset = crate::definition_unset_variables(&definition);
         assert_eq!(unset, ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
         assert_eq!(definition.catalog_probe, ProbeCleanup::ScratchSessionDir("--gemini-dir"));
         assert_eq!(definition.terminal_login_args, None);
@@ -4475,15 +4498,14 @@ mod tests {
     }
 
     /// agy's Google login lives in this Mac's Keychain, shared by every
-    /// managed profile and the user's own CLI. agy advertises `auth.logout`,
-    /// but Ottam never sends it: signing a profile out would sign the CLI out.
+    /// managed profile and the user's own CLI. Core's ACP client never sends
+    /// `auth.logout`, which Core's own tests pin.
     #[test]
-    fn agy_shares_this_macs_sign_in_and_is_never_signed_out() {
-        assert_eq!(agy_definition().presentation.sign_in_scope, SignInScope::Mac);
-        assert!(super::super::CLIENT_FEATURES.contains(&(
-            super::super::AcpFeature::AuthLogout,
-            super::super::ClientSupport::Unsupported
-        )));
+    fn agy_shares_this_macs_sign_in() {
+        assert_eq!(
+            agy_definition().presentation.sign_in_scope,
+            SignInScope::Mac
+        );
     }
 
     #[tokio::test]
@@ -5410,7 +5432,7 @@ mod tests {
 
     #[tokio::test]
     async fn coalesced_session_catalog_and_stop_preserves_new_observation() {
-        use crate::agent::model_catalog::{pinned_adapter_package, ModelCatalogService};
+        use crate::model_catalog::{pinned_adapter_package, ModelCatalogService};
 
         for (lifecycle, models_changed, selects_changed) in [
             (AdapterLifecycleState::Stopped, true, true),
@@ -5461,7 +5483,7 @@ mod tests {
             let default_model_id = models.first().map(|model| model.model_id.clone());
             let selects = if selects_changed {
                 AgentSessionSelects {
-                    modes: vec![crate::agent::AgentSelectOption {
+                    modes: vec![crate::AgentSelectOption {
                         id: "plan".into(),
                         display_name: "Plan".into(),
                         ..Default::default()
@@ -5564,7 +5586,7 @@ mod tests {
             &self,
             definition: AgentDefinition,
             generation: u64,
-            _services: crate::agent::AdapterServices,
+            _services: crate::AdapterServices,
         ) -> Arc<dyn HarnessAdapter> {
             self.created.fetch_add(1, Ordering::SeqCst);
             self.agent_ids
@@ -5683,7 +5705,7 @@ mod tests {
         fn new_session(
             &self,
             _cwd: PathBuf,
-            _config: crate::agent::SessionConfigRequest,
+            _config: crate::SessionConfigRequest,
         ) -> HarnessFuture<'_, HarnessSessionId> {
             unsupported()
         }

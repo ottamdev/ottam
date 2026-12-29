@@ -24,7 +24,6 @@ use crate::server::attention::Attention;
 use crate::server::chat::{BeginRunRecord, ChatService, ConfirmedSelection, PutBack};
 use crate::server::deferred::DeferredLane;
 use crate::server::outbound::OutboundSink;
-use crate::storage::repositories::ReleasedWorktree;
 use ottam_protocol::{
     AgentSessionID, AgentStopReason, AgentUpdate, ConversationCancelRunResult,
     ConversationDeleteResult, ConversationEventKind, ConversationHistoryReplay, ConversationID,
@@ -35,6 +34,7 @@ use ottam_protocol::{
     HarnessSessionCleanup, HarnessSessionCleanupStatus, ProjectID, RunInputStatus, RunOrigin,
     SessionOrigin, WorkspaceID,
 };
+use ottam_storage::repositories::ReleasedWorktree;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
@@ -1741,7 +1741,7 @@ impl ConversationRunCoordinator {
                     &params.conversation_id,
                     &prepared.input.run_input_id,
                     &params.run_id,
-                    crate::storage::models::DeliveryMode::NativeSteer,
+                    ottam_storage::models::DeliveryMode::NativeSteer,
                 )
                 .await?;
             context

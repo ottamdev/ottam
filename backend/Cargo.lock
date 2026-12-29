@@ -1616,6 +1616,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ottam-agent"
+version = "26.12.4"
+dependencies = [
+ "chrono",
+ "hex",
+ "libc",
+ "ottam-protocol",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ottam-core"
 version = "26.12.4"
 dependencies = [
@@ -1633,6 +1653,7 @@ dependencies = [
  "hex",
  "libc",
  "libsqlite3-sys",
+ "ottam-agent",
  "ottam-git",
  "ottam-protocol",
  "ottam-storage",

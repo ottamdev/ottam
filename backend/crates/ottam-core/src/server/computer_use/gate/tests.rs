@@ -431,7 +431,7 @@ async fn a_withdrawn_call_stops_waiting_on_another_call_s_ask() {
 
 #[tokio::test]
 async fn a_revoke_forgets_a_rule_stored_in_another_case() {
-    use crate::storage::repositories::{ComputerUseAppRuleRecord, ComputerUseAppRuleRepository};
+    use ottam_storage::repositories::{ComputerUseAppRuleRecord, ComputerUseAppRuleRepository};
     let home = tempfile::tempdir().unwrap();
     let database = Database::open_test_home(home.path().to_owned()).unwrap();
     database

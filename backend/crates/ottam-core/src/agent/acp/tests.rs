@@ -184,7 +184,7 @@ fn recorded_agy_session_offers_families_efforts_and_a_terminal_login() {
         .iter()
         .map(super::protocol::normalize_auth_method)
         .collect();
-    let login = crate::agent::auth::select_auth_method(
+    let login = ottam_agent::test_support::select_auth_method(
         &methods,
         None,
         crate::agent::SignInProof::Session,
@@ -701,7 +701,7 @@ fn write_fixture_recording_inputs() {
     let home_root = std::env::var_os("OTTAM_FIXTURE_HOME_ROOT")
         .expect("OTTAM_FIXTURE_HOME_ROOT names the managed homes' root");
     let mut managed: BTreeMap<_, _> =
-        super::super::registry::managed_fixture_launches(std::path::Path::new(&home_root))
+        ottam_agent::test_support::managed_fixture_launches(std::path::Path::new(&home_root))
             .expect("managed homes")
             .into_iter()
             .map(|launch| {
@@ -716,11 +716,13 @@ fn write_fixture_recording_inputs() {
                 )
             })
             .collect();
-    let agents: serde_json::Map<String, serde_json::Value> =
-        super::super::registry::built_in_definitions()
-            .into_iter()
-            .map(|definition| {
-                let binary = definition.adapter.as_ref().and_then(|adapter| match &adapter.source {
+    let agents: serde_json::Map<String, serde_json::Value> = super::super::built_in_definitions()
+        .into_iter()
+        .map(|definition| {
+            let binary = definition
+                .adapter
+                .as_ref()
+                .and_then(|adapter| match &adapter.source {
                     AdapterSource::Binary(binary) => binary.for_host().map(|artifact| {
                         let member = match &artifact.archive {
                             BinaryArchive::Raw => None,
@@ -735,19 +737,19 @@ fn write_fixture_recording_inputs() {
                     }),
                     AdapterSource::Npm => None,
                 });
-                let launch = &definition.launch;
-                let spec = serde_json::json!({
-                    "command": launch.command,
-                    "arguments": launch.arguments,
-                    "environment": launch.environment.iter().cloned().collect::<BTreeMap<_, _>>(),
-                    "unset": super::protocol::definition_unset_variables(&definition),
-                    "version": definition.adapter.as_ref().map(|adapter| adapter.version.clone()),
-                    "binary": binary,
-                    "managed": managed.remove(&definition.agent_id.0),
-                });
-                (definition.agent_id.0.clone(), spec)
-            })
-            .collect();
+            let launch = &definition.launch;
+            let spec = serde_json::json!({
+                "command": launch.command,
+                "arguments": launch.arguments,
+                "environment": launch.environment.iter().cloned().collect::<BTreeMap<_, _>>(),
+                "unset": crate::agent::definition_unset_variables(&definition),
+                "version": definition.adapter.as_ref().map(|adapter| adapter.version.clone()),
+                "binary": binary,
+                "managed": managed.remove(&definition.agent_id.0),
+            });
+            (definition.agent_id.0.clone(), spec)
+        })
+        .collect();
     let inputs = serde_json::json!({
         "initialize": super::protocol::initialize_request(),
         "agents": agents,
@@ -3081,9 +3083,7 @@ async fn existing_claude_refresh_lock_refuses_shutdown_without_changing_live_ada
         Arc::new(ScriptedBackend::default()),
     );
     adapter.start().await.unwrap();
-    let lock = home
-        .path()
-        .join(super::super::refresh_lock::CLAUDE_REFRESH_LOCK);
+    let lock = home.path().join(super::super::CLAUDE_REFRESH_LOCK);
     std::fs::create_dir(&lock).unwrap();
     let error = adapter.shutdown().await.unwrap_err();
     assert_eq!(error.kind, HarnessErrorKind::AuthRefreshBusy);
@@ -3125,7 +3125,7 @@ async fn managed_claude_shutdown_lets_a_refresh_in_its_home_finish() {
         Arc::new(ScriptedBackend::default()),
     ));
     adapter.start().await.unwrap();
-    let legacy = super::super::refresh_lock::fixture::legacy_lock(&home);
+    let legacy = ottam_agent::test_support::legacy_lock(&home);
     std::fs::create_dir(&legacy).unwrap();
     let stopping = adapter.clone();
     let shutdown = tokio::spawn(async move { stopping.shutdown().await });
@@ -3148,7 +3148,7 @@ async fn managed_claude_shutdown_does_not_wait_on_a_lock_whose_owner_exited() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    super::super::refresh_lock::fixture::abandoned_refresh(&home);
+    ottam_agent::test_support::abandoned_refresh(&home);
     let adapter = AcpHarnessAdapter::with_backend(
         managed_claude_definition(&home),
         1,
@@ -3250,7 +3250,7 @@ async fn existing_claude_refresh_started_during_shutdown_preserves_process_past_
 }
 
 fn context_lock(home: &std::path::Path) -> PathBuf {
-    home.join(super::super::refresh_lock::CLAUDE_REFRESH_LOCK)
+    home.join(super::super::CLAUDE_REFRESH_LOCK)
 }
 
 #[tokio::test]

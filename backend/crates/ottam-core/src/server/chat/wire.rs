@@ -1,11 +1,3 @@
-use crate::storage::error::StorageError;
-use crate::storage::models::{
-    AgentSession, AgentSessionStatus, ConversationMessage, ConversationProject,
-    ConversationProjectRole, ConversationRun, ConversationRunInput, DeliveryEvidence, MessageRole,
-    MessageSource, RunEvent, RunEventKind, RunInputDelivery, RunInputKind,
-    RunOrigin as DomainRunOrigin, RunStatus, SessionOrigin as DomainSessionOrigin,
-};
-use crate::storage::repositories::MessageWithInput;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ottam_protocol::{
     AgentSessionID, AgentSessionState, AgentSessionSummary, AgentStopReason,
@@ -19,6 +11,14 @@ use ottam_protocol::{
     ProjectID, ProjectSourceID, RunInputDeliveryEvidence, RunInputKind as WireRunInputKind,
     RunInputStatus as WireRunInputStatus, RunOrigin, SessionOrigin, WorkspaceID,
 };
+use ottam_storage::error::StorageError;
+use ottam_storage::models::{
+    AgentSession, AgentSessionStatus, ConversationMessage, ConversationProject,
+    ConversationProjectRole, ConversationRun, ConversationRunInput, DeliveryEvidence, MessageRole,
+    MessageSource, RunEvent, RunEventKind, RunInputDelivery, RunInputKind,
+    RunOrigin as DomainRunOrigin, RunStatus, SessionOrigin as DomainSessionOrigin,
+};
+use ottam_storage::repositories::MessageWithInput;
 use serde_json::{json, Value};
 
 /// The selections a run was started with, beyond the model, stored as the run's
@@ -182,14 +182,14 @@ pub(super) fn session_to_wire(session: AgentSession) -> AgentSessionSummary {
 
 pub(super) fn input_to_wire(input: ConversationRunInput) -> WireConversationRunInput {
     let status = match input.status() {
-        crate::storage::models::RunInputStatus::Pending => WireRunInputStatus::Pending,
-        crate::storage::models::RunInputStatus::Sending => WireRunInputStatus::Sending,
-        crate::storage::models::RunInputStatus::Delivered => WireRunInputStatus::Delivered,
-        crate::storage::models::RunInputStatus::DeliveryUnknown => {
+        ottam_storage::models::RunInputStatus::Pending => WireRunInputStatus::Pending,
+        ottam_storage::models::RunInputStatus::Sending => WireRunInputStatus::Sending,
+        ottam_storage::models::RunInputStatus::Delivered => WireRunInputStatus::Delivered,
+        ottam_storage::models::RunInputStatus::DeliveryUnknown => {
             WireRunInputStatus::DeliveryUnknown
         }
-        crate::storage::models::RunInputStatus::Failed => WireRunInputStatus::Failed,
-        crate::storage::models::RunInputStatus::Superseded => WireRunInputStatus::Superseded,
+        ottam_storage::models::RunInputStatus::Failed => WireRunInputStatus::Failed,
+        ottam_storage::models::RunInputStatus::Superseded => WireRunInputStatus::Superseded,
     };
     let (assigned, delivery_evidence) = match &input.delivery {
         RunInputDelivery::Pending => (None, None),
@@ -349,7 +349,7 @@ pub(super) fn event_to_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::models::{
+    use ottam_storage::models::{
         AgentSessionId, AssignedDelivery, ConversationId, ConversationMessageId, ConversationRunId,
         ConversationRunInputId, DeliveryMode, InputResolution, RunEventId, WorkspaceId,
     };

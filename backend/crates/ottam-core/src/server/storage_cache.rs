@@ -1,15 +1,11 @@
 //! Cache operations run off the dispatcher and never load a harness to evict.
-use crate::storage::{
-    payload::{
-        self,
-        cache::Recovery,
-        RevisionKey,
-    },
-    Database, StorageError,
-};
 use diesel::{
     prelude::*,
     sql_types::{BigInt, Nullable, Text},
+};
+use ottam_storage::{
+    payload::{self, cache::Recovery, RevisionKey},
+    Database, StorageError,
 };
 
 #[derive(QueryableByName)]

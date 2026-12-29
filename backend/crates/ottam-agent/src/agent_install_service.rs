@@ -27,15 +27,14 @@ use super::adapter_install::{
 use super::model_catalog::ModelCatalogService;
 use super::node_resolver::ResolvedNodeRuntime;
 use super::registry::AgentRegistry;
-use crate::agent::{
+use crate::net::HttpClient;
+use crate::{
     AdapterPackage, AgentId, BinaryAdapter, HarnessError, HarnessErrorKind, RuntimeAvailability,
 };
-use crate::net::HttpClient;
 
-pub(crate) type AgentInstallEventSink =
-    Arc<dyn Fn(AgentInstallEventParams) + Send + Sync + 'static>;
+pub type AgentInstallEventSink = Arc<dyn Fn(AgentInstallEventParams) + Send + Sync + 'static>;
 
-pub(crate) struct AgentInstallService {
+pub struct AgentInstallService {
     registry: Arc<AgentRegistry>,
     catalog: Arc<ModelCatalogService>,
     events: AgentInstallEventSink,
@@ -49,7 +48,7 @@ pub(crate) struct AgentInstallService {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InstallOutcome {
+pub enum InstallOutcome {
     Failed(String),
     Cancelled,
 }
@@ -96,7 +95,7 @@ enum AgentLifecycleOperation {
     Removing,
 }
 
-pub(crate) struct RemovalOperationGuard<'a> {
+pub struct RemovalOperationGuard<'a> {
     operations: &'a StdMutex<BTreeMap<AgentId, AgentLifecycleOperation>>,
     agent_id: AgentId,
 }
@@ -117,7 +116,7 @@ impl Drop for RemovalOperationGuard<'_> {
 }
 
 /// What a caller learns when an install is accepted (or joined).
-pub(crate) struct AcceptedAgentInstall {
+pub struct AcceptedAgentInstall {
     pub install_id: AgentInstallID,
     pub agent_id: AgentID,
     pub name: String,
@@ -159,7 +158,7 @@ impl From<AdapterInstallError> for InstallFailure {
 }
 
 impl AgentInstallService {
-    pub(crate) fn guard_profile_delete(
+    pub fn guard_profile_delete(
         &self,
         id: &AgentId,
     ) -> Result<RemovalOperationGuard<'_>, HarnessError> {
@@ -383,7 +382,7 @@ impl AgentInstallService {
             }
         }
         tracing::info!(
-            target: "ottam_core::agent",
+            target: "ottam_agent",
             agent_id = %agent_id,
             remove_home,
             "adapter removed"
@@ -457,7 +456,7 @@ impl AgentInstallService {
                 && installs.installed_other_version(definition.harness_id(), package)
             {
                 tracing::info!(
-                    target: "ottam_core::agent",
+                    target: "ottam_agent",
                     agent_id = %definition.agent_id,
                     version = %package.version,
                     "adapter pin moved; reinstalling in the background"
@@ -496,7 +495,7 @@ impl AgentInstallService {
             .is_some_and(RecordedOutcome::retry_due);
         if due && !self.registry.adapter_pin_installed(&definition) && consented {
             tracing::info!(
-                target: "ottam_core::agent",
+                target: "ottam_agent",
                 agent_id = %harness,
                 "retrying a failed adapter update on run start"
             );
@@ -542,7 +541,7 @@ impl AgentInstallService {
         tokio::spawn(async move {
             let started = Instant::now();
             tracing::info!(
-                target: "ottam_core::agent",
+                target: "ottam_agent",
                 agent_id = %agent_id,
                 version = %package.version,
                 "adapter install started"
@@ -554,7 +553,7 @@ impl AgentInstallService {
             match result {
                 Ok(()) => {
                     tracing::info!(
-                        target: "ottam_core::agent",
+                        target: "ottam_agent",
                         agent_id = %agent_id,
                         version = %package.version,
                         elapsed_ms,
@@ -570,7 +569,7 @@ impl AgentInstallService {
                 }
                 Err(InstallFailure::Cancelled) => {
                     tracing::info!(
-                        target: "ottam_core::agent",
+                        target: "ottam_agent",
                         agent_id = %agent_id,
                         elapsed_ms,
                         "adapter install cancelled"
@@ -586,7 +585,7 @@ impl AgentInstallService {
                 }
                 Err(InstallFailure::Message(error)) => {
                     tracing::warn!(
-                        target: "ottam_core::agent",
+                        target: "ottam_agent",
                         agent_id = %agent_id,
                         version = %package.version,
                         elapsed_ms,
@@ -743,7 +742,7 @@ impl AgentInstallService {
             InstallSource::Binary { .. } => ("binary", None),
         };
         tracing::info!(
-            target: "ottam_core::agent",
+            target: "ottam_agent",
             agent_id = %agent_id,
             source = source_kind,
             npm = npm.as_deref(),

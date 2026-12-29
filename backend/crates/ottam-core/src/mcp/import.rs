@@ -7,8 +7,7 @@
 //! that sign-in.
 
 use super::config::validate;
-use crate::agent::setup_detection::{self, read_config, MAX_CONFIG_BYTES};
-use crate::agent::HomeLayout;
+use crate::agent::{detect_existing_setup, read_config, HomeLayout, MAX_CONFIG_BYTES};
 use crate::core_error::CoreError;
 use ottam_protocol::{
     McpConfigValue, McpImportCandidate, McpImportCandidatesResult, McpImportSkipped,
@@ -49,7 +48,7 @@ fn setup_file(harness: &str) -> Result<(PathBuf, Shape), CoreError> {
             "Import reads Claude Code and Codex setups",
         ));
     }
-    let detected = setup_detection::detect(harness)
+    let detected = detect_existing_setup(harness)
         .map_err(|error| CoreError::new("mcpImportUnavailable", error.message))?;
     let HomeLayout::Existing { path, environment } = detected.layout else {
         return Err(unreadable("The setup has no home to read"));

@@ -2,14 +2,14 @@ use super::{
     conversations::active_conversation, ids::parse_conversation_id, wire::iso, ChatService,
 };
 use crate::core_error::CoreError;
-use crate::storage::database::read_snapshot;
-use crate::storage::error::StorageError;
-use crate::storage::repositories::transcript::{
+use chrono::{TimeZone, Utc};
+use diesel::SqliteConnection;
+use ottam_protocol::*;
+use ottam_storage::database::read_snapshot;
+use ottam_storage::error::StorageError;
+use ottam_storage::repositories::transcript::{
     TranscriptDetail, TranscriptRecord, TranscriptRepository as Repo, PAGE_RECORDS,
 };
-use chrono::{TimeZone, Utc};
-use ottam_protocol::*;
-use diesel::SqliteConnection;
 use serde_json::Value;
 use std::sync::OnceLock;
 use uuid::Uuid;
@@ -89,8 +89,8 @@ fn capture_status(
     visible_runs: &[String],
     include_recent: bool,
 ) -> Result<Vec<TranscriptCaptureStatus>, StorageError> {
-    use crate::storage::schema::{conversation_runs as runs, transcript_capture as capture};
     use diesel::prelude::*;
+    use ottam_storage::schema::{conversation_runs as runs, transcript_capture as capture};
     let mut query = runs::table
         .left_join(capture::table)
         .filter(runs::conversation_id.eq(conversation))
@@ -730,11 +730,11 @@ impl ChatService {
                         .collect::<Result<Vec<_>, _>>()?;
                     for item in &mut items {
                         if item.kind == TranscriptItemKind::Message {
-                            let id = crate::storage::models::ConversationMessageId::try_from(
+                            let id = ottam_storage::models::ConversationMessageId::try_from(
                                 item.item_id.clone(),
                             )?;
                             let message =
-                                crate::storage::repositories::ConversationRepository::get_message(
+                                ottam_storage::repositories::ConversationRepository::get_message(
                                     connection,
                                     &conversation,
                                     &id,
@@ -1075,10 +1075,10 @@ impl ChatService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::database::recorded_transaction;
-    use crate::storage::{models::*, repositories::*, Database};
     use crate::test_sqlite::reopen_home;
     use diesel::prelude::*;
+    use ottam_storage::database::recorded_transaction;
+    use ottam_storage::{models::*, repositories::*, Database};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -1094,8 +1094,8 @@ mod tests {
             async move {
                 database
                     .run("test.previewParity", move |connection| {
-                        use crate::storage::repositories::transcript::PREVIEW_BYTES;
-                        use crate::storage::schema::transcript_checkpoint_heads as heads;
+                        use ottam_storage::repositories::transcript::PREVIEW_BYTES;
+                        use ottam_storage::schema::transcript_checkpoint_heads as heads;
                         let heads = heads::table.count().get_result::<i64>(connection)?;
                         assert_eq!(heads > 0, expect_heads, "checkpoint heads: {heads}");
                         let (records, _) = Repo::list(connection, &conversation, None, 1000, None)?;
@@ -1130,7 +1130,7 @@ mod tests {
         let message = format!("a{}", "é".repeat(3000));
         chat.database
             .run("test.longMessage", move |connection| {
-                use crate::storage::schema::conversation_messages as messages;
+                use ottam_storage::schema::conversation_messages as messages;
                 diesel::update(messages::table)
                     .set(messages::body.eq(message))
                     .execute(connection)?;
@@ -1293,7 +1293,7 @@ mod tests {
             let saved_run = run.0.clone();
             chat.database
                 .run("test.partialCaptureWarning", move |connection| {
-                    use crate::storage::schema::transcript_capture as capture;
+                    use ottam_storage::schema::transcript_capture as capture;
                     diesel::update(capture::table.find(saved_run))
                         .set((
                             capture::state.eq("partial"),
@@ -1408,7 +1408,7 @@ mod tests {
         chat.transcript_coordinator.manual_checkpoints();
         chat.database
             .run("test.persistCaptureLoss", move |connection| {
-                use crate::storage::schema::transcript_capture as capture;
+                use ottam_storage::schema::transcript_capture as capture;
                 diesel::update(capture::table.find(run.0))
                     .set((
                         capture::state.eq("partial"),
@@ -1880,7 +1880,7 @@ mod tests {
                         request_options_json: None,
                         pending_input_id: &created.initial_input.unwrap().input.id,
                         sources: &[RunSourceSnapshot {
-                            root_kind: crate::storage::models::WorkingRootKind::WorkspaceFiles,
+                            root_kind: ottam_storage::models::WorkingRootKind::WorkspaceFiles,
                             project_id: None,
                             source_id: None,
                             canonical_path: "/tmp/transcript-test",
@@ -2474,7 +2474,7 @@ mod tests {
                 let mut changed = original.row.clone();
                 changed.revision += 1;
                 changed.body_byte_count += 1;
-                use crate::storage::schema::transcript_checkpoint_bodies as staged;
+                use ottam_storage::schema::transcript_checkpoint_bodies as staged;
                 diesel::insert_into(staged::table)
                     .values((
                         staged::conversation_id.eq(&conv),
@@ -2923,7 +2923,7 @@ mod tests {
         assert_eq!(read, body);
         chat.database
             .run("test.rawEvents", |connection| {
-                use crate::storage::schema::run_events;
+                use ottam_storage::schema::run_events;
                 assert_eq!(run_events::table.count().get_result::<i64>(connection)?, 0);
                 Ok(())
             })

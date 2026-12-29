@@ -388,11 +388,11 @@ pub struct SubagentFollowUpTool {
     pub message: &'static str,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl AgentDefinition {
     /// A neutral definition for unit tests; override what a test is about with
     /// struct-update syntax so definition fields change in one place.
-    pub(crate) fn for_test(agent_id: &str) -> Self {
+    pub fn for_test(agent_id: &str) -> Self {
         Self {
             agent_id: AgentId::new(agent_id),
             instance: None,

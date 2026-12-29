@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
-const DEFAULT_FILTER: &str = "ottam_core=info,ottam_git=info,ottam_storage=info,warn";
+const DEFAULT_FILTER: &str =
+    "ottam_core=info,ottam_git=info,ottam_storage=info,ottam_agent=info,warn";
 
 pub struct LoggingGuard {
     _file_guard: WorkerGuard,

@@ -7,8 +7,9 @@ publish = false
 
 [features]
 # Keeps the test seams in an optimized build (see `build.rs`); debug builds
-# always have them. Never enabled for a release bundle.
-test-seams = []
+# always have them. Never enabled for a release bundle. Carries over to the
+# agent runtime's own seams.
+test-seams = ["ottam-agent/test-seams"]
 
 [dependencies]
 agent-client-protocol = { version = "5.10", features = ["process", "unstable_session_fork"] }
@@ -19,6 +20,7 @@ async-trait = "0.1"
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ottam-agent = { path = "../ottam-agent" }
 ottam-git = { path = "../ottam-git" }
 ottam-protocol = { path = "../ottam-protocol" }
 ottam-storage = { path = "../ottam-storage" }
@@ -29,12 +31,10 @@ getrandom = "0.2"
 hex = "0.4"
 libc = "0.2"
 libsqlite3-sys = { version = "=0.38.2", features = ["bundled"] }
-# `default-tls` is native-tls, which on macOS is Security.framework: downloads
-# trust the system keychain, so corporate roots and user-installed certs work,
-# and the build stays plain `cargo` with no C/cmake step from a Rust crypto
-# backend. `macos-system-configuration` picks up the system proxy settings for
-# the same reason. No `stream` feature — `Response::chunk` covers streaming
-# without pulling futures-util in for a `StreamExt` import.
+# Parses MCP server URLs. Declared exactly as `ottam-agent` declares it, whose
+# downloads use it, so both resolve to one copy: `default-tls` is native-tls,
+# which on macOS is Security.framework, so the build stays plain `cargo` with
+# no C/cmake step from a Rust crypto backend.
 reqwest = { version = "0.12", default-features = false, features = [
     "charset",
     "default-tls",
@@ -87,6 +87,7 @@ core-foundation = "0.10"
 # Turns off SQLite's memory statistics before the unit-test binary's first
 # connection; see `test_sqlite`.
 ctor = "=1.0.13"
+ottam-agent = { path = "../ottam-agent", features = ["test-support"] }
 ottam-storage = { path = "../ottam-storage", features = ["test-support"] }
 tempfile = "3"
 # `start_paused` — the sign-in reveal and lifetime timers are minutes long, so

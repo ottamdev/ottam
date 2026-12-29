@@ -20,11 +20,6 @@ use super::responses::{core_error_response, error_response, success_response};
 use super::AgentServer;
 use crate::core_error::CoreError;
 use crate::mcp::{ComputerRoute, GrantFailureHook};
-use crate::storage::database::recorded_transaction;
-use crate::storage::repositories::{
-    ComputerUseAppRuleRecord, ComputerUseAppRuleRepository, CoreSettingsRepository,
-};
-use crate::storage::Database;
 use ottam_protocol::{
     ComputerUseAppRule, ComputerUseAppRuleKind, ComputerUseDaemonChangedParams,
     ComputerUseDaemonChangedResult, ComputerUseDaemonStatus, ComputerUseGetParams,
@@ -32,6 +27,11 @@ use ottam_protocol::{
     ComputerUseSetParams, ComputerUseState, ProtocolNotification, ProtocolRequest,
     METHOD_COMPUTER_USE_GRANT_FAILURE, METHOD_COMPUTER_USE_STATE_CHANGED,
 };
+use ottam_storage::database::recorded_transaction;
+use ottam_storage::repositories::{
+    ComputerUseAppRuleRecord, ComputerUseAppRuleRepository, CoreSettingsRepository,
+};
+use ottam_storage::Database;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;

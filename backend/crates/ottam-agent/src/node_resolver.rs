@@ -673,7 +673,7 @@ fn parse_which_output(stdout: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::registry::PREFERRED_NODE_MAJOR;
+    use crate::registry::PREFERRED_NODE_MAJOR;
     use std::sync::atomic::AtomicUsize;
     use std::sync::{mpsc, Arc, Barrier};
 

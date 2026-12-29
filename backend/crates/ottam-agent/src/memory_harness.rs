@@ -3,7 +3,7 @@
 //! steer turns out, holds turns open, and settles them itself, so
 //! orchestration runs without installed agents, credentials or a network.
 
-use crate::agent::{
+use crate::{
     AdapterFactory, AdapterLifecycleState, AdapterServices, AdapterStatus, AgentDefinition,
     HarnessAdapter, HarnessAuthState, HarnessCapabilities, HarnessError, HarnessErrorKind,
     HarnessFuture, HarnessPrompt, HarnessSessionId, HarnessSessionState, HarnessSessionSummary,
@@ -17,7 +17,7 @@ use tokio::sync::{oneshot, watch, Notify};
 
 /// What every harness a [`MemoryHarnessFactory`] builds supports and does.
 #[derive(Clone, Debug)]
-pub(crate) struct MemoryScript {
+pub struct MemoryScript {
     pub capabilities: HarnessCapabilities,
     /// Settle a running turn as cancelled as soon as it is cancelled, as most
     /// agents do. Off, the turn stays running until the test settles it.
@@ -51,7 +51,7 @@ impl Default for MemoryScript {
 
 /// A one-way latch a test opens to release whatever waits on it.
 #[derive(Debug, Default)]
-pub(crate) struct Gate {
+pub struct Gate {
     open: Mutex<bool>,
     notify: Notify,
     reached: Notify,
@@ -90,7 +90,7 @@ impl Gate {
 
 /// What a harness was asked to do, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum MemoryCall {
+pub enum MemoryCall {
     NewSession(HarnessSessionId),
     Prompt(HarnessSessionId, String),
     Steer(HarnessSessionId, String),
@@ -98,7 +98,7 @@ pub(crate) enum MemoryCall {
 }
 
 #[derive(Default)]
-pub(crate) struct MemoryHarnessFactory {
+pub struct MemoryHarnessFactory {
     pub script: MemoryScript,
     /// Scripts for particular agents, by agent id, in place of `script`, so
     /// one registry can hold providers that differ.
@@ -160,7 +160,7 @@ impl AdapterFactory for MemoryHarnessFactory {
 
 type TurnAnswer = Result<HarnessStopReason, HarnessError>;
 
-pub(crate) struct MemoryHarness {
+pub struct MemoryHarness {
     definition: AgentDefinition,
     status_tx: watch::Sender<AdapterStatus>,
     updates_tx: HarnessUpdateSender,
@@ -497,9 +497,7 @@ impl HarnessAdapter for MemoryHarness {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{
-        AgentId, AgentRegistry, AgentRuntimeStatus, Delivery, ModelSwitch, RuntimeProbe,
-    };
+    use crate::{AgentId, AgentRegistry, AgentRuntimeStatus, Delivery, ModelSwitch, RuntimeProbe};
     use std::time::Duration;
 
     struct ReadyProbe;

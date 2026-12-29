@@ -1,7 +1,7 @@
-use crate::storage::models::{ConversationProject, Project, ProjectSource, WorkspaceProject};
 use ottam_protocol::{
     ProjectID, ProjectSourceID, WorkingRootAvailability, WorkingRootKind, WorkingRootSummary,
 };
+use ottam_storage::models::{ConversationProject, Project, ProjectSource, WorkspaceProject};
 use std::path::Path;
 
 pub(super) enum ResolvedWorkingRoot<'a> {
