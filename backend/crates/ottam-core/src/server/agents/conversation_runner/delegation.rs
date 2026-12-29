@@ -17,11 +17,6 @@
 use super::{ConversationRunContext, ConversationRunCoordinator};
 use ottam_agent::{AgentDefinition, AgentId, ModelCatalogService};
 use crate::core_error::CoreError;
-use crate::orchestration::{
-    AgentCaller, ChildListing, ChildName, ChildState, ChildStop, ChildrenOnDelete, Delegate,
-    DelegateTarget, DelegationTargets, Delivery, NotesDelivered, Orchestrator, ReadHistory,
-    ReadToolCall, Refusal, RefusalKind, RemovedWorktree, Role,
-};
 use crate::server::attention::{Ended, Settle};
 use crate::server::chat::NewWorktreeSource;
 use crate::server::chat::{
@@ -31,6 +26,11 @@ use crate::server::chat::{
 use crate::server::text::excerpt;
 use crate::server::worktrees::{HeldCheckout, RemovalMark, SoleRemoval, WorktreeHost};
 use futures::future::BoxFuture;
+use ottam_orchestration::{
+    AgentCaller, ChildListing, ChildName, ChildState, ChildStop, ChildrenOnDelete, Delegate,
+    DelegateTarget, DelegationTargets, Delivery, NotesDelivered, Orchestrator, ReadHistory,
+    ReadToolCall, Refusal, RefusalKind, RemovedWorktree, Role,
+};
 use ottam_protocol::{
     ConversationContextUsage, ConversationDeleteResult, ConversationDetail, ConversationID,
     ConversationInitialMessage, ConversationListChangedParams, ConversationRunID,

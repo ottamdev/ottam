@@ -1673,6 +1673,7 @@ dependencies = [
  "ottam-acp",
  "ottam-agent",
  "ottam-git",
+ "ottam-orchestration",
  "ottam-protocol",
  "ottam-storage",
  "ottam-terminal",
@@ -1714,6 +1715,15 @@ dependencies = [
  "libc",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "ottam-orchestration"
+version = "26.12.4"
+dependencies = [
+ "futures",
+ "ottam-agent",
+ "ottam-protocol",
 ]
 
 [[package]]

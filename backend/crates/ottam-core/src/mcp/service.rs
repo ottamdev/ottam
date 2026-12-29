@@ -10,7 +10,6 @@ use super::computer::{
 };
 use super::config::McpServers;
 use super::ottam::{OttamEndpoint, OTTAM_ROUTE};
-use crate::orchestration::Orchestrator;
 use super::entries;
 use super::import;
 use super::managed::ManagedEndpoint;
@@ -23,6 +22,7 @@ use ottam_agent::{
     AgentId, HarnessAdapter, HarnessPermissionBroker, HomeLayout, McpConnections, McpServerEntry,
 };
 use crate::core_error::CoreError;
+use ottam_orchestration::Orchestrator;
 use ottam_protocol::{
     ConversationID, McpImportCandidatesResult, McpImportSource, McpServerConfig, McpServerID,
     McpServerState, McpServerStatus, McpServerSummary, McpServerTransport,

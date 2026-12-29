@@ -1772,7 +1772,7 @@ mod proxied {
         child: bool,
     }
 
-    use crate::orchestration::{
+    use ottam_orchestration::{
         AgentCaller, ChildListing, ChildName, ChildStop, Delegate, DelegateTarget,
         DelegationTargets, Delivery, Orchestrator, ReadHistory, ReadToolCall, Refusal,
         RemovedWorktree, Role,

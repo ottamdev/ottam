@@ -13,12 +13,12 @@
 
 use super::proxy::McpEndpoint;
 use super::tokens::McpCaller;
-use crate::orchestration::{
+use futures::future::BoxFuture;
+use ottam_orchestration::{
     AgentCaller, ChildListing, ChildName, ChildState, ChildStop, Delegate, DelegateTarget,
     DelegationTargets, Delivery, Orchestrator, ReadHistory, ReadToolCall, Refusal, RemovedWorktree,
     Role,
 };
-use futures::future::BoxFuture;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -44,12 +44,12 @@ const GET_CONVERSATION_INFO: &str = "get_conversation_info";
 /// The calling session as orchestration knows it. A shared token's caller
 /// must be [`McpCaller::attributed`] first, so it names the call's session.
 pub(crate) fn agent_caller(caller: &McpCaller) -> AgentCaller {
-    AgentCaller {
-        workspace_id: caller.workspace_id.clone(),
-        conversation_id: caller.conversation_id.clone(),
-        agent_id: caller.agent_id.clone(),
-        session_id: caller.session_id.clone(),
-    }
+    AgentCaller::for_validated_session(
+        caller.workspace_id.clone(),
+        caller.conversation_id.clone(),
+        caller.agent_id.clone(),
+        caller.session_id.clone(),
+    )
 }
 
 pub(crate) struct OttamEndpoint {

@@ -76,6 +76,11 @@ reject "an ACP adapter dependency on Core, storage, or MCP" \
   backend/crates/ottam-acp/Cargo.toml
 reject "the ACP SDK in Core" 'agent[-_]client[-_]protocol' \
   "$CORE/Cargo.toml" "$CORE/src" "$CORE/tests"
+# The orchestration contract names what is asked, never who carries or stores
+# it: Core implements it, and entry points such as MCP call it.
+reject "an orchestration dependency on Core, storage, ACP, or MCP" \
+  "$DEPENDENCY(ottam-(core|storage|acp|mcp)|agent-client-protocol|rmcp|diesel)" \
+  backend/crates/ottam-orchestration/Cargo.toml
 # One Core process serves every window; only the app runtime builds its client.
 reject "Core client construction outside OttamAppRuntime" \
   'OttamCoreProcessClient[[:space:]]*\(' app/Sources/OttamApp \

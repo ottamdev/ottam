@@ -21,6 +21,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 ottam-acp = { path = "../ottam-acp" }
 ottam-agent = { path = "../ottam-agent" }
 ottam-git = { path = "../ottam-git" }
+ottam-orchestration = { path = "../ottam-orchestration" }
 ottam-protocol = { path = "../ottam-protocol" }
 ottam-storage = { path = "../ottam-storage" }
 ottam-terminal = { path = "../ottam-terminal" }

@@ -113,6 +113,22 @@ is shorter than the runner's wait, which is shorter than its cancel grace. The
 runner asserts this whenever Core compiles outside its unit tests. Those tests
 shorten each crate's own value, never the contract's.
 
+## Orchestration
+
+The `ottam-orchestration` library holds the delegation contract alone
+(decided 2026-12-29): the commands, their typed outcomes and refusals, and
+the `Orchestrator` trait an agent's calls reach, so an entry point can call
+orchestration without depending on Core or converting between twin types.
+Core's coordinator implements it
+(`server/agents/conversation_runner/delegation.rs`). It never depends on
+Core, storage, ACP or MCP (`scripts/check-architecture-rules.sh` guards the
+manifest).
+
+An `AgentCaller` is the authority to act as a conversation. Only an entry
+point that has just validated the session builds one, never from a call's
+arguments. What only the user may do, such as Continue or going past the
+wake-up limit, is not on the trait.
+
 ## Review Diffs
 
 `git.diffSnapshot` compares one target (2026-12-01): `workingTree` against

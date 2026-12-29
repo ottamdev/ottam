@@ -5,6 +5,7 @@ members = [
     "crates/ottam-core",
     "crates/ottam-git",
     "crates/ottam-inspect",
+    "crates/ottam-orchestration",
     "crates/ottam-protocol",
     "crates/ottam-storage",
     "crates/ottam-terminal",

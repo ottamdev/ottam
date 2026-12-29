@@ -259,8 +259,9 @@ An agent delegates work to another agent through Ottam's own MCP tools on the
 conversation linked to its parent.
 
 Delegation is decided by orchestration commands, not by a transport
-(`ottam-core/src/orchestration.rs`, decided 2026-12-19 so an agent's tool
-call and a user's action follow one set of rules). The `ottam` route
+(the `ottam-orchestration` contract, decided 2026-12-19 so an agent's tool
+call and a user's action follow one set of rules; see
+[Orchestration](core.md#orchestration)). The `ottam` route
 validates the token, names the calling session, and words outcomes for the
 agent; the JSONL handlers for Continue, Send to Parent, Stop and delete map
 their requests the same way. Role, ownership, approval and turn checks belong

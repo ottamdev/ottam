@@ -6,7 +6,6 @@ pub mod git;
 pub mod home;
 pub mod logging;
 mod mcp;
-mod orchestration;
 pub mod server;
 #[cfg(test)]
 mod test_sqlite;
