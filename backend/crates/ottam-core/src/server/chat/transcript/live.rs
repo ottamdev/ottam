@@ -1,10 +1,8 @@
 //! Memory-owned transcript revisions. No coordinator lock crosses a database await.
 use super::{assembly::*, partial_capture_problem, to_wire_with_live, ChatService, Repo};
-use crate::{
-    core_error::CoreError,
-    diagnostics::{is_log_point, BoundedCounts},
-};
+use crate::core_error::CoreError;
 use diesel::prelude::*;
+use ottam_agent::diagnostics::{is_log_point, BoundedCounts};
 use ottam_protocol::*;
 use ottam_storage::{
     repositories::transcript::{prefix, TranscriptDetail, TranscriptRecord, TranscriptRow},

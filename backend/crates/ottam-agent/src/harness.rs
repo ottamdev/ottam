@@ -14,11 +14,18 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 pub type HarnessFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, HarnessError>> + Send + 'a>>;
 pub type HarnessPermissionFuture<'a> =
     Pin<Box<dyn Future<Output = HarnessPermissionOutcome> + Send + 'a>>;
+
+/// The longest [`HarnessAdapter::cancel_out_of_turn`] may take before the
+/// adapter gives up and fails it. Core's runner waits longer than this and
+/// less than its cancel grace, so a slow stop still reaches the run; the
+/// runner asserts that order.
+pub const OUT_OF_TURN_STOP_BUDGET: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterLifecycleState {

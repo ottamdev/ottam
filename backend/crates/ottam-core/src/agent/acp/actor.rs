@@ -22,9 +22,8 @@ use crate::agent::{
     HarnessQuestionOutcome, HarnessQuestionRequest, HarnessSessionId, HarnessSessionState,
     HarnessSessionSummary, HarnessStopReason, HarnessTurnUsage, HarnessUpdate, HarnessUpdateKind,
     HarnessUpdateSender, McpServerEntry, ModelSwitch, SessionConfigRequest, SignInProof,
-    SteeringCapability, OUT_OF_TURN_STOP_BUDGET,
+    SteeringCapability,
 };
-use crate::diagnostics::{record_unhandled, shape};
 use agent_client_protocol::v1::schema::{
     AuthenticateRequest, CancelNotification, CloseSessionRequest, ContentBlock,
     DeleteSessionRequest, HttpHeader, LoadSessionRequest, McpServer, McpServerHttp,
@@ -33,7 +32,10 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::v1::{ConnectionTo, Dispatch};
 use agent_client_protocol::{Agent, Handled, UntypedMessage};
+use ottam_agent::diagnostics::{record_unhandled, shape};
 use ottam_agent::elicitation;
+#[cfg(not(test))]
+use ottam_agent::OUT_OF_TURN_STOP_BUDGET;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
@@ -1992,6 +1994,11 @@ async fn close_held_session(
         }
     }
 }
+
+/// Shorter than the contract's, so a test of a close nobody answers is quick.
+/// It only has to outlast this crate's other stop tests.
+#[cfg(test)]
+pub(super) const OUT_OF_TURN_STOP_BUDGET: Duration = Duration::from_millis(250);
 
 /// How long Stop waits between closing children and closing their root. A
 /// closed child's report wakes the root well within a second (OpenCode

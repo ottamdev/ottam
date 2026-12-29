@@ -5,7 +5,6 @@ use crate::agent::{
     HarnessAuthTerminalCommand, HarnessError, HarnessErrorKind, HarnessPermissionOutcome,
     HarnessPrompt, HarnessSessionId, HarnessStopReason, HarnessUpdateKind,
 };
-use crate::diagnostics::{dropped_paths, record_unhandled, shape};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthMethodTerminal, ClientCapabilities, ContentBlock,
@@ -14,6 +13,7 @@ use agent_client_protocol::v1::schema::{
     SessionNotification, SessionUpdate, StopReason, SubagentCapabilities, TextContent,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, ErrorCode};
+use ottam_agent::diagnostics::{dropped_paths, record_unhandled, shape};
 use serde_json::Value;
 
 pub(super) const CLIENT_NAME: &str = "ottam";

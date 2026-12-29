@@ -599,7 +599,7 @@ fn native_subagent_frames_decode_for_both_adapters() {
 
 #[test]
 fn unhandled_session_updates_are_labeled_and_never_forwarded() {
-    use crate::diagnostics::unhandled_count;
+    use ottam_agent::diagnostics::unhandled_count;
     use serde_json::json;
     let agent = "unhandled-updates-test";
     let decode = |params: serde_json::Value| super::protocol::decode_session_update(agent, &params);
@@ -634,7 +634,7 @@ fn unhandled_session_updates_are_labeled_and_never_forwarded() {
 
 #[test]
 fn unhandled_fields_are_recorded_and_the_update_still_forwarded() {
-    use crate::diagnostics::unhandled_count;
+    use ottam_agent::diagnostics::unhandled_count;
     let agent = "unhandled-fields-test";
     let params = serde_json::json!({"sessionId": "s", "update": {
         "sessionUpdate": "agent_message_chunk",
@@ -657,7 +657,7 @@ fn unhandled_fields_are_recorded_and_the_update_still_forwarded() {
 #[test]
 fn unhandled_fields_excuse_defaults_only_where_the_sdk_omits_them() {
     use super::protocol::{is_omitted_default, to_json};
-    use crate::diagnostics::dropped_paths;
+    use ottam_agent::diagnostics::dropped_paths;
     use agent_client_protocol::v1::schema::SessionNotification;
     use serde_json::json;
     let dropped = |params: serde_json::Value| {
@@ -763,7 +763,7 @@ fn write_fixture_recording_inputs() {
 #[test]
 fn unhandled_nothing_in_the_recorded_sessions() {
     use super::protocol::{is_omitted_default, to_json};
-    use crate::diagnostics::dropped_paths;
+    use ottam_agent::diagnostics::dropped_paths;
     use agent_client_protocol::v1::schema::{
         CancelRequestNotification, CreateElicitationRequest, RequestPermissionRequest,
         SessionNotification,
@@ -2301,7 +2301,7 @@ async fn an_unanswered_stop_close_fails_within_the_budget() {
         .await
         .unwrap();
     let error = tokio::time::timeout(
-        crate::agent::OUT_OF_TURN_STOP_BUDGET * 2,
+        super::actor::OUT_OF_TURN_STOP_BUDGET * 2,
         stop_response,
     )
     .await

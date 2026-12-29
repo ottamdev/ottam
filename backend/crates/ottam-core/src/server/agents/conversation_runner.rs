@@ -18,12 +18,12 @@ use crate::agent::{
     ModelSwitch, PlanUsageService, SessionConfigRequest, SteeringCapability,
 };
 use crate::core_error::CoreError;
-use crate::diagnostics::{record_unhandled, shape};
 use crate::mcp::{McpGrant, McpService, SessionGrant};
 use crate::server::attention::Attention;
 use crate::server::chat::{BeginRunRecord, ChatService, ConfirmedSelection, PutBack};
 use crate::server::deferred::DeferredLane;
 use crate::server::outbound::OutboundSink;
+use ottam_agent::diagnostics::{record_unhandled, shape};
 use ottam_protocol::{
     AgentSessionID, AgentStopReason, AgentUpdate, ConversationCancelRunResult,
     ConversationDeleteResult, ConversationEventKind, ConversationHistoryReplay, ConversationID,

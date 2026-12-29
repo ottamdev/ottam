@@ -68,7 +68,7 @@ request, and drops the notification. It runs before dynamic handlers:
 adopting the SDK's session helpers means removing it. Declines use
 `retry: false`; a retry parks the frame, up to the SDK's cap.
 
-Dropped traffic logs as `Unhandled agent traffic` (`crate::diagnostics`) with
+Dropped traffic logs as `Unhandled agent traffic` (`ottam_agent::diagnostics`) with
 a label and the payload's shape, never values. Labels: `update:<tag>`,
 `malformed:<tag>`, `field:<tag>` (debug builds: dropped field, defaulted
 value, skipped list item ending `[]`), `unmodeled:<kind>`, `extension`
