@@ -130,7 +130,7 @@ def main() -> None:
     parser.add_argument("--histories", default="long", help="short is 250 KB, long is 4 MB")
     parser.add_argument("--replies", default="mixed", help="text leaves out code, tables and images")
     parser.add_argument("--animations", default="on", help="the text fade and the trailer's logo: on, off or both, as on,off")
-    parser.add_argument("--scenarios", default=",".join(SCENARIOS), help="also: fling, and selected for native text")
+    parser.add_argument("--scenarios", default=",".join(SCENARIOS), help="also: idle, fling, and selected for native text")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--no-build", action="store_true", help="reuse the app from the last build")
     options = parser.parse_args()

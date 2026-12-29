@@ -18,7 +18,9 @@ final class LabProbe {
     private var beganCPU = 0.0
     private var beganBodies = 0
 
-    func begin() {
+    /// Watching frames keeps the display at full rate and costs CPU itself, so a
+    /// phase in which nothing should happen goes without.
+    func begin(watchingFrames: Bool = true) {
         turns.reserveCapacity(20_000)
         frames.reserveCapacity(20_000)
         observe(.afterWaiting, order: .min) { [unowned self] in wokeAt = CACurrentMediaTime() }
@@ -27,10 +29,12 @@ final class LabProbe {
             if wokeAt > 0 { turns.append(CACurrentMediaTime() - wokeAt) }
             wokeAt = 0
         }
-        let link = CADisplayLink(target: self, selector: #selector(frame))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-        link.add(to: .main, forMode: .common)
-        self.link = link
+        if watchingFrames {
+            let link = CADisplayLink(target: self, selector: #selector(frame))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
         beganCPU = Self.cpuSeconds
         beganBodies = LabCounters.rowBodies
         began = CACurrentMediaTime()

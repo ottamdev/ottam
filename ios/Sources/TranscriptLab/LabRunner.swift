@@ -11,6 +11,9 @@ enum LabScenario: String, CaseIterable {
     /// The same with everything the reply has after two seconds selected.
     /// Native text only.
     case selected
+    /// Nothing but the running turn's trailer, for 15 seconds: what an agent that
+    /// is thinking costs.
+    case idle
     /// A steady scroll up through rows never shown, then back down.
     case scroll
     /// A thousand screenfuls up, one per frame, or to the start: for memory.
@@ -109,6 +112,7 @@ final class LabRunner {
             await stream(fixture, transcript)
             if options.scenario == .selected { report["selectedCharacters"] = transcript.selectedCharacters?() ?? 0 }
             report["detachedMoved"] = Double(scroll.contentOffset.y - start)
+        case .idle: await idle(transcript)
         case .scroll: await steadyScroll(scroll, transcript)
         case .scan: await scan(scroll, transcript)
         case .follow: await follow(scroll, transcript, fixture)
@@ -162,6 +166,16 @@ final class LabRunner {
         report["commits"] = streamer.commits
         report["modelMsPerCommit"] = 1_000 * streamer.modelSeconds / Double(max(1, streamer.commits))
         report["replyMatchesFullParse"] = streamer.matchesFullParse
+    }
+
+    private func idle(_ transcript: LabTranscript) async {
+        transcript.isRunning = true
+        await pause(1)
+        let probe = LabProbe()
+        probe.begin(watchingFrames: false)
+        await pause(15)
+        report["phase"] = probe.end()
+        transcript.isRunning = false
     }
 
     private func steadyScroll(_ scroll: UIScrollView, _ transcript: LabTranscript) async {

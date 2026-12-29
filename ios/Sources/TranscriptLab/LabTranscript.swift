@@ -44,7 +44,7 @@ final class LabTranscript {
     /// Whether text fades in and a trailer shows that the agent is working.
     @ObservationIgnored let isAnimated: Bool
     /// Whether a reply is streaming.
-    fileprivate(set) var isRunning = false {
+    var isRunning = false {
         didSet { onChange?(.running) }
     }
     /// How far above the end of the content the last row ends.
