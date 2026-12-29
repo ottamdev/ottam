@@ -1,4 +1,6 @@
 """Contract tests; fake toolchains keep routing and failure tests inexpensive."""
+import contextlib
+import fcntl
 import os
 import importlib.util
 from pathlib import Path
@@ -22,7 +24,7 @@ class Workflows(unittest.TestCase):
         for directory in ("scripts/lib", ".githooks", "backend", "bin"):
             (self.root / directory).mkdir(parents=True)
         for name in ("test-app.sh", "test-rust-core.sh", "prune-rust-target.sh",
-                     "check-migrations.sh", "check-secrets.sh", "lib/check_secrets.py",
+                     "lib/prune_rust_target.py", "check-migrations.sh", "check-secrets.sh", "lib/check_secrets.py",
                      "install-git-hooks.sh", "lib/xcode-developer-dir.sh",
                      "lib/swift-test.sh"):
             shutil.copy2(ROOT / "scripts" / name, self.root / "scripts" / name)
@@ -561,6 +563,178 @@ class Workflows(unittest.TestCase):
         self.run_cmd("git", "commit", "-qm", "evil merge", "--no-verify")
         self.assertIn("side.txt:2: GitHub token",
                       self.run_cmd("scripts/check-secrets.sh", "HEAD~2", "HEAD", status=1))
+
+
+def load_pruner():
+    spec = importlib.util.spec_from_file_location(
+        "prune_rust_target", ROOT / "scripts/lib/prune_rust_target.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PRUNER = load_pruner()
+KIB = 1024
+UNIT = 128 * KIB
+LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+
+
+class RustTargetPruning(unittest.TestCase):
+    """A fake Cargo target: no cargo runs, the pruner only sees files."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="ottam-prune-")
+        self.addCleanup(temp.cleanup)
+        self.target = Path(temp.name) / "target"
+        self.profile = self.target / "debug"
+        for name in (".fingerprint/dep-0123456789abcdef", "deps", "incremental"):
+            (self.profile / name).mkdir(parents=True)
+        for name in LOCKS:
+            (self.profile / name).touch()
+        (self.target / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        self.blob(self.profile / ".fingerprint/dep-0123456789abcdef/lib-dep", KIB)
+        self.blob(self.profile / "deps/libdep-0123456789abcdef.rlib", 64 * KIB)
+        # Incremental units, compiled oldest to newest.
+        for age, name in enumerate(("old", "middle", "new")):
+            self.unit(name, 1000 * (age + 1))
+
+    def blob(self, path, size):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(os.urandom(size))
+
+    def unit(self, name, mtime):
+        unit = self.profile / "incremental" / f"{name}-1abc"
+        self.blob(unit / "s-session/query-cache.bin", UNIT)
+        for path in (unit / "s-session/query-cache.bin", unit / "s-session", unit):
+            os.utime(path, (mtime, mtime))
+        return unit
+
+    def used(self):
+        return PRUNER.Usage(str(self.target)).used
+
+    def prune(self, cap, status=0):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/lib/prune_rust_target.py"), str(self.target), str(cap)],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        self.assertEqual(result.returncode, status, result.stdout)
+        return result.stdout
+
+    def units(self):
+        return sorted(path.name for path in (self.profile / "incremental").iterdir())
+
+    @contextlib.contextmanager
+    def hold(self, path):
+        """Hold one lock the way a running Cargo does."""
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
+
+    def test_under_the_cap_nothing_changes(self):
+        self.assertEqual(self.prune(self.used()), "")
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_oldest_incremental_goes_first_down_to_the_watermark(self):
+        used = self.used()
+        # The watermark falls between removing one unit and removing two.
+        cap = int((used - 1.5 * UNIT) / PRUNER.LOW_WATERMARK)
+        self.assertLess(cap, used)
+        output = self.prune(cap)
+        self.assertIn("removed 2 incremental dirs", output)
+        self.assertEqual(self.units(), ["new-1abc"])
+        self.assertTrue((self.profile / "deps/libdep-0123456789abcdef.rlib").exists())
+        self.assertFalse((self.target / PRUNER.TRASH).exists())
+        self.assertLessEqual(self.used(), cap * PRUNER.LOW_WATERMARK)
+
+    def test_a_full_clean_keeps_only_the_locks_when_incremental_is_not_enough(self):
+        output = self.prune(32 * KIB)
+        self.assertIn("next build is cold", output)
+        self.assertEqual(sorted(path.name for path in self.profile.iterdir()), sorted(LOCKS))
+        self.assertEqual(sorted(path.name for path in self.target.iterdir()), ["CACHEDIR.TAG", "debug"])
+
+    def test_a_hard_link_into_deps_frees_nothing_until_both_names_go(self):
+        # rustc hard-links incremental work products into deps/.
+        shared = self.profile / "incremental/old-1abc/s-session/query-cache.bin"
+        os.link(shared, self.profile / "deps/dep-0123456789abcdef.object.o")
+        used = self.used()
+        # The watermark needs one unit's bytes back. Counting the linked bytes
+        # as freed would stop after the oldest unit.
+        cap = int((used - UNIT + 4 * KIB) / PRUNER.LOW_WATERMARK)
+        self.assertLess(cap, used)
+        output = self.prune(cap)
+        self.assertIn("removed 2 incremental dirs", output)
+        self.assertEqual(self.units(), ["new-1abc"])
+        self.assertTrue((self.profile / "deps/dep-0123456789abcdef.object.o").exists())
+
+    def test_a_held_lock_skips_without_waiting(self):
+        for name in LOCKS:
+            with self.subTest(lock=name), self.hold(self.profile / name):
+                output = self.prune(32 * KIB)
+                self.assertIn(f"{name} is held by a running Cargo", output)
+                self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_missing_lock_file_skips(self):
+        (self.profile / ".cargo-artifact-lock").unlink()
+        output = self.prune(32 * KIB)
+        self.assertIn(".cargo-artifact-lock is missing", output)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_an_unfamiliar_layout_skips(self):
+        shutil.rmtree(self.profile)
+        self.blob(self.target / "unknown/data.bin", UNIT)
+        output = self.prune(32 * KIB)
+        self.assertIn("no Cargo profile dir found", output)
+        self.assertTrue((self.target / "unknown/data.bin").exists())
+
+    def test_every_profile_and_triple_dir_must_be_lockable(self):
+        triple = self.target / "aarch64-apple-darwin/debug"
+        (triple / ".fingerprint").mkdir(parents=True)
+        for name in LOCKS:
+            (triple / name).touch()
+        with self.hold(triple / ".cargo-build-lock"):
+            self.assertIn("is held by a running Cargo", self.prune(32 * KIB))
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_leftover_trash_goes_only_under_the_lock(self):
+        # What an interrupted prune leaves behind.
+        self.blob(self.target / PRUNER.TRASH / "1-old-1abc/s-session/query-cache.bin", UNIT)
+        with self.hold(self.profile / ".cargo-build-lock"):
+            self.assertEqual(self.prune(self.used() * 2), "")
+        self.assertTrue((self.target / PRUNER.TRASH).exists())
+
+    def test_leftover_trash_is_emptied_first(self):
+        self.blob(self.target / PRUNER.TRASH / "1-old-1abc/s-session/query-cache.bin", UNIT)
+        self.assertEqual(self.prune(self.used() * 2), "")
+        self.assertFalse((self.target / PRUNER.TRASH).exists())
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_the_entry_point_reads_the_cap_and_the_target(self):
+        root = Path(self.target).parent / "checkout"
+        (root / "scripts/lib").mkdir(parents=True)
+        for name in ("prune-rust-target.sh", "lib/prune_rust_target.py"):
+            shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
+        env = dict(os.environ, CARGO_TARGET_DIR=str(self.target))
+
+        def run(cap, status=0):
+            result = subprocess.run([str(root / "scripts/prune-rust-target.sh")], text=True,
+                                    env=dict(env, OTTAM_RUST_TARGET_MAX_GB=cap), timeout=30,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(result.returncode, status, result.stdout)
+            return result.stdout
+
+        self.assertIn("must be a number of GB", run("lots", status=64))
+        self.assertEqual(run("20"), "")
+        self.assertEqual(run("0"), "")
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+        # 0.0003 GB is 314 KiB: over the cap, and the newest unit fits under 75%.
+        self.assertIn("removed 2 incremental dirs", run("0.0003"))
+        self.assertEqual(self.units(), ["new-1abc"])
+        # Without CARGO_TARGET_DIR the checkout's own backend/target is the target.
+        env.pop("CARGO_TARGET_DIR")
+        self.assertEqual(run("0.0003"), "")
+        self.assertEqual(self.units(), ["new-1abc"])
 
 
 if __name__ == "__main__":
