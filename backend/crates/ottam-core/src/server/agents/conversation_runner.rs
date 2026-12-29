@@ -24,7 +24,6 @@ use crate::server::attention::Attention;
 use crate::server::chat::{BeginRunRecord, ChatService, ConfirmedSelection, PutBack};
 use crate::server::deferred::DeferredLane;
 use crate::server::outbound::OutboundSink;
-use crate::storage::repositories::ReleasedWorktree;
 use ottam_protocol::{
     AgentSessionID, AgentStopReason, AgentUpdate, ConversationCancelRunResult,
     ConversationDeleteResult, ConversationEventKind, ConversationHistoryReplay, ConversationID,
@@ -35,6 +34,7 @@ use ottam_protocol::{
     HarnessSessionCleanup, HarnessSessionCleanupStatus, ProjectID, RunInputStatus, RunOrigin,
     SessionOrigin, WorkspaceID,
 };
+use ottam_storage::repositories::ReleasedWorktree;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
@@ -640,10 +640,7 @@ impl ConversationRunCoordinator {
                     .get("title")
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                if title
-                    .as_deref()
-                    .is_some_and(is_ottam_prompt_fallback_title)
-                {
+                if title.as_deref().is_some_and(is_ottam_prompt_fallback_title) {
                     if let Some(object) = payload.as_object_mut() {
                         object.remove("title");
                     }
@@ -893,7 +890,8 @@ fn normalized_session_metadata(
                     .map(|option| option.current_value.clone())
                     .filter(|value| !value.is_empty())
             };
-            let (mode, model, level) = (current("mode"), current("model"), current("thought_level"));
+            let (mode, model, level) =
+                (current("mode"), current("model"), current("thought_level"));
             result.current_mode_id = mode;
             result.current_model_id = model;
             result.current_thought_level_id = level;
@@ -1741,7 +1739,7 @@ impl ConversationRunCoordinator {
                     &params.conversation_id,
                     &prepared.input.run_input_id,
                     &params.run_id,
-                    crate::storage::models::DeliveryMode::NativeSteer,
+                    ottam_storage::models::DeliveryMode::NativeSteer,
                 )
                 .await?;
             context
@@ -2657,7 +2655,8 @@ impl ConversationRunCoordinator {
         completion: ConversationRunCompletion,
         finished: &CancellationToken,
     ) {
-        self.settle_carried_notes(context, notes_unread(&completion)).await;
+        self.settle_carried_notes(context, notes_unread(&completion))
+            .await;
         match completion {
             ConversationRunCompletion::CancelledBeforeBinding => {
                 self.mark_context_input_failed(context, "runCanceled").await;

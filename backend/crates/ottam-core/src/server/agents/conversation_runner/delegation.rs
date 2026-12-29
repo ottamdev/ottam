@@ -23,16 +23,14 @@ use crate::orchestration::{
     ReadToolCall, Refusal, RefusalKind, RemovedWorktree, Role,
 };
 use crate::server::attention::{Ended, Settle};
+use crate::server::chat::NewWorktreeSource;
 use crate::server::chat::{
     ChatService, ChildLink, DelegatedChild, NewChild, PutBack, WaitingNote,
     HISTORY_DEFAULT_ENTRIES, HISTORY_MAX_ENTRIES,
 };
-use crate::server::chat::NewWorktreeSource;
 use crate::server::text::excerpt;
 use crate::server::worktrees::{HeldCheckout, RemovalMark, SoleRemoval, WorktreeHost};
-use crate::storage::models::{ConversationId, ProjectId, ProjectSourceId, WorkspaceId};
-use crate::storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
-use crate::storage::Database;
+use futures::future::BoxFuture;
 use ottam_protocol::{
     ConversationContextUsage, ConversationDeleteResult, ConversationDetail, ConversationID,
     ConversationInitialMessage, ConversationListChangedParams, ConversationRunID,
@@ -42,7 +40,9 @@ use ottam_protocol::{
     WorkingRootAvailability, WorkingRootKind, WorkingRootSelection, WorkingRootSummary,
     WorkspaceID, DELEGATION_ACK_DIRECTIVE, METHOD_CONVERSATION_LIST_CHANGED,
 };
-use futures::future::BoxFuture;
+use ottam_storage::models::{ConversationId, ProjectId, ProjectSourceId, WorkspaceId};
+use ottam_storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
+use ottam_storage::Database;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -507,7 +507,10 @@ struct RemovingWorktree {
 }
 
 impl RemovingWorktree {
-    fn mark(coordinator: &ConversationRunCoordinator, folder: PathBuf) -> Result<Self, MarkRefused> {
+    fn mark(
+        coordinator: &ConversationRunCoordinator,
+        folder: PathBuf,
+    ) -> Result<Self, MarkRefused> {
         let delegation = &coordinator.delegation;
         let mut gate = delegation.worktree_gate();
         if gate.starting.contains_key(&folder) {
@@ -1843,23 +1846,27 @@ impl ConversationRunCoordinator {
             worktree.base_commit.clone(),
         );
         let parent_path = parent_root.canonical_path.clone();
-        let checked = crate::git::run_blocking("worktreeRemovalCheck", move || -> Result<_, CoreError> {
-            use ottam_git::git;
-            let changes = git::worktree_changes(&path, &branch, &base)?;
-            let parent_head = git::head_commit(&parent_path)?;
-            let mut unmerged = false;
-            for commit in [git::branch_commit(&path, &branch)?, git::head_commit(&path)?]
+        let checked =
+            crate::git::run_blocking("worktreeRemovalCheck", move || -> Result<_, CoreError> {
+                use ottam_git::git;
+                let changes = git::worktree_changes(&path, &branch, &base)?;
+                let parent_head = git::head_commit(&parent_path)?;
+                let mut unmerged = false;
+                for commit in [
+                    git::branch_commit(&path, &branch)?,
+                    git::head_commit(&path)?,
+                ]
                 .into_iter()
                 .flatten()
-            {
-                unmerged |= match &parent_head {
-                    Some(head) => !git::is_ancestor(&parent_path, &commit, head)?,
-                    None => true,
-                };
-            }
-            Ok((changes, unmerged))
-        })
-        .await;
+                {
+                    unmerged |= match &parent_head {
+                        Some(head) => !git::is_ancestor(&parent_path, &commit, head)?,
+                        None => true,
+                    };
+                }
+                Ok((changes, unmerged))
+            })
+            .await;
         let (changes, unmerged) = checked.map_err(|error| {
             kept(format!(
                 "Ottam could not read {name}'s worktree, so it was kept: {}",
@@ -1896,9 +1903,7 @@ impl ConversationRunCoordinator {
         let removing = match RemovingWorktree::mark(self, folder) {
             Ok(removing) => removing,
             Err(MarkRefused::Removing) => {
-                return Err(kept(format!(
-                    "{name}'s worktree is already being removed."
-                )))
+                return Err(kept(format!("{name}'s worktree is already being removed.")))
             }
             Err(MarkRefused::Starting) => return Err(still_working()),
         };
@@ -2524,7 +2529,11 @@ impl ConversationRunCoordinator {
 
     /// Whether the user drove `run`: a prompted run as it was recorded, an
     /// autonomous one as the prompted run before it. Run ids order by time.
-    pub(in crate::server::agents) fn user_drove(&self, conversation: &ConversationID, run: &ConversationRunSummary) -> bool {
+    pub(in crate::server::agents) fn user_drove(
+        &self,
+        conversation: &ConversationID,
+        run: &ConversationRunSummary,
+    ) -> bool {
         let prompted = self.delegation.prompted_runs();
         let Some(runs) = prompted.get(conversation) else {
             return false;
@@ -2702,7 +2711,10 @@ impl ConversationRunCoordinator {
             // First, so cutting a long report never cuts where the work is.
             let body = match Self::own_worktree(chat, &parent, &conversation).await {
                 Some(root) if body.trim().is_empty() => {
-                    format!("{}\n\n(no final message)", worktree_report(chat, &root).await)
+                    format!(
+                        "{}\n\n(no final message)",
+                        worktree_report(chat, &root).await
+                    )
                 }
                 Some(root) => format!("{}\n\n{body}", worktree_report(chat, &root).await),
                 None => body,
@@ -2919,11 +2931,8 @@ impl ConversationRunCoordinator {
         // registered, so a removal cannot mark the folder in between: a
         // refused delivery posts nothing. An automatic one is tried again
         // if the removal keeps the folder.
-        let _starting = StartingRun::begin_wake(
-            &self.delegation,
-            &root,
-            automatic.then_some((parent, chat)),
-        )?;
+        let _starting =
+            StartingRun::begin_wake(&self.delegation, &root, automatic.then_some((parent, chat)))?;
         let detail = chat.conversation_detail(parent).await?;
         let latest = detail
             .latest_run_page

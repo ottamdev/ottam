@@ -8,10 +8,10 @@
 /// had in flight keeps the old database until it ends, and a process another
 /// test spawns at that moment can hold an inherited lock descriptor until it
 /// execs. Waits up to five seconds for the lock instead of failing.
-pub(crate) async fn reopen_home(home: &std::path::Path) -> crate::storage::Database {
+pub(crate) async fn reopen_home(home: &std::path::Path) -> ottam_storage::Database {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        match crate::storage::Database::open(home.to_path_buf()) {
+        match ottam_storage::Database::open(home.to_path_buf()) {
             Ok(database) => return database,
             Err(error)
                 if error.kind == "coreAlreadyRunning" && std::time::Instant::now() < deadline =>
@@ -38,8 +38,7 @@ fn disable_sqlite_memory_statistics() {
 #[test]
 fn sqlite_memory_statistics_are_off() {
     let home = tempfile::TempDir::new().expect("temporary home");
-    let _database =
-        crate::storage::Database::open(home.path().to_owned()).expect("opens database");
+    let _database = ottam_storage::Database::open(home.path().to_owned()).expect("opens database");
     // SAFETY: a read of SQLite's global counter.
     assert_eq!(unsafe { libsqlite3_sys::sqlite3_memory_used() }, 0);
 }

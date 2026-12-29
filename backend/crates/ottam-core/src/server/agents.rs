@@ -590,7 +590,7 @@ impl AgentRuntimeBridge {
     ) -> Result<
         (
             ConversationDeleteResult,
-            Vec<crate::storage::repositories::ReleasedWorktree>,
+            Vec<ottam_storage::repositories::ReleasedWorktree>,
         ),
         CoreError,
     > {

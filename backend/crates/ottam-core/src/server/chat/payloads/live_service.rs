@@ -1,6 +1,6 @@
 //! Live descriptors and publication leases; byte queues belong exclusively to Worker.
 use super::*;
-use crate::storage::payload::{self, worker::OutputId, Reader, RevisionKey};
+use ottam_storage::payload::{self, worker::OutputId, Reader, RevisionKey};
 use std::time::Duration;
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -691,10 +691,9 @@ impl PayloadService {
             };
         let database = self.database.clone();
         let after = *cursor;
-        let Ok(Ok(candidates)) = tokio::task::spawn_blocking(move || {
-            database.payload_maintenance()?.candidates(after)
-        })
-        .await
+        let Ok(Ok(candidates)) =
+            tokio::task::spawn_blocking(move || database.payload_maintenance()?.candidates(after))
+                .await
         else {
             return true;
         };

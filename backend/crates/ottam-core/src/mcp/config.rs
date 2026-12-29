@@ -6,13 +6,13 @@
 use super::oauth::{OAuthCache, StoredOAuth};
 use super::secrets::SecretStore;
 use crate::core_error::CoreError;
-use crate::storage::models::WorkspaceId;
-use crate::storage::repositories::{McpServerRecord, McpServerRepository, WorkspaceRepository};
-use crate::storage::Database;
 use ottam_protocol::{
     McpConfigValue, McpServerConfig, McpServerID, McpServerState, McpServerStatus,
     McpServerSummary, McpServerTransport, WorkspaceID,
 };
+use ottam_storage::models::WorkspaceId;
+use ottam_storage::repositories::{McpServerRecord, McpServerRepository, WorkspaceRepository};
+use ottam_storage::Database;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -288,8 +288,6 @@ fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
     );
 }
 use crate::agent::HarnessAdapter;
-use crate::storage::repositories::WorkspaceRepository;
-use crate::storage::Database;
 use ottam_protocol::{
     AgentEmptyResult, AgentStopReason, AgentUpdate, ConversationEventDeltaParams as WireEventDelta,
     ConversationInitialMessage, ConversationRunInputID, ConversationRunStatus,
@@ -297,6 +295,8 @@ use ottam_protocol::{
     ProtocolRequest, RunInputStatus, RunOrigin, SessionOrigin, WorkingRootSelection,
     METHOD_AGENT_REQUEST_PERMISSION, METHOD_CONVERSATION_EVENT_DELTA,
 };
+use ottam_storage::repositories::WorkspaceRepository;
+use ottam_storage::Database;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -8331,9 +8331,9 @@ async fn delegation_harness() -> ContinuityHarness {
         .env
         .database
         .run("test.namedAgent", |connection| {
-            crate::storage::repositories::NamedAgentRepository::insert(
+            ottam_storage::repositories::NamedAgentRepository::insert(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     id: uuid::Uuid::now_v7().to_string(),
                     name: "review-bot".into(),
                     engine_id: "codex".into(),
@@ -8613,12 +8613,12 @@ async fn a_child_copies_its_parents_always_allow_outside_bypass_mode() {
         .env
         .database
         .run("test.namedAgentMode", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     mode_id: Some("auto".into()),
                     ..named
                 },
@@ -8694,12 +8694,12 @@ async fn named_children_follow_their_agents_seed() {
         .env
         .database
         .run("test.namedAgentSeed", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     avatar_seed: Some(11),
                     ..named
                 },
@@ -8741,8 +8741,8 @@ async fn named_children_follow_their_agents_seed() {
         .env
         .database
         .run("test.childSeeds", |connection| {
-            use crate::storage::schema::conversations;
             use diesel::prelude::*;
+            use ottam_storage::schema::conversations;
             Ok(conversations::table
                 .filter(conversations::delegated_agent_name.is_not_null())
                 .select(conversations::delegated_avatar_seed)
@@ -8756,12 +8756,12 @@ async fn named_children_follow_their_agents_seed() {
         .env
         .database
         .run("test.namedAgentRename", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     name: "linter".into(),
                     avatar_seed: Some(12),
                     ..named
@@ -8905,12 +8905,12 @@ async fn an_omp_child_skips_plan_mode_unless_its_parent_asks() {
         .env
         .database
         .run("test.namedAgentEngine", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     engine_id: "omp".into(),
                     ..named
                 },
@@ -9046,12 +9046,12 @@ async fn a_failed_child_tells_its_parent_why() {
         .env
         .database
         .run("test.namedAgentModel", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     model_id: Some("unavailable".into()),
                     ..named
                 },
@@ -11922,9 +11922,9 @@ struct WorktreeDelegation {
 async fn add_review_bot(env: &ChatEnv) {
     env.database
         .run("test.namedAgent", |connection| {
-            crate::storage::repositories::NamedAgentRepository::insert(
+            ottam_storage::repositories::NamedAgentRepository::insert(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     id: uuid::Uuid::now_v7().to_string(),
                     name: "review-bot".into(),
                     engine_id: "codex".into(),
@@ -11942,8 +11942,8 @@ async fn add_review_bot(env: &ChatEnv) {
 }
 
 async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
-    use crate::storage::models::{ProjectId, WorkspaceId};
-    use crate::storage::repositories::ProjectRepository;
+    use ottam_storage::models::{ProjectId, WorkspaceId};
+    use ottam_storage::repositories::ProjectRepository;
     let env = chat_env().await;
     let repo = TempDir::new().expect("temporary repository");
     let primary = repo.path().canonicalize().expect("resolves the repository");
@@ -12428,7 +12428,7 @@ async fn a_childs_worktree_starts_at_its_parents_commit() {
             git_in(Path::new(&root.canonical_path), &["rev-parse", "HEAD"]),
             parent_head
         );
-        let source_id = crate::storage::models::ProjectSourceId::try_from(
+        let source_id = ottam_storage::models::ProjectSourceId::try_from(
             root.source_id.expect("a source").0.as_str(),
         )
         .expect("source id");
@@ -12436,7 +12436,7 @@ async fn a_childs_worktree_starts_at_its_parents_commit() {
             .env
             .database
             .run("test.source", move |connection| {
-                crate::storage::repositories::ProjectRepository::get_source(connection, &source_id)
+                ottam_storage::repositories::ProjectRepository::get_source(connection, &source_id)
             })
             .await
             .expect("reads the source");
@@ -12473,9 +12473,9 @@ async fn a_worktree_delegation_needs_a_git_project() {
 /// top-level conversation is left holding its worktree.
 #[tokio::test]
 async fn a_child_that_cannot_be_linked_leaves_nothing_behind() {
-    use crate::storage::schema::conversations;
     use diesel::connection::SimpleConnection;
     use diesel::prelude::*;
+    use ottam_storage::schema::conversations;
 
     let fixture = worktree_delegation(ParentAt::Primary).await;
     let harness = &fixture.harness;
@@ -13093,7 +13093,7 @@ async fn a_refused_removal_writes_no_recovery_ref() {
 /// disk: the parent hears that, not that it was removed, and nothing goes.
 #[tokio::test]
 async fn a_worktree_whose_project_left_is_not_called_removed() {
-    use crate::storage::models::{ProjectId, WorkspaceId};
+    use ottam_storage::models::{ProjectId, WorkspaceId};
     let mut fixture = worktree_delegation(ParentAt::Primary).await;
     let (child, checkout) = removable_child(&fixture).await;
     let project = fixture.root(&child).await.project_id.expect("a project");

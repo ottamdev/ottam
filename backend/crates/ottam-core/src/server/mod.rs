@@ -1,6 +1,3 @@
-use crate::storage::models::{ProjectSource, WorkspaceId};
-use crate::storage::repositories::ProjectRepository;
-use crate::storage::Database;
 use ottam_protocol::{
     CoreInstanceID, ProjectID, ProjectSourceID, ProtocolNotification, ProtocolRequest, RequestID,
     METHOD_CONVERSATION_CANCEL_RUN, METHOD_CONVERSATION_CREATE,
@@ -21,6 +18,9 @@ use ottam_protocol::{
     METHOD_WORKSPACE_CREATE, METHOD_WORKSPACE_GET, METHOD_WORKSPACE_LIST, METHOD_WORKSPACE_OPEN,
     METHOD_WORKSPACE_REMOVE_PROJECT, METHOD_WORKSPACE_RESTORE, METHOD_WORKSPACE_UPDATE,
 };
+use ottam_storage::models::{ProjectSource, WorkspaceId};
+use ottam_storage::repositories::ProjectRepository;
+use ottam_storage::Database;
 use ottam_terminal::{terminal_output_queue_max_bytes, TerminalManager, TerminalOutputQueue};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -83,9 +83,7 @@ pub fn serve_stdio() -> Result<(), ottam_protocol::CoreExitError> {
         .enable_all()
         .build()
         .map_err(|error| {
-            ottam_protocol::CoreExitError::server(format!(
-                "failed to build tokio runtime: {error}"
-            ))
+            ottam_protocol::CoreExitError::server(format!("failed to build tokio runtime: {error}"))
         })?;
     let result = runtime.block_on(serve_stdio_async());
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
@@ -102,9 +100,7 @@ async fn serve_stdio_async() -> Result<(), ottam_protocol::CoreExitError> {
     let database = tokio::task::spawn_blocking(move || Database::open(home))
         .await
         .map_err(|error| {
-            ottam_protocol::CoreExitError::server(format!(
-                "database startup task failed: {error}"
-            ))
+            ottam_protocol::CoreExitError::server(format!("database startup task failed: {error}"))
         })?
         .map_err(crate::core_error::storage_exit_error)?;
     let primary_sources = database
@@ -118,7 +114,7 @@ async fn serve_stdio_async() -> Result<(), ottam_protocol::CoreExitError> {
     // deliveryUnknown for the user to resolve. Never auto-retried.
     let recovered = database
         .run("conversation.recoverOnStartup", |connection| {
-            crate::storage::repositories::RunRepository::recover_on_startup(
+            ottam_storage::repositories::RunRepository::recover_on_startup(
                 connection,
                 chrono::Utc::now(),
             )
@@ -145,7 +141,7 @@ async fn serve_stdio_async() -> Result<(), ottam_protocol::CoreExitError> {
     tokio::spawn(async move {
         let workspaces = sweep_database
             .run("workspace.listForAttachmentSweep", |connection| {
-                crate::storage::repositories::WorkspaceRepository::list(connection, false)
+                ottam_storage::repositories::WorkspaceRepository::list(connection, false)
             })
             .await;
         let Ok(workspaces) = workspaces else {
@@ -459,10 +455,8 @@ impl AgentServer {
         let outbound_for_reader = outbound.clone();
         // SIGTERM ends the primary reader exactly as stdin EOF does, so a
         // terminated core runs the same graceful shutdown below.
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(
-                |error| format!("failed to install SIGTERM handler: {error}"),
-            )?;
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .map_err(|error| format!("failed to install SIGTERM handler: {error}"))?;
         let reader_handle = tokio::spawn({
             let primary_done = primary_done.clone();
             let pending_on_stop = pending_client_requests.clone();

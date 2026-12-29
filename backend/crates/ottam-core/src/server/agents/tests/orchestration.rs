@@ -573,12 +573,12 @@ impl Orchestra {
 
     /// Core starts again over the same database with new harnesses, as
     /// after a quit or a crash, and recovers what the last one left.
-    async fn restart(self) -> (Self, crate::storage::repositories::RecoveryCounts) {
+    async fn restart(self) -> (Self, ottam_storage::repositories::RecoveryCounts) {
         let counts = self
             .env
             .database
             .run("test.recoverOnStartup", |connection| {
-                crate::storage::repositories::RunRepository::recover_on_startup(
+                ottam_storage::repositories::RunRepository::recover_on_startup(
                     connection,
                     chrono::Utc::now(),
                 )

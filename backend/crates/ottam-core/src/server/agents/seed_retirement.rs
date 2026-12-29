@@ -12,12 +12,15 @@
 //! request, then records a marker so a seed kept once is never reconsidered.
 
 use super::AgentRuntimeBridge;
-use crate::storage::repositories::{AgentInstanceRepository, CoreSettingsRepository};
-use crate::storage::Database;
+use ottam_storage::repositories::{AgentInstanceRepository, CoreSettingsRepository};
+use ottam_storage::Database;
 
 const SEEDS_RETIRED: &str = "agentInstances.seedsRetired";
 
-pub(in crate::server) async fn retire_unused_seeds(database: &Database, bridge: &AgentRuntimeBridge) {
+pub(in crate::server) async fn retire_unused_seeds(
+    database: &Database,
+    bridge: &AgentRuntimeBridge,
+) {
     if let Err(error) = retire(database, bridge).await {
         // Unmarked, so the next launch tries again.
         tracing::warn!(%error, "retiring unused seeded agent instances failed");
@@ -27,7 +30,7 @@ pub(in crate::server) async fn retire_unused_seeds(database: &Database, bridge: 
 async fn retire(
     database: &Database,
     bridge: &AgentRuntimeBridge,
-) -> Result<(), crate::storage::StorageError> {
+) -> Result<(), ottam_storage::StorageError> {
     let done = database
         .run("agent.seeds.marker", |connection| {
             CoreSettingsRepository::get_bool(connection, SEEDS_RETIRED)
@@ -39,7 +42,10 @@ async fn retire(
     let registry = bridge.registry();
     let catalog = bridge.model_catalog();
     let candidates = database
-        .run("agent.seeds.list", super::instance_records::unreferenced_seeds)
+        .run(
+            "agent.seeds.list",
+            super::instance_records::unreferenced_seeds,
+        )
         .await?;
     let mut undetermined = false;
     for seed in candidates {

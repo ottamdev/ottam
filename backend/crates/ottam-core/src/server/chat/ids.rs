@@ -1,11 +1,11 @@
-use crate::storage::error::StorageError;
-use crate::storage::models::{
-    ConversationAttachmentId, ConversationId, ConversationRunId, ConversationRunInputId, ProjectId,
-    ProjectSourceId, WorkspaceId,
-};
 use ottam_protocol::{
     ConversationAttachmentID, ConversationID, ConversationRunID, ConversationRunInputID, ProjectID,
     ProjectSourceID, WorkspaceID,
+};
+use ottam_storage::error::StorageError;
+use ottam_storage::models::{
+    ConversationAttachmentId, ConversationId, ConversationRunId, ConversationRunInputId, ProjectId,
+    ProjectSourceId, WorkspaceId,
 };
 
 pub(super) fn parse_workspace_id(value: &WorkspaceID) -> Result<WorkspaceId, StorageError> {

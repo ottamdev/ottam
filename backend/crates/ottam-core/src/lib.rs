@@ -12,7 +12,4 @@ pub mod server;
 #[cfg(test)]
 mod test_sqlite;
 
-// Keeps Core's `crate::storage::` paths while storage lives in its own crate.
-pub(crate) use ottam_storage as storage;
-
 pub use server::serve_stdio;

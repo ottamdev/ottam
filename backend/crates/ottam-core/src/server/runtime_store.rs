@@ -2,13 +2,13 @@
 //! records turned into wire summaries.
 
 use crate::core_error::CoreError;
-use crate::storage::models::{ProjectId, ProjectSource, ProjectSourceId, WorkspaceId};
-use crate::storage::repositories::WorkspaceRepository;
-use crate::storage::{ensure_workspace_paths, Database};
 use ottam_protocol::{
     ProjectID, ProjectSourceID, WorkingRootAvailability, WorkingRootKind, WorkingRootSelection,
     WorkingRootSummary, WorkspaceID,
 };
+use ottam_storage::models::{ProjectId, ProjectSource, ProjectSourceId, WorkspaceId};
+use ottam_storage::repositories::WorkspaceRepository;
+use ottam_storage::{ensure_workspace_paths, Database};
 use std::path::PathBuf;
 
 /// The worktree a project working root names, for every summary built from a
@@ -60,7 +60,7 @@ impl WorkspaceRuntimeStore {
                     .run("working_root.workspace", move |connection| {
                         let workspace = WorkspaceRepository::get(connection, &workspace_for_query)?;
                         if workspace.archived_at.is_some() {
-                            return Err(crate::storage::StorageError::new(
+                            return Err(ottam_storage::StorageError::new(
                                 "unknownWorkspaceID",
                                 "Workspace is unavailable",
                             )

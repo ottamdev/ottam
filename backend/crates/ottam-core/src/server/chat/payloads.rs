@@ -8,9 +8,9 @@ pub(super) mod sqlite;
 mod tests;
 
 use super::TranscriptCoordinator;
-use crate::storage::{Database, StorageError};
-use ottam_protocol::{TranscriptPayload, TranscriptPayloadPart};
 use diesel::prelude::*;
+use ottam_protocol::{TranscriptPayload, TranscriptPayloadPart};
+use ottam_storage::{Database, StorageError};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -107,7 +107,8 @@ pub(in crate::server::chat) fn is_file_change(
     if device || name.is_some_and(|name| name.starts_with("mcp__")) {
         return false;
     }
-    let label = format!("{} {}", kind.unwrap_or_default(), title.unwrap_or_default()).to_lowercase();
+    let label =
+        format!("{} {}", kind.unwrap_or_default(), title.unwrap_or_default()).to_lowercase();
     ["write", "edit", "patch"].iter().any(|s| label.contains(s))
         || ["oldText", "newText", "old_string", "new_string", "patch"]
             .iter()
@@ -140,7 +141,7 @@ impl super::ChatService {
         let pid = params.payload_id.clone();
         let saved = self.database.run("transcript.payloadDescriptor", move |connection| {
             super::ensure_workspace_active(connection, &workspace)?;
-            use crate::storage::repositories::ConversationRepository;
+            use ottam_storage::repositories::ConversationRepository;
             ConversationRepository::get(connection, &workspace, &conversation)?;
             #[derive(QueryableByName)] struct Row {
                 #[diesel(sql_type = diesel::sql_types::Text)] descriptor: String,

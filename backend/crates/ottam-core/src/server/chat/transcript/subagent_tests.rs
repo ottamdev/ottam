@@ -498,8 +498,8 @@ async fn native_subagent_outlives_its_run() {
 /// The user's next turn: a message and the run that delivers it.
 async fn next_run(chat: &ChatService, conversation: &ConversationID) -> ConversationRunID {
     use crate::server::chat::ids::{parse_conversation_id, parse_workspace_id};
-    use crate::storage::models::{RunSourceRole, WorkingRootKind};
-    use crate::storage::repositories::{
+    use ottam_storage::models::{RunSourceRole, WorkingRootKind};
+    use ottam_storage::repositories::{
         ConversationRepository, CreateRunParams, RunRepository, RunSourceSnapshot,
     };
     let workspace = parse_workspace_id(&chat.workspace_id).unwrap();

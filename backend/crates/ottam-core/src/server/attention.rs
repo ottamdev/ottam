@@ -11,14 +11,14 @@
 
 use super::outbound::{ConnectionId, OutboundSink};
 use super::text::excerpt;
-use crate::storage::models::{ConversationId, ConversationRunId, RunStatus, WorkspaceId};
-use crate::storage::repositories::ConversationRepository;
-use crate::storage::Database;
 use ottam_protocol::{
-    AttentionChangedParams, AttentionEntry, AttentionListResult, AttentionReason,
-    AttentionState, ConversationID, ConversationRunID, ConversationRunStatus, ProtocolNotification,
-    WorkspaceID, METHOD_ATTENTION_CHANGED,
+    AttentionChangedParams, AttentionEntry, AttentionListResult, AttentionReason, AttentionState,
+    ConversationID, ConversationRunID, ConversationRunStatus, ProtocolNotification, WorkspaceID,
+    METHOD_ATTENTION_CHANGED,
 };
+use ottam_storage::models::{ConversationId, ConversationRunId, RunStatus, WorkspaceId};
+use ottam_storage::repositories::ConversationRepository;
+use ottam_storage::Database;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -293,7 +293,10 @@ impl Attention {
                 Some(conversation) => {
                     state.focus.insert(origin, conversation.clone());
                     state.candidates.remove(conversation);
-                    state.unseen.get(conversation).map(|ended| ended.run_id.clone())
+                    state
+                        .unseen
+                        .get(conversation)
+                        .map(|ended| ended.run_id.clone())
                 }
                 None => {
                     state.focus.remove(&origin);
@@ -301,10 +304,7 @@ impl Attention {
                 }
             }
         };
-        tracing::debug!(
-            focused = conversation.is_some(),
-            "attention focus changed"
-        );
+        tracing::debug!(focused = conversation.is_some(), "attention focus changed");
         if let (Some(run), Some(conversation)) = (seen, conversation) {
             let this = self.this.clone();
             self.spawn(async move {
@@ -355,15 +355,19 @@ impl Attention {
             let mut state = self.state();
             state.next_id += 1;
             let id = state.next_id;
-            state.asks.entry(conversation.clone()).or_default().push(Ask {
-                id,
-                workspace_id: info.workspace_id,
-                run_id: info.run_id,
-                reason: info.reason,
-                detail: info.detail.as_deref().and_then(clip),
-                title: None,
-                deferred: false,
-            });
+            state
+                .asks
+                .entry(conversation.clone())
+                .or_default()
+                .push(Ask {
+                    id,
+                    workspace_id: info.workspace_id,
+                    run_id: info.run_id,
+                    reason: info.reason,
+                    detail: info.detail.as_deref().and_then(clip),
+                    title: None,
+                    deferred: false,
+                });
             id
         };
         let this = self.this.clone();
@@ -372,7 +376,9 @@ impl Attention {
         self.spawn(async move {
             let title = title.await;
             {
-                let Some(attention) = this.upgrade() else { return };
+                let Some(attention) = this.upgrade() else {
+                    return;
+                };
                 let mut state = attention.state();
                 let before = state.entry(&task_conversation);
                 let Some(ask) = state
@@ -386,7 +392,9 @@ impl Attention {
                 attention.emit(&mut state, &task_conversation, before, false);
             }
             tokio::time::sleep(ASK_NOTIFY_DELAY).await;
-            let Some(attention) = this.upgrade() else { return };
+            let Some(attention) = this.upgrade() else {
+                return;
+            };
             let mut state = attention.state();
             // Seen at its deadline: it never alerts, now or later.
             if state.focused(&task_conversation) {
@@ -494,7 +502,9 @@ impl Attention {
         self.spawn(async move {
             tokio::time::sleep(SETTLE_DELAY).await;
             let verdict = check().await;
-            let Some(attention) = this.upgrade() else { return };
+            let Some(attention) = this.upgrade() else {
+                return;
+            };
             match verdict {
                 Settle::Idle => attention.commit(&conversation, generation).await,
                 Settle::Waiting => {}
@@ -558,7 +568,8 @@ impl Attention {
                 .get(conversation)
                 .map(|ended| ended.run_id.clone())
         };
-        self.persist(&workspace, conversation, wanted.as_ref()).await;
+        self.persist(&workspace, conversation, wanted.as_ref())
+            .await;
     }
 
     /// The conversation is gone: nothing of it is shown again.

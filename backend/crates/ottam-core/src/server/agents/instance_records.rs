@@ -5,12 +5,12 @@
 //! through these functions.
 
 use crate::agent::{existing_setup, AgentId, AgentInstance, HarnessId, HomeLayout};
-use crate::storage::repositories::{
+use diesel::SqliteConnection;
+use ottam_storage::repositories::{
     AgentInstanceRecord, AgentInstanceRepository, ExistingSetupPolicy, ExistingSetups,
     StoredAgentHome,
 };
-use crate::storage::StorageError;
-use diesel::SqliteConnection;
+use ottam_storage::StorageError;
 
 /// The runtime's setup policy for storage. `existing_setup` is a constant
 /// table, so the lookup is pure data, as a repository transaction needs.
@@ -153,7 +153,7 @@ mod tests {
     async fn opencode_setups_under_one_home_are_told_apart_by_their_database() {
         let scratch = tempfile::tempdir().unwrap();
         let database =
-            crate::storage::Database::open_test_home(scratch.path().join("ottam")).unwrap();
+            ottam_storage::Database::open_test_home(scratch.path().join("ottam")).unwrap();
         let home = scratch.path().join("opencode");
         std::fs::create_dir_all(&home).unwrap();
         let attach = |layout: HomeLayout| {
@@ -172,12 +172,21 @@ mod tests {
         let two = attach(opencode(&home, &two_db)).await.unwrap();
         assert_ne!(one.id, two.id);
         assert_eq!(attach(opencode(&home, &one_db)).await.unwrap().id, one.id);
-        assert_eq!(attach(opencode(&home, &one_db)).await.unwrap().home, one.home);
+        assert_eq!(
+            attach(opencode(&home, &one_db)).await.unwrap().home,
+            one.home
+        );
 
         let relative = attach(opencode(&home, "one.db")).await.unwrap();
         assert_ne!(relative.id, one.id);
-        assert_eq!(attach(opencode(&home, "one.db")).await.unwrap().id, relative.id);
-        let HomeLayout::Existing { mut environment, .. } = opencode(&home, &one_db) else {
+        assert_eq!(
+            attach(opencode(&home, "one.db")).await.unwrap().id,
+            relative.id
+        );
+        let HomeLayout::Existing {
+            mut environment, ..
+        } = opencode(&home, &one_db)
+        else {
             unreachable!()
         };
         environment.insert("XDG_DATA_HOME".into(), Some("data".into()));
@@ -209,12 +218,30 @@ mod tests {
             let policy = AgentSetups.policy(harness).unwrap();
             assert_eq!(policy.variables, setup.variables);
             assert_eq!(policy.relative_variables, setup.relative_variables);
-            assert_eq!(policy.environment_selects_home, setup.environment_selects_home);
+            assert_eq!(
+                policy.environment_selects_home,
+                setup.environment_selects_home
+            );
         }
         assert!(AgentSetups.policy("unknown").is_none());
-        assert!(AgentSetups.policy("claude").unwrap().environment_selects_home);
-        assert!(AgentSetups.policy("opencode").unwrap().environment_selects_home);
-        assert!(!AgentSetups.policy("codex").unwrap().environment_selects_home);
+        assert!(
+            AgentSetups
+                .policy("claude")
+                .unwrap()
+                .environment_selects_home
+        );
+        assert!(
+            AgentSetups
+                .policy("opencode")
+                .unwrap()
+                .environment_selects_home
+        );
+        assert!(
+            !AgentSetups
+                .policy("codex")
+                .unwrap()
+                .environment_selects_home
+        );
         assert_eq!(
             AgentSetups.policy("opencode").unwrap().relative_variables,
             ["OPENCODE_DB"]

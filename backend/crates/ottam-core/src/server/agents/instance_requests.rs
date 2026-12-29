@@ -7,8 +7,8 @@ use crate::server::{
     responses::{error_response, success_response},
     AgentServer,
 };
-use crate::storage::{repositories::AgentInstanceRepository, Database};
 use ottam_protocol::*;
+use ottam_storage::{repositories::AgentInstanceRepository, Database};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -326,7 +326,7 @@ async fn delete_instance(
             // Recheck on the database worker: cancellation can arrive while
             // this commit is queued after refresh-safe adapter teardown.
             if cancel.is_cancelled() {
-                return Err(crate::storage::StorageError::new("requestCancelled", "Profile deletion cancelled"));
+                return Err(ottam_storage::StorageError::new("requestCancelled", "Profile deletion cancelled"));
             }
             AgentInstanceRepository::delete(connection, &deleted)
         }).await.map_err(|error| crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::Internal, error.to_string()))?;

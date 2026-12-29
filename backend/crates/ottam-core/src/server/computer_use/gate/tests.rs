@@ -99,7 +99,8 @@ impl Fixture {
         let runs = Arc::new(Runs {
             run: Mutex::new(Some("run-1")),
         });
-        let gate = ComputerUseGate::new(rules.clone(), database, None, runs.clone(), broker.clone());
+        let gate =
+            ComputerUseGate::new(rules.clone(), database, None, runs.clone(), broker.clone());
         Self {
             gate,
             rules,
@@ -113,12 +114,22 @@ impl Fixture {
         self.admit_as(origin(), apps, desktop).await
     }
 
-    async fn admit_as(&self, origin: CallOrigin, apps: &[(&str, &str)], desktop: bool) -> Result<(), String> {
+    async fn admit_as(
+        &self,
+        origin: CallOrigin,
+        apps: &[(&str, &str)],
+        desktop: bool,
+    ) -> Result<(), String> {
         self.hold(origin, apps, desktop).await.map(drop)
     }
 
     /// Admit a call and keep it running.
-    async fn hold(&self, origin: CallOrigin, apps: &[(&str, &str)], desktop: bool) -> Result<ControlHold, String> {
+    async fn hold(
+        &self,
+        origin: CallOrigin,
+        apps: &[(&str, &str)],
+        desktop: bool,
+    ) -> Result<ControlHold, String> {
         let targets = ComputerTargets {
             apps: apps
                 .iter()
@@ -161,16 +172,29 @@ fn origin() -> CallOrigin {
 #[tokio::test]
 async fn allow_for_this_turn_lasts_until_the_run_ends() {
     let fixture = Fixture::new(Some(ALLOW_TURN));
-    fixture.admit(&[(CALCULATOR, "Calculator")], false).await.unwrap();
-    fixture.admit(&[(CALCULATOR, "Calculator")], false).await.unwrap();
-    assert_eq!(fixture.broker.asks(), 1, "the rest of the turn asks no more");
+    fixture
+        .admit(&[(CALCULATOR, "Calculator")], false)
+        .await
+        .unwrap();
+    fixture
+        .admit(&[(CALCULATOR, "Calculator")], false)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.broker.asks(),
+        1,
+        "the rest of the turn asks no more"
+    );
 
     {
         // Scoped: the fake broker takes this lock on the next ask.
         let asked = fixture.broker.asked.lock().unwrap();
         let request = &asked[0];
         assert!(request.consent_gate && !request.auto_approvable);
-        assert_eq!(request.tool_call["title"], "Claude Code wants to control Calculator");
+        assert_eq!(
+            request.tool_call["title"],
+            "Claude Code wants to control Calculator"
+        );
         assert_eq!(request.tool_call["toolCallId"], "toolu_1");
         let labels: Vec<_> = request
             .options
@@ -181,28 +205,43 @@ async fn allow_for_this_turn_lasts_until_the_run_ends() {
             labels,
             [
                 ("Allow for this turn", Some("Allowed for this turn")),
-                ("Always allow Calculator", Some("Allowed (always allow Calculator)")),
+                (
+                    "Always allow Calculator",
+                    Some("Allowed (always allow Calculator)")
+                ),
                 ("Don't allow", Some("Denied")),
             ]
         );
     }
 
     *fixture.runs.run.lock().unwrap() = Some("run-2");
-    fixture.admit(&[(CALCULATOR, "Calculator")], false).await.unwrap();
+    fixture
+        .admit(&[(CALCULATOR, "Calculator")], false)
+        .await
+        .unwrap();
     assert_eq!(fixture.broker.asks(), 2, "the next turn asks again");
 }
 
 #[tokio::test]
 async fn always_allow_stores_a_rule_the_next_turn_reads() {
     let fixture = Fixture::new(Some(ALLOW_ALWAYS));
-    fixture.admit(&[(CALCULATOR, "Calculator")], false).await.unwrap();
-    assert_eq!(fixture.rules.lock().verdict(CALCULATOR), AppVerdict::Allowed);
+    fixture
+        .admit(&[(CALCULATOR, "Calculator")], false)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.rules.lock().verdict(CALCULATOR),
+        AppVerdict::Allowed
+    );
     let state = fixture.rules.lock().state();
     assert_eq!(state.app_rules.len(), 1);
     assert_eq!(state.app_rules[0].bundle_id, CALCULATOR);
 
     *fixture.runs.run.lock().unwrap() = Some("run-2");
-    fixture.admit(&[(CALCULATOR, "Calculator")], false).await.unwrap();
+    fixture
+        .admit(&[(CALCULATOR, "Calculator")], false)
+        .await
+        .unwrap();
     assert_eq!(fixture.broker.asks(), 1, "no ask now or later");
 }
 
@@ -210,7 +249,10 @@ async fn always_allow_stores_a_rule_the_next_turn_reads() {
 async fn dont_allow_and_cancel_fail_the_call() {
     for answer in [Some(DENY), None] {
         let fixture = Fixture::new(answer);
-        let error = fixture.admit(&[(CALCULATOR, "Calculator")], false).await.unwrap_err();
+        let error = fixture
+            .admit(&[(CALCULATOR, "Calculator")], false)
+            .await
+            .unwrap_err();
         assert_eq!(error, "The user didn't allow controlling Calculator.");
         assert_eq!(fixture.rules.lock().verdict(CALCULATOR), AppVerdict::Ask);
     }
@@ -223,13 +265,24 @@ async fn ottam_and_terminals_fail_without_asking() {
         let error = fixture.admit(&[(ottam, "Ottam")], false).await.unwrap_err();
         assert_eq!(error, "Ottam can't be controlled.");
     }
-    for terminal in ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"] {
-        let error = fixture.admit(&[(terminal, "Terminal")], false).await.unwrap_err();
+    for terminal in [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "dev.warp.Warp-Stable",
+    ] {
+        let error = fixture
+            .admit(&[(terminal, "Terminal")], false)
+            .await
+            .unwrap_err();
         assert!(error.contains("denies terminals by default"), "{error}");
     }
     // A call that can't run asks about nothing, even an app it could.
     let error = fixture
-        .admit(&[(CALCULATOR, "Calculator"), ("dev.ottam.Ottam", "Ottam")], false)
+        .admit(
+            &[(CALCULATOR, "Calculator"), ("dev.ottam.Ottam", "Ottam")],
+            false,
+        )
         .await
         .unwrap_err();
     assert_eq!(error, "Ottam can't be controlled.");
@@ -241,7 +294,10 @@ async fn another_ottam_dev_build_asks_every_turn() {
     const DEV_BUILD: &str = "dev.ottam.Ottam.dev.w1";
     let fixture = Fixture::new(Some(ALLOW_TURN));
     fixture.rules.lock().own_app = Some("dev.ottam.Ottam".into());
-    fixture.admit(&[(DEV_BUILD, "Ottam Dev")], false).await.unwrap();
+    fixture
+        .admit(&[(DEV_BUILD, "Ottam Dev")], false)
+        .await
+        .unwrap();
     let offered: Vec<_> = fixture.broker.asked.lock().unwrap()[0]
         .options
         .iter()
@@ -249,7 +305,10 @@ async fn another_ottam_dev_build_asks_every_turn() {
         .collect();
     assert_eq!(offered, [ALLOW_TURN, DENY]);
     *fixture.runs.run.lock().unwrap() = Some("run-2");
-    fixture.admit(&[(DEV_BUILD, "Ottam Dev")], false).await.unwrap();
+    fixture
+        .admit(&[(DEV_BUILD, "Ottam Dev")], false)
+        .await
+        .unwrap();
     assert_eq!(fixture.broker.asks(), 2, "the next turn asks again");
 
     let home = tempfile::tempdir().unwrap();
@@ -257,7 +316,12 @@ async fn another_ottam_dev_build_asks_every_turn() {
     assert!(matches!(
         fixture
             .rules
-            .set_app_rule(&database, None, DEV_BUILD.into(), Some(ComputerUseAppRuleKind::Allow))
+            .set_app_rule(
+                &database,
+                None,
+                DEV_BUILD.into(),
+                Some(ComputerUseAppRuleKind::Allow)
+            )
             .await,
         Err(super::super::SetAppRuleError::Invalid(_))
     ));
@@ -267,12 +331,20 @@ async fn another_ottam_dev_build_asks_every_turn() {
 async fn a_dev_build_never_controls_itself_or_the_installed_ottam() {
     let fixture = Fixture::new(Some(ALLOW_TURN));
     fixture.rules.lock().own_app = Some("dev.ottam.Ottam.dev.w1".into());
-    for ottam in ["dev.ottam.Ottam.dev.w1", "DEV.OTTAM.OTTAM.DEV.W1", "dev.ottam.Ottam", "dev.ottam.Ottam.nightly"] {
+    for ottam in [
+        "dev.ottam.Ottam.dev.w1",
+        "DEV.OTTAM.OTTAM.DEV.W1",
+        "dev.ottam.Ottam",
+        "dev.ottam.Ottam.nightly",
+    ] {
         let error = fixture.admit(&[(ottam, "Ottam")], false).await.unwrap_err();
         assert_eq!(error, "Ottam can't be controlled.");
     }
     assert_eq!(fixture.broker.asks(), 0);
-    fixture.admit(&[("dev.ottam.Ottam.dev.w2", "Ottam Dev")], false).await.unwrap();
+    fixture
+        .admit(&[("dev.ottam.Ottam.dev.w2", "Ottam Dev")], false)
+        .await
+        .unwrap();
     assert_eq!(fixture.broker.asks(), 1);
 }
 
@@ -281,7 +353,10 @@ async fn the_desktop_asks_on_its_own() {
     let fixture = Fixture::new(Some(ALLOW_TURN));
     fixture.admit(&[], true).await.unwrap();
     let request = &fixture.broker.asked.lock().unwrap()[0];
-    assert_eq!(request.tool_call["title"], "Claude Code wants to control the desktop");
+    assert_eq!(
+        request.tool_call["title"],
+        "Claude Code wants to control the desktop"
+    );
     assert_eq!(request.tool_call["rawInput"]["bundleId"], DESKTOP_RULE);
 }
 
@@ -289,7 +364,10 @@ async fn the_desktop_asks_on_its_own() {
 async fn no_running_turn_means_nobody_to_ask() {
     let fixture = Fixture::new(Some(ALLOW_TURN));
     *fixture.runs.run.lock().unwrap() = None;
-    assert!(fixture.admit(&[(CALCULATOR, "Calculator")], false).await.is_err());
+    assert!(fixture
+        .admit(&[(CALCULATOR, "Calculator")], false)
+        .await
+        .is_err());
     assert_eq!(fixture.broker.asks(), 0);
 }
 
@@ -301,7 +379,10 @@ async fn concurrent_calls_for_one_app_share_an_ask() {
     for _ in 0..4 {
         let (fixture, calls) = (fixture.clone(), calls.clone());
         tasks.push(tokio::spawn(async move {
-            fixture.admit(&[(CALCULATOR, "Calculator")], false).await.unwrap();
+            fixture
+                .admit(&[(CALCULATOR, "Calculator")], false)
+                .await
+                .unwrap();
             calls.fetch_add(1, Ordering::Relaxed);
         }));
     }
@@ -329,7 +410,10 @@ async fn calls_waiting_on_a_denied_ask_fail_without_asking() {
     assert_eq!(fixture.broker.asks(), 1);
 
     *fixture.runs.run.lock().unwrap() = Some("run-2");
-    assert!(fixture.admit(&[(CALCULATOR, "Calculator")], false).await.is_err());
+    assert!(fixture
+        .admit(&[(CALCULATOR, "Calculator")], false)
+        .await
+        .is_err());
     assert_eq!(fixture.broker.asks(), 2, "the next turn asks again");
 }
 
@@ -341,7 +425,12 @@ async fn ottams_own_rule_cannot_be_set_and_a_revoke_asks_again() {
     assert!(matches!(
         fixture
             .rules
-            .set_app_rule(&database, None, "dev.ottam.Ottam".into(), Some(ComputerUseAppRuleKind::Allow))
+            .set_app_rule(
+                &database,
+                None,
+                "dev.ottam.Ottam".into(),
+                Some(ComputerUseAppRuleKind::Allow)
+            )
             .await,
         Err(super::super::SetAppRuleError::Invalid(_))
     ));
@@ -349,18 +438,36 @@ async fn ottams_own_rule_cannot_be_set_and_a_revoke_asks_again() {
     let terminal = "com.apple.Terminal".to_string();
     fixture
         .rules
-        .set_app_rule(&database, None, terminal.clone(), Some(ComputerUseAppRuleKind::Allow))
+        .set_app_rule(
+            &database,
+            None,
+            terminal.clone(),
+            Some(ComputerUseAppRuleKind::Allow),
+        )
         .await
         .ok()
         .unwrap();
     assert_eq!(fixture.rules.lock().verdict(&terminal), AppVerdict::Allowed);
-    fixture.rules.set_app_rule(&database, None, terminal.clone(), None).await.ok().unwrap();
-    assert_eq!(fixture.rules.lock().verdict(&terminal), AppVerdict::DeniedByDefault);
+    fixture
+        .rules
+        .set_app_rule(&database, None, terminal.clone(), None)
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(
+        fixture.rules.lock().verdict(&terminal),
+        AppVerdict::DeniedByDefault
+    );
 
     // Rules survive a restart.
     fixture
         .rules
-        .set_app_rule(&database, None, CALCULATOR.into(), Some(ComputerUseAppRuleKind::Allow))
+        .set_app_rule(
+            &database,
+            None,
+            CALCULATOR.into(),
+            Some(ComputerUseAppRuleKind::Allow),
+        )
         .await
         .ok()
         .unwrap();
@@ -372,10 +479,20 @@ async fn ottams_own_rule_cannot_be_set_and_a_revoke_asks_again() {
 #[tokio::test]
 async fn a_rule_matches_its_app_in_any_case() {
     let fixture = Fixture::new(None);
-    fixture.set_rule("com.apple.terminal", Some(ComputerUseAppRuleKind::Allow)).await;
-    assert_eq!(fixture.rules.lock().verdict("com.apple.Terminal"), AppVerdict::Allowed);
-    fixture.set_rule("COM.APPLE.CALCULATOR", Some(ComputerUseAppRuleKind::Deny)).await;
-    let error = fixture.admit(&[(CALCULATOR, "Calculator")], false).await.unwrap_err();
+    fixture
+        .set_rule("com.apple.terminal", Some(ComputerUseAppRuleKind::Allow))
+        .await;
+    assert_eq!(
+        fixture.rules.lock().verdict("com.apple.Terminal"),
+        AppVerdict::Allowed
+    );
+    fixture
+        .set_rule("COM.APPLE.CALCULATOR", Some(ComputerUseAppRuleKind::Deny))
+        .await;
+    let error = fixture
+        .admit(&[(CALCULATOR, "Calculator")], false)
+        .await
+        .unwrap_err();
     assert_eq!(error, "The user doesn't allow controlling Calculator.");
     assert_eq!(fixture.broker.asks(), 0);
 }
@@ -384,7 +501,9 @@ async fn a_rule_matches_its_app_in_any_case() {
 async fn a_rule_stored_while_a_card_is_up_still_refuses() {
     const NOTES: &str = "com.apple.Notes";
     let fixture = Arc::new(Fixture::new(Some(ALLOW_TURN)));
-    fixture.set_rule(CALCULATOR, Some(ComputerUseAppRuleKind::Allow)).await;
+    fixture
+        .set_rule(CALCULATOR, Some(ComputerUseAppRuleKind::Allow))
+        .await;
     let answer = fixture.broker.hold();
     let call = tokio::spawn({
         let fixture = fixture.clone();
@@ -395,7 +514,9 @@ async fn a_rule_stored_while_a_card_is_up_still_refuses() {
         }
     });
     fixture.broker.until_asked(1).await;
-    fixture.set_rule(CALCULATOR, Some(ComputerUseAppRuleKind::Deny)).await;
+    fixture
+        .set_rule(CALCULATOR, Some(ComputerUseAppRuleKind::Deny))
+        .await;
     answer.notify_one();
     let error = call.await.unwrap().unwrap_err();
     assert_eq!(error, "The user doesn't allow controlling Calculator.");
@@ -431,7 +552,7 @@ async fn a_withdrawn_call_stops_waiting_on_another_call_s_ask() {
 
 #[tokio::test]
 async fn a_revoke_forgets_a_rule_stored_in_another_case() {
-    use crate::storage::repositories::{ComputerUseAppRuleRecord, ComputerUseAppRuleRepository};
+    use ottam_storage::repositories::{ComputerUseAppRuleRecord, ComputerUseAppRuleRepository};
     let home = tempfile::tempdir().unwrap();
     let database = Database::open_test_home(home.path().to_owned()).unwrap();
     database
@@ -449,7 +570,10 @@ async fn a_revoke_forgets_a_rule_stored_in_another_case() {
         .unwrap();
     let rules = ComputerUse::default();
     rules.install(&database).await;
-    assert_eq!(rules.lock().verdict("com.apple.Terminal"), AppVerdict::Allowed);
+    assert_eq!(
+        rules.lock().verdict("com.apple.Terminal"),
+        AppVerdict::Allowed
+    );
     assert!(rules
         .set_app_rule(&database, None, "com.apple.terminal".into(), None)
         .await
@@ -457,14 +581,19 @@ async fn a_revoke_forgets_a_rule_stored_in_another_case() {
 
     let restarted = ComputerUse::default();
     restarted.install(&database).await;
-    assert_eq!(restarted.lock().verdict("com.apple.Terminal"), AppVerdict::DeniedByDefault);
+    assert_eq!(
+        restarted.lock().verdict("com.apple.Terminal"),
+        AppVerdict::DeniedByDefault
+    );
 }
 
 #[tokio::test]
 async fn an_allow_removed_while_a_card_is_up_asks_for_its_app() {
     const NOTES: &str = "com.apple.Notes";
     let fixture = Arc::new(Fixture::new(Some(ALLOW_TURN)));
-    fixture.set_rule(CALCULATOR, Some(ComputerUseAppRuleKind::Allow)).await;
+    fixture
+        .set_rule(CALCULATOR, Some(ComputerUseAppRuleKind::Allow))
+        .await;
     let answer = fixture.broker.hold();
     let call = tokio::spawn({
         let fixture = fixture.clone();
@@ -482,8 +611,14 @@ async fn an_allow_removed_while_a_card_is_up_asks_for_its_app() {
     answer.notify_one();
     call.await.unwrap().unwrap();
     let asked = fixture.broker.asked.lock().unwrap();
-    assert_eq!(asked[0].tool_call["title"], "Claude Code wants to control Notes");
-    assert_eq!(asked[1].tool_call["title"], "Claude Code wants to control Calculator");
+    assert_eq!(
+        asked[0].tool_call["title"],
+        "Claude Code wants to control Notes"
+    );
+    assert_eq!(
+        asked[1].tool_call["title"],
+        "Claude Code wants to control Calculator"
+    );
 }
 
 #[tokio::test]
@@ -492,15 +627,25 @@ async fn an_app_reads_controlled_while_a_call_on_it_runs() {
     let answer = fixture.broker.hold();
     let call = tokio::spawn({
         let fixture = fixture.clone();
-        async move { fixture.hold(origin(), &[(CALCULATOR, "Calculator")], false).await }
+        async move {
+            fixture
+                .hold(origin(), &[(CALCULATOR, "Calculator")], false)
+                .await
+        }
     });
     fixture.broker.until_asked(1).await;
     let controlled = || fixture.rules.controlled.names("conversation-1");
-    assert!(controlled().is_empty(), "nothing is controlled before the answer");
+    assert!(
+        controlled().is_empty(),
+        "nothing is controlled before the answer"
+    );
     answer.notify_one();
     let first = call.await.unwrap().unwrap();
     assert_eq!(controlled(), ["Calculator"]);
-    let second = fixture.hold(origin(), &[(CALCULATOR, "Calculator")], false).await.unwrap();
+    let second = fixture
+        .hold(origin(), &[(CALCULATOR, "Calculator")], false)
+        .await
+        .unwrap();
     drop(first);
     assert_eq!(controlled(), ["Calculator"], "one call still runs");
     assert!(fixture.rules.controlled.names("conversation-2").is_empty());

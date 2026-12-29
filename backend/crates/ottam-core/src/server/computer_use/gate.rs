@@ -13,9 +13,9 @@ use crate::agent::{
 };
 use crate::mcp::{CallOrigin, ComputerConsent, ComputerTargets, ControlHold};
 use crate::server::outbound::OutboundSink;
-use crate::storage::Database;
 use futures::future::BoxFuture;
 use ottam_protocol::{ComputerUseAppRuleKind, ConversationID, ConversationRunID};
+use ottam_storage::Database;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -117,10 +117,17 @@ impl ComputerUseGate {
         asking.entry(run.run_id.clone()).or_default().clone()
     }
 
-    async fn admit_targets(&self, origin: CallOrigin, targets: ComputerTargets) -> Result<ControlHold, String> {
+    async fn admit_targets(
+        &self,
+        origin: CallOrigin,
+        targets: ComputerTargets,
+    ) -> Result<ControlHold, String> {
         let caller = &origin.caller;
         let Some(session_id) = caller.session_id.as_ref() else {
-            return Err("Ottam couldn't tell which chat made this call, so it can't ask to control an app.".into());
+            return Err(
+                "Ottam couldn't tell which chat made this call, so it can't ask to control an app."
+                    .into(),
+            );
         };
         let Some(run) = self.runs.run(&caller.agent_id, session_id) else {
             return Err("Ottam asks before an agent controls an app, and no turn of this chat is running to ask in.".into());
@@ -139,7 +146,8 @@ impl ComputerUseGate {
                 name: "the desktop".to_owned(),
             });
         }
-        let denied = |target: &Target| format!("The user didn't allow controlling {}.", target.name);
+        let denied =
+            |target: &Target| format!("The user didn't allow controlling {}.", target.name);
         // Every refusal before any ask: a call that can't run asks nothing.
         // A rule can change while a card is up, so after any wait every
         // target is checked again: a deny stored since refuses, and an app
@@ -201,7 +209,10 @@ impl ComputerUseGate {
                     ))
                 }
                 AppVerdict::Denied => {
-                    return Err(format!("The user doesn't allow controlling {}.", target.name))
+                    return Err(format!(
+                        "The user doesn't allow controlling {}.",
+                        target.name
+                    ))
                 }
                 AppVerdict::Allowed => {}
                 AppVerdict::Ask => ask.push(target),
@@ -218,12 +229,13 @@ impl ComputerUseGate {
         target: &Target,
     ) -> Result<(), String> {
         let name = &target.name;
-        let option = |option_id: &str, name: String, kind, outcome: String| HarnessPermissionOption {
-            option_id: option_id.to_owned(),
-            name,
-            kind,
-            outcome_label: Some(outcome),
-        };
+        let option =
+            |option_id: &str, name: String, kind, outcome: String| HarnessPermissionOption {
+                option_id: option_id.to_owned(),
+                name,
+                kind,
+                outcome_label: Some(outcome),
+            };
         let mut options = vec![option(
             ALLOW_TURN,
             "Allow for this turn".into(),
@@ -300,7 +312,11 @@ impl ComputerUseGate {
 }
 
 impl ComputerConsent for ComputerUseGate {
-    fn admit(&self, origin: CallOrigin, targets: ComputerTargets) -> BoxFuture<'_, Result<ControlHold, String>> {
+    fn admit(
+        &self,
+        origin: CallOrigin,
+        targets: ComputerTargets,
+    ) -> BoxFuture<'_, Result<ControlHold, String>> {
         Box::pin(self.admit_targets(origin, targets))
     }
 }

@@ -6,8 +6,8 @@ use crate::agent::{
     HarnessFuture, HarnessPrompt, HarnessSessionId, HarnessSessionState, HarnessSessionSummary,
     HarnessStopReason, HarnessUpdateReceiver, HarnessUpdateSender, SessionConfigRequest,
 };
-use ottam_protocol::{ConversationID, WorkspaceID};
 use futures::future::BoxFuture;
+use ottam_protocol::{ConversationID, WorkspaceID};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -552,8 +552,8 @@ async fn proxy_finish_drops_endpoints_held_by_unclosed_stateful_sessions() {
 mod config {
     use crate::mcp::secrets::{MemorySecretStore, SecretStore};
     use crate::mcp::McpServers;
-    use crate::storage::Database;
     use ottam_protocol::{McpConfigValue, McpServerConfig, McpServerTransport};
+    use ottam_storage::Database;
     use std::sync::Arc;
     use tempfile::TempDir;
 
@@ -759,11 +759,11 @@ mod runtime {
     use crate::mcp::secrets::MemorySecretStore;
     use crate::mcp::upstream::{McpWorkspace, Upstream, UpstreamError};
     use crate::mcp::{McpNotice, McpRuntime, McpServers};
-    use crate::storage::Database;
     use ottam_protocol::{
         McpConfigValue, McpServerConfig, McpServerID, McpServerState, McpServerStatus,
         McpServerTransport, WorkspaceID,
     };
+    use ottam_storage::Database;
     use rmcp::model::{CallToolRequestParams, CallToolResponse};
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -776,8 +776,7 @@ mod runtime {
         let binary = std::env::var_os("OTTAM_TEST_MCP_BINARY")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target/debug/ottam-test-mcp")
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/ottam-test-mcp")
             });
         assert!(
             binary.is_file(),
@@ -1042,10 +1041,7 @@ mod runtime {
         let workspace = harness.workspace("alpha");
         for (server, expected) in [
             (&refuses, "fixture refused to start"),
-            (
-                &missing,
-                "Could not start /nonexistent/ottam-mcp-server",
-            ),
+            (&missing, "Could not start /nonexistent/ottam-mcp-server"),
         ] {
             let _lease = harness
                 .runtime
@@ -1451,12 +1447,12 @@ mod proxied {
         ComputerRoute, McpGrant, McpNotice, McpProxy, McpRuntime, McpServers, McpService,
         McpTokens, SessionGrant,
     };
-    use crate::storage::repositories::WorkspaceRepository;
-    use crate::storage::Database;
     use ottam_protocol::{
         AgentQuestionAnswer, ConversationID, McpServerConfig, McpServerID, McpServerTransport,
         WorkspaceID,
     };
+    use ottam_storage::repositories::WorkspaceRepository;
+    use ottam_storage::Database;
     use rmcp::model::{
         CallToolRequest, CallToolRequestParams, CallToolResponse, ClientRequest, ProtocolVersion,
         ResultType, ServerNotification, SubscriptionFilter,
@@ -1476,8 +1472,7 @@ mod proxied {
         let binary = std::env::var_os("OTTAM_TEST_MCP_BINARY")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target/debug/ottam-test-mcp")
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/ottam-test-mcp")
             });
         assert!(binary.is_file(), "build ottam-test-mcp first");
         binary
@@ -1581,7 +1576,10 @@ mod proxied {
 
         async fn tool_names(&self) -> Vec<String> {
             let tools = self.client.peer().list_all_tools().await.expect("lists");
-            tools.into_iter().map(|tool| tool.name.to_string()).collect()
+            tools
+                .into_iter()
+                .map(|tool| tool.name.to_string())
+                .collect()
         }
 
         async fn call_with_meta(
@@ -1820,7 +1818,11 @@ mod proxied {
                         engine.unwrap_or_else(|| "own".to_owned())
                     }
                 };
-                let place = if command.worktree { " in a worktree" } else { "" };
+                let place = if command.worktree {
+                    " in a worktree"
+                } else {
+                    ""
+                };
                 Ok(ChildName {
                     name: format!("{agent}{place} from {}", caller.conversation_id.0),
                     conversation_id: ottam_protocol::ConversationID(command.prompt),
@@ -1948,9 +1950,7 @@ mod proxied {
     async fn a_shared_listing_offers_the_delegation_tools() {
         use crate::mcp::proxy::McpEndpoint;
         let endpoint =
-            crate::mcp::ottam::OttamEndpoint::new(Arc::new(StubOttamTools {
-                child: true,
-            }));
+            crate::mcp::ottam::OttamEndpoint::new(Arc::new(StubOttamTools { child: true }));
         let caller = crate::mcp::McpCaller {
             workspace_id: ottam_protocol::WorkspaceID("alpha".into()),
             conversation_id: ottam_protocol::ConversationID("child".into()),
@@ -2049,7 +2049,10 @@ mod proxied {
         let harness = Harness::new().await;
         let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
         let (hook, failures) = grant_failures();
-        harness.service.serve_computer_ungated(reported, fixture_binary(), hook).await;
+        harness
+            .service
+            .serve_computer_ungated(reported, fixture_binary(), hook)
+            .await;
         assert!(harness.computer_served());
         assert!(harness.computer_offered().await);
         let chat = harness.chat("computer", "alpha", "session-1").await;
@@ -2111,7 +2114,9 @@ mod proxied {
         assert!(error.contains("Computer use is off"), "{error}");
 
         sockets.send_replace(on("/tmp/ottam-test/b.sock"));
-        harness.until_computer_socket(Some("/tmp/ottam-test/b.sock")).await;
+        harness
+            .until_computer_socket(Some("/tmp/ottam-test/b.sock"))
+            .await;
         assert_eq!(
             chat.call("echo", json!({"text": "hi"}))
                 .await
@@ -2120,13 +2125,21 @@ mod proxied {
         );
         let second = chat.call("pid", json!({})).await.expect("completes");
         assert_ne!(first, second, "a new socket starts a new driver process");
-        assert_eq!(chat.agent.list_changed.load(Ordering::SeqCst), 1, "a restart tells nobody");
+        assert_eq!(
+            chat.agent.list_changed.load(Ordering::SeqCst),
+            1,
+            "a restart tells nobody"
+        );
 
         sockets.send_replace(ComputerRoute::default());
         chat.until_told(2).await;
         assert!(chat.tool_names().await.is_empty());
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(chat.agent.list_changed.load(Ordering::SeqCst), 2, "told once");
+        assert_eq!(
+            chat.agent.list_changed.load(Ordering::SeqCst),
+            2,
+            "told once"
+        );
 
         harness.service.shutdown().await;
         harness.finish().await;
@@ -2145,9 +2158,14 @@ mod proxied {
             .expect("entries");
         assert_eq!(names, ["docs"], "opened before the path was served");
         let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
-        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0).await;
+        harness
+            .service
+            .serve_computer_ungated(reported, fixture_binary(), grant_failures().0)
+            .await;
         sockets.send_replace(on("/tmp/ottam-test/a.sock"));
-        harness.until_computer_socket(Some("/tmp/ottam-test/a.sock")).await;
+        harness
+            .until_computer_socket(Some("/tmp/ottam-test/a.sock"))
+            .await;
         let url = harness.proxy.sessions().server_url("computer");
         let (status, _, _) = super::post(
             &url,
@@ -2200,9 +2218,14 @@ mod proxied {
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755))
             .expect("executable");
         let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
-        harness.service.serve_computer_ungated(reported, driver, grant_failures().0).await;
+        harness
+            .service
+            .serve_computer_ungated(reported, driver, grant_failures().0)
+            .await;
         sockets.send_replace(on("/tmp/ottam-test/hang.sock"));
-        harness.until_computer_socket(Some("/tmp/ottam-test/hang.sock")).await;
+        harness
+            .until_computer_socket(Some("/tmp/ottam-test/hang.sock"))
+            .await;
         let chat = harness.chat("computer", "alpha", "session-1").await;
         let call = tokio::spawn(async move {
             let echoed = chat.call("echo", json!({"text": "hi"})).await;
@@ -2225,9 +2248,14 @@ mod proxied {
     async fn cancelling_a_running_computer_call_ends_the_driver() {
         let harness = Harness::new().await;
         let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
-        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0).await;
+        harness
+            .service
+            .serve_computer_ungated(reported, fixture_binary(), grant_failures().0)
+            .await;
         sockets.send_replace(on("/tmp/ottam-test/a.sock"));
-        harness.until_computer_socket(Some("/tmp/ottam-test/a.sock")).await;
+        harness
+            .until_computer_socket(Some("/tmp/ottam-test/a.sock"))
+            .await;
         let stopped = harness.chat("computer", "alpha", "session-1").await;
         let other = harness.chat("computer", "alpha", "session-2").await;
         let first = other.call("pid", json!({})).await.expect("completes");
@@ -2252,7 +2280,9 @@ mod proxied {
         let pid = other.call("pid", json!({}));
         tokio::pin!(pid);
         assert!(
-            tokio::time::timeout(Duration::from_millis(500), &mut pid).await.is_err(),
+            tokio::time::timeout(Duration::from_millis(500), &mut pid)
+                .await
+                .is_err(),
             "the running call still holds the driver"
         );
         running.cancel(None).await.expect("cancels");
@@ -2280,9 +2310,12 @@ mod proxied {
                 &self,
                 _origin: crate::mcp::CallOrigin,
                 _targets: crate::mcp::ComputerTargets,
-            ) -> futures::future::BoxFuture<'_, Result<crate::mcp::ControlHold, String>> {
+            ) -> futures::future::BoxFuture<'_, Result<crate::mcp::ControlHold, String>>
+            {
                 Box::pin(async move {
-                    let admits = self.admits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let admits = self
+                        .admits
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if admits == 0 {
                         self.asking.notify_one();
                         self.answer.notified().await;
@@ -2300,10 +2333,17 @@ mod proxied {
         let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
         harness
             .service
-            .serve_computer(reported, fixture_binary(), grant_failures().0, consent.clone())
+            .serve_computer(
+                reported,
+                fixture_binary(),
+                grant_failures().0,
+                consent.clone(),
+            )
             .await;
         sockets.send_replace(on("/tmp/ottam-test/a.sock"));
-        harness.until_computer_socket(Some("/tmp/ottam-test/a.sock")).await;
+        harness
+            .until_computer_socket(Some("/tmp/ottam-test/a.sock"))
+            .await;
         let chat = harness.chat("computer", "alpha", "session-1").await;
         let call = tokio::spawn(async move {
             let answered = chat.call("get_desktop_state", json!({})).await;
@@ -2341,7 +2381,8 @@ mod proxied {
                 &self,
                 origin: crate::mcp::CallOrigin,
                 _targets: crate::mcp::ComputerTargets,
-            ) -> futures::future::BoxFuture<'_, Result<crate::mcp::ControlHold, String>> {
+            ) -> futures::future::BoxFuture<'_, Result<crate::mcp::ControlHold, String>>
+            {
                 Box::pin(async move {
                     self.asking.notify_one();
                     tokio::select! {
@@ -2371,10 +2412,17 @@ mod proxied {
         let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
         harness
             .service
-            .serve_computer(reported, fixture_binary(), grant_failures().0, consent.clone())
+            .serve_computer(
+                reported,
+                fixture_binary(),
+                grant_failures().0,
+                consent.clone(),
+            )
             .await;
         sockets.send_replace(on("/tmp/ottam-test/a.sock"));
-        harness.until_computer_socket(Some("/tmp/ottam-test/a.sock")).await;
+        harness
+            .until_computer_socket(Some("/tmp/ottam-test/a.sock"))
+            .await;
         let chat = harness
             .chat_with(
                 "computer",
@@ -2398,15 +2446,17 @@ mod proxied {
             .header("MCP-Protocol-Version", "2026-07-28")
             .header("Mcp-Method", "tools/call")
             .header("Mcp-Name", "get_desktop_state")
-            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                "name": "get_desktop_state",
-                "_meta": {
-                    "progressToken": 1,
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                },
-            }}))
+            .json(
+                &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                    "name": "get_desktop_state",
+                    "_meta": {
+                        "progressToken": 1,
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    },
+                }}),
+            )
             .send()
             .await
             .expect("answers before the call ends");
@@ -2436,7 +2486,7 @@ mod proxied {
     #[tokio::test]
     async fn a_server_stored_under_a_reserved_name_reports_failed() {
         let harness = Harness::new().await;
-        let record = crate::storage::repositories::McpServerRecord {
+        let record = ottam_storage::repositories::McpServerRecord {
             id: "legacy-computer".into(),
             name: "Computer".into(),
             transport_json: serde_json::to_string(&local("legacy", &[]).transport)
@@ -2447,7 +2497,7 @@ mod proxied {
         harness
             .database
             .run("test.mcp.legacy", move |connection| {
-                crate::storage::repositories::McpServerRepository::insert(connection, &record)
+                ottam_storage::repositories::McpServerRepository::insert(connection, &record)
             })
             .await
             .expect("stores");
@@ -2459,10 +2509,16 @@ mod proxied {
             .state;
         assert_eq!(state.status, ottam_protocol::McpServerStatus::Failed);
         assert!(
-            state.error.as_deref().is_some_and(|error| error.contains("rename")),
+            state
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("rename")),
             "{state:?}"
         );
-        assert!(harness.entries(&harness.adapter, "alpha", "c1").await.is_none());
+        assert!(harness
+            .entries(&harness.adapter, "alpha", "c1")
+            .await
+            .is_none());
         assert!(!harness.computer_served());
         harness.finish().await;
     }
@@ -2473,7 +2529,10 @@ mod proxied {
         let harness = Harness::new().await;
         let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
         let missing = harness.roots.path().join("cua-driver");
-        harness.service.serve_computer_ungated(reported, missing, grant_failures().0).await;
+        harness
+            .service
+            .serve_computer_ungated(reported, missing, grant_failures().0)
+            .await;
         sockets.send_replace(on("/tmp/ottam-test/a.sock"));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!harness.computer_offered().await);
@@ -2672,21 +2731,30 @@ mod proxied {
                     .starts_with("Delegated to own from conversation-session-1 in"));
                 // `worktree` may come as a string, and is only a flag.
                 let in_worktree = chat
-                    .call("delegate", json!({"prompt": "Review it", "worktree": "true"}))
+                    .call(
+                        "delegate",
+                        json!({"prompt": "Review it", "worktree": "true"}),
+                    )
                     .await
                     .expect("completes");
                 assert!(in_worktree
                     .starts_with("Delegated to own in a worktree from conversation-session-1 in"));
                 assert!(in_worktree.contains("It works in its own worktree"));
                 assert!(chat
-                    .call("delegate", json!({"prompt": "Review it", "worktree": false}))
+                    .call(
+                        "delegate",
+                        json!({"prompt": "Review it", "worktree": false})
+                    )
                     .await
                     .expect("completes")
                     .starts_with("Delegated to own from conversation-session-1 in"));
                 assert_eq!(
-                    chat.call("delegate", json!({"prompt": "Review it", "worktree": "yes"}))
-                        .await
-                        .expect("completes"),
+                    chat.call(
+                        "delegate",
+                        json!({"prompt": "Review it", "worktree": "yes"})
+                    )
+                    .await
+                    .expect("completes"),
                     "`worktree` must be true or false"
                 );
                 assert_eq!(
@@ -3107,7 +3175,10 @@ mod proxied {
     async fn a_2026_session_hears_the_computer_switch() {
         let harness = Harness::new().await;
         let (sockets, reported) = tokio::sync::watch::channel(ComputerRoute::default());
-        harness.service.serve_computer_ungated(reported, fixture_binary(), grant_failures().0).await;
+        harness
+            .service
+            .serve_computer_ungated(reported, fixture_binary(), grant_failures().0)
+            .await;
         let chat = harness
             .chat_with(
                 "computer",
