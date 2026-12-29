@@ -7,9 +7,10 @@ status: active
 
 Each checkout builds into its own Cargo target, `backend/target` unless
 `CARGO_TARGET_DIR` names another. Rust build entry points run
-`scripts/prune-rust-target.sh` first. It keeps the target under
-`OTTAM_RUST_TARGET_MAX_GB` (default 20, decimals allowed, 0 disables
-pruning).
+`scripts/prune-rust-target.sh` first, on the same target they give Cargo:
+a caller that passes `--target-dir` (release builds) passes that dir to the
+script too. It keeps the target under `OTTAM_RUST_TARGET_MAX_GB` (default
+20, decimals allowed, 0 disables pruning).
 
 ## Rules
 
@@ -20,18 +21,30 @@ pruning).
   between versions, so an unfamiliar layout means skip, never prune unlocked.
   `cargo clean` takes no build lock and breaks a build running in the same
   target, so pruning does not call it.
+- It works only inside the profile dirs it found and locked, through
+  descriptors opened before locking. A profile dir or any other entry that
+  appears later, or that it did not lock, is left in place with a notice.
+- It never follows a symlink and never enters another filesystem. A
+  symlinked or separately mounted dir is skipped with a notice, so cleanup
+  cannot reach another checkout's cache.
+- On Linux it skips NFS targets: Cargo takes no locks there, so holding them
+  proves nothing.
+- Every skip prints its reason, including when a held lock keeps the trash
+  of an earlier prune. A pruning problem never fails the calling build; only
+  a malformed cap does.
 - Over the cap, incremental compilation data goes first, least recently
   compiled first, down to 75% of the cap. It is about half of a grown target,
   and removing it leaves every finished artifact, so builds that were up to
   date stay no-ops. Only the next edit of a workspace crate loses incremental
   reuse.
-- If the target is still over the cap, pruning cleans it fully and the next
-  build is cold. The lock files stay, so a waiting Cargo locks the same files.
-- Removed entries are renamed into the target's `.ottam-prune-trash` before
-  deletion. An interrupted prune leaves only that dir, and the next locked
-  run deletes it.
-- Size counts each hard-linked file once, as `du` does. rustc hard-links
-  incremental work products into `deps/`.
+- If the target is still over the cap, pruning empties the locked profile
+  dirs and the next build is cold. The profile dirs and their lock files
+  stay, so a waiting Cargo locks the same files.
+- Removed entries are renamed into `.ottam-prune-trash` inside their own
+  profile dir before deletion. An interrupted prune leaves only that dir,
+  and the next locked run deletes it.
+- Size counts files and dirs, and each hard-linked file once, as `du` does.
+  rustc hard-links incremental work products into `deps/`.
 
 ## Decisions
 
