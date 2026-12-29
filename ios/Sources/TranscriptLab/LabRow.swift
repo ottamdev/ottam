@@ -160,7 +160,12 @@ private struct LabMarkdownBlock: View {
                 .padding(.top, 8)
         case .codeBlock(let language, let code):
             LabCopyCard(title: language?.capitalized ?? "Code", text: { code }) {
-                LabText(AttributedString(code), style: .footnote, isMonospaced: true, wraps: false)
+                let pieces = Self.pieces(of: code)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(pieces.indices, id: \.self) { piece in
+                        LabText(AttributedString(pieces[piece]), style: .footnote, isMonospaced: true, wraps: false)
+                    }
+                }
             }
         case .listItem(let depth, let marker, let isContinuation):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -182,6 +187,15 @@ private struct LabMarkdownBlock: View {
                     ForEach(rows.indices, id: \.self) { cells(rows[$0]) }
                 }
             }
+        }
+    }
+
+    /// Code in pieces of 40 lines: while it streams, only the last is laid out
+    /// again.
+    private static func pieces(of code: String) -> [String] {
+        let lines = code.split(separator: "\n", omittingEmptySubsequences: false)
+        return stride(from: 0, to: lines.count, by: 40).map {
+            lines[$0..<min($0 + 40, lines.count)].joined(separator: "\n")
         }
     }
 
