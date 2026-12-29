@@ -520,6 +520,10 @@ impl Lookup for DriverLookup<'_> {
         self.inner.learned().get(id)
     }
 
+    fn launchable_browser(&self) -> Option<App> {
+        computer_use_target::launchable_browser()
+    }
+
     fn listed_apps(&self) -> BoxFuture<'_, Result<Vec<ListedApp>, String>> {
         Box::pin(async move {
             let apps = self.records("list_apps", Map::new(), "apps").await?;

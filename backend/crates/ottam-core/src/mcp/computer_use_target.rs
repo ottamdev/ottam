@@ -66,6 +66,8 @@ pub(crate) trait Lookup: Sync {
     /// The app a process belongs to.
     fn app_for_pid(&self, pid: i64) -> Option<App>;
     fn learned(&self, id: &LearnedId) -> Option<Origin>;
+    /// The browser the driver launches for Ottam's profile when no pid names one.
+    fn launchable_browser(&self) -> Option<App>;
     /// Every app the driver lists, installed or running.
     fn listed_apps(&self) -> BoxFuture<'_, Result<Vec<ListedApp>, String>>;
 }
@@ -79,6 +81,8 @@ enum Named {
     Pid(i64),
     Desktop,
     Learned(LearnedId),
+    /// The browser `browser_prepare` launches without a pid.
+    LaunchedBrowser,
     /// `launch_app`'s `bundle_id`.
     BundleId(String),
     /// `launch_app`'s `name`: an installed app's name, bundle id or path.
@@ -116,6 +120,12 @@ async fn add(targets: &mut Targets, named: Named, lookup: &impl Lookup) -> Resul
             Some(Origin::Desktop) => targets.desktop = true,
             None => return Err(unknown_id(&id)),
         },
+        Named::LaunchedBrowser => {
+            let app = lookup
+                .launchable_browser()
+                .ok_or("No installed Chrome, Edge, Brave or Chromium for Ottam's browser to launch.")?;
+            targets.apps.insert(app.bundle_id, app.name);
+        }
         Named::BundleId(bundle_id) => {
             let (bundle_id, name) = listed_app(lookup, &bundle_id).await;
             targets.apps.insert(bundle_id, name);
@@ -218,12 +228,7 @@ fn name_targets(tool: &str, args: &Map<String, Value>) -> Result<Option<Vec<Name
         "click" | "hover" | "drag" | "scroll" | "press_key" | "type_text" | "set_value"
         | "get_window_state" | "get_browser_state" | "invoke_menu" | "bring_to_front"
         | "set_window_frame" | "kill_app" => window_target(args)?,
-        "browser_prepare" => match integer(args, "pid") {
-            Some(pid) => vec![Named::Pid(pid)],
-            None => return Err(
-                "Ottam can't attribute a browser it would launch itself. Pass the browser's pid.".into(),
-            ),
-        },
+        "browser_prepare" => browser_prepare(args)?,
         // A tab command acts in the browser whose window get_browser_state bound.
         "browser_cdp" => match string(args, "target_id") {
             Some(target) => vec![Named::Learned(LearnedId::BrowserTarget(target.to_owned()))],
@@ -250,6 +255,53 @@ fn name_targets(tool: &str, args: &Map<String, Value>) -> Result<Option<Vec<Name
 
 fn names_nothing(tool: &str) -> String {
     format!("Ottam can't tell which app this {tool} call acts on. Pass the app's pid.")
+}
+
+/// The one driver-owned profile agents' browser runs on; the daemon keeps it
+/// in Ottam's home (`docs/architecture/README.md`).
+pub(crate) const BROWSER_PROFILE: &str = "ottam";
+
+/// Agents get a separate browser on Ottam's profile, never the user's own
+/// signed-in one, so a launch must name that profile and an attach is
+/// refused before it asks.
+fn browser_prepare(args: &Map<String, Value>) -> Result<Vec<Named>, String> {
+    let use_ottam = || {
+        format!(
+            "Ottam gives agents a separate browser on its own profile, not your signed-in one. \
+             Call browser_prepare with allow_launch true and profile \
+             {{\"mode\":\"isolated_named\",\"name\":\"{BROWSER_PROFILE}\"}}."
+        )
+    };
+    if args.contains_key("strategy") {
+        return Err(use_ottam());
+    }
+    let launch = args.get("allow_launch").and_then(Value::as_bool) == Some(true);
+    let ottam_profile = serde_json::json!({"mode": "isolated_named", "name": BROWSER_PROFILE});
+    if launch && args.get("profile") != Some(&ottam_profile) {
+        return Err(use_ottam());
+    }
+    match (integer(args, "pid"), launch) {
+        // A launch with a pid copies that browser's executable.
+        (Some(pid), _) => Ok(vec![Named::Pid(pid)]),
+        (None, true) => Ok(vec![Named::LaunchedBrowser]),
+        (None, false) => Err(use_ottam()),
+    }
+}
+
+/// The driver launches the first of these that is installed.
+const LAUNCHABLE_BROWSERS: [&str; 4] = ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"];
+
+/// The browser the driver launches when no pid names one.
+pub(crate) fn launchable_browser() -> Option<App> {
+    LAUNCHABLE_BROWSERS.iter().find_map(|name| {
+        let bundle = Path::new("/Applications").join(format!("{name}.app"));
+        bundle
+            .join("Contents/MacOS")
+            .join(name)
+            .is_file()
+            .then(|| app_at_path(&bundle))
+            .flatten()
+    })
 }
 
 /// A direct action's target. An explicit pid wins: the driver refuses a
@@ -428,6 +480,18 @@ impl LearnedIds {
                 let target = structured.get("target_id").and_then(Value::as_str);
                 if let (Some(target), Some(pid)) = (target, integer(args, "pid")) {
                     self.insert(LearnedId::BrowserTarget(target.to_owned()), Origin::Pid(pid));
+                }
+            }
+            // A launch binds the new browser's window and tab target.
+            "browser_prepare" => {
+                let Some(pid) = structured.get("prepared_pid").and_then(Value::as_i64) else {
+                    return;
+                };
+                if let Some(target) = structured.get("target_id").and_then(Value::as_str) {
+                    self.insert(LearnedId::BrowserTarget(target.to_owned()), Origin::Pid(pid));
+                }
+                if let Some(window) = structured.get("window_id").and_then(Value::as_u64) {
+                    self.insert(LearnedId::Window(window), Origin::Pid(pid));
                 }
             }
             _ => {}

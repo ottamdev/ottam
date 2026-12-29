@@ -10,6 +10,8 @@ const CHROME: &str = "com.google.Chrome";
 /// process with no app.
 struct Fake {
     learned: LearnedIds,
+    /// Whether a browser is installed for Ottam's profile.
+    browser: bool,
 }
 
 impl Fake {
@@ -31,7 +33,12 @@ impl Fake {
             json!({"pid": 104, "window_id": 7004}).as_object().unwrap(),
             &json!({"target_id": "bt-1", "tabs": []}),
         );
-        Self { learned }
+        learned.learn(
+            "browser_prepare",
+            &Map::new(),
+            &json!({"prepared_pid": 104, "target_id": "bt-2", "window_id": 7005, "tabs": []}),
+        );
+        Self { learned, browser: true }
     }
 }
 
@@ -63,6 +70,10 @@ impl Lookup for Fake {
 
     fn learned(&self, id: &LearnedId) -> Option<Origin> {
         self.learned.get(id)
+    }
+
+    fn launchable_browser(&self) -> Option<App> {
+        self.browser.then(|| app(CHROME, "Google Chrome"))
     }
 
     fn listed_apps(&self) -> BoxFuture<'_, Result<Vec<ListedApp>, String>> {
@@ -191,8 +202,33 @@ async fn browser_tools_follow_their_bound_browser() {
             Want::Apps(&[CHROME]),
         ),
         ("browser_prepare", json!({"pid": 104}), Want::Apps(&[CHROME])),
+        // The launched browser's tab and window, learned from browser_prepare.
+        ("browser_cdp", json!({"target_id": "bt-2", "tab_id": "t", "method": "Runtime.evaluate"}), Want::Apps(&[CHROME])),
+        ("click", json!({"window_id": 7005, "x": 1, "y": 1}), Want::Apps(&[CHROME])),
     ])
     .await;
+}
+
+#[tokio::test]
+async fn agents_launch_only_ottams_browser_profile() {
+    let ottam = json!({"mode": "isolated_named", "name": BROWSER_PROFILE});
+    check(&[
+        // No pid: the browser the driver would launch.
+        ("browser_prepare", json!({"allow_launch": true, "profile": ottam, "session": "s"}), Want::Apps(&[CHROME])),
+        // A pid: a copy of that browser.
+        ("browser_prepare", json!({"pid": 104, "allow_launch": true, "profile": ottam}), Want::Apps(&[CHROME])),
+        // Any other profile, a throwaway one, or the user's own.
+        ("browser_prepare", json!({"allow_launch": true, "profile": {"mode": "isolated_named", "name": "other"}}), Want::Unresolved),
+        ("browser_prepare", json!({"allow_launch": true, "profile": {"mode": "isolated_new"}}), Want::Unresolved),
+        ("browser_prepare", json!({"pid": 104, "window_id": 7004, "strategy": {"kind": "existing_profile"}}), Want::Unresolved),
+        ("browser_prepare", json!({}), Want::Unresolved),
+    ])
+    .await;
+
+    let fake = Fake { browser: false, ..Fake::new() };
+    let call = json!({"allow_launch": true, "profile": ottam});
+    let got = resolve("browser_prepare", call.as_object().unwrap(), &fake).await;
+    assert!(matches!(got, Resolution::Unresolved(_)), "{got:?}");
 }
 
 #[tokio::test]

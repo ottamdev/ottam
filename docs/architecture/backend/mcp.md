@@ -198,9 +198,13 @@ app, whatever the harness's own permission mode
     every new driver connection, because snapshot ids restart with the
     daemon.
   - A browser tab command (`browser_cdp`) acts in the browser whose window
-    `get_browser_state` bound, under that browser's consent (decided
-    2026-12-28): consent to control a browser already covered navigating
-    and typing in it.
+    `get_browser_state` or a launch bound, under that browser's consent
+    (decided 2026-12-28): consent to control a browser already covered
+    navigating and typing in it.
+  - `browser_prepare` only launches Ottam's own browser profile. Without a
+    pid it names the browser the driver would launch, the first installed
+    of Chrome, Edge, Brave and Chromium; attaching to the user's own
+    browser is refused before it asks.
   - A `launch_app` name maps to every installed app the driver's own
     matching could reach, and is refused when that's more than three apps.
     Actions take no app names: the driver acts only on a pid or an id it

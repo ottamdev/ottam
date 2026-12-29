@@ -91,6 +91,15 @@ if ! entitlements_match "$TMP_DIR/cua-driver/cua-driver"; then
   exit 1
 fi
 
+# The app keeps agents' browser profile in Ottam's home through a variable
+# upstream doesn't document; a pin without it would put the profile in the
+# driver's shared folder, so it is refused here (docs/architecture/README.md).
+PROFILE_ROOT_VARIABLE="CUA_DRIVER_BROWSER_PROFILE_ROOT"
+if ! LC_ALL=C grep -a -q -F "$PROFILE_ROOT_VARIABLE" "$TMP_DIR/cua-driver/cua-driver"; then
+  echo "$ARTIFACT_TAG no longer reads $PROFILE_ROOT_VARIABLE" >&2
+  exit 1
+fi
+
 # A worktree's link points at the main checkout's copy, which another pin may
 # still need, so this replaces the link rather than writing through it.
 if [ -L "$OUTPUT_DIR" ]; then

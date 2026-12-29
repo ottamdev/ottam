@@ -72,7 +72,8 @@ struct ComputerUseLaunchTests {
                 "PATH": "/usr/bin", "HOME": "/Users/a", "LC_ALL": "en_US.UTF-8",
                 "OTTAM_HOME": "/x", "OTTAM_LOG": "debug", "SECRET_TOKEN": "t",
             ],
-            hostBundleID: "dev.ottam.Ottam"
+            hostBundleID: "dev.ottam.Ottam",
+            home: URL(fileURLWithPath: "/x")
         )
         #expect(child == [
             "PATH": "/usr/bin", "HOME": "/Users/a", "LC_ALL": "en_US.UTF-8",
@@ -80,6 +81,7 @@ struct ComputerUseLaunchTests {
             "CUA_DRIVER_HOST_BUNDLE_ID": "dev.ottam.Ottam",
             "CUA_DRIVER_RS_UPDATE_CHECK": "false",
             "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false",
+            "CUA_DRIVER_BROWSER_PROFILE_ROOT": "/x/browser-profiles",
         ])
     }
 }
