@@ -53,9 +53,12 @@ pub use refresh_lock::{
 };
 pub use registry::{
     built_in_definitions, AgentRegistry, ConversationAdapterLease, ReplayAdmission, RuntimeProbe,
-    ShutdownOperation, SystemRuntimeProbe, AGY_AGENT_ID, CLAUDE_AGENT_ID, CODEX_AGENT_ID,
-    OMP_AGENT_ID, OPENCODE_AGENT_ID, TEST_BINARY_AGENT_ID, TEST_NATIVE_AGENT_ID,
+    ShutdownOperation, SystemRuntimeProbe, CLAUDE_AGENT_ID, OMP_AGENT_ID,
 };
+/// The in-process test engine Core's factory builds; only the test seams
+/// register it.
+#[cfg(test_seams)]
+pub use registry::TEST_NATIVE_AGENT_ID;
 pub use runtime_install::{AcceptedInstall, RuntimeInstallEventSink, RuntimeInstallService};
 pub use setup_detection::{
     detect as detect_existing_setup, read_config, summary as existing_setup_summary, DetectedSetup,

@@ -18,7 +18,9 @@ pub use acp::{
     compatibility, is_acp_feature_name, AcpFeature, AcpFeatureGroup, ClientSupport,
     FeatureCompatibility, SdkStatus, CLIENT_FEATURES,
 };
-pub use providers::{registry_with_runtime_probe, unattended_registry, CoreAdapterFactory};
+#[cfg(test)]
+pub(crate) use providers::registry_with_runtime_probe;
+pub use providers::{unattended_registry, CoreAdapterFactory};
 
 /// The longest a Stop that closes the agent's sessions may take before it
 /// gives up and fails (`acp/actor.rs::close_background_tree`). The runner's

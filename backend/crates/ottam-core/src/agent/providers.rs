@@ -6,8 +6,7 @@ use super::acp::AcpHarnessAdapter;
 #[cfg(test_seams)]
 use super::native_test::NativeTestAdapter;
 use crate::agent::{
-    built_in_definitions, AdapterFactory, AdapterServices, AgentDefinition, AgentRegistry,
-    HarnessAdapter, RuntimeProbe,
+    AdapterFactory, AdapterServices, AgentDefinition, AgentRegistry, HarnessAdapter,
 };
 use std::sync::Arc;
 
@@ -46,6 +45,13 @@ pub fn unattended_registry() -> AgentRegistry {
 }
 
 /// The built-in agents over Core's providers, checked with `probe`.
-pub fn registry_with_runtime_probe(probe: Arc<dyn RuntimeProbe>) -> AgentRegistry {
-    AgentRegistry::with_components(built_in_definitions(), probe, Arc::new(CoreAdapterFactory))
+#[cfg(test)]
+pub(crate) fn registry_with_runtime_probe(
+    probe: Arc<dyn crate::agent::RuntimeProbe>,
+) -> AgentRegistry {
+    AgentRegistry::with_components(
+        crate::agent::built_in_definitions(),
+        probe,
+        Arc::new(CoreAdapterFactory),
+    )
 }

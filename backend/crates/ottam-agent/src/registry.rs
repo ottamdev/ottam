@@ -21,15 +21,28 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-pub const CODEX_AGENT_ID: &str = "codex";
+pub(crate) const CODEX_AGENT_ID: &str = "codex";
 pub const CLAUDE_AGENT_ID: &str = "claude";
 pub const TEST_NATIVE_AGENT_ID: &str = "test.native";
-pub const OPENCODE_AGENT_ID: &str = "opencode";
+pub(crate) const OPENCODE_AGENT_ID: &str = "opencode";
 pub const OMP_AGENT_ID: &str = "omp";
-pub const AGY_AGENT_ID: &str = "agy";
+pub(crate) const AGY_AGENT_ID: &str = "agy";
 /// A binary-lane agent that installs from `OTTAM_TEST_BINARY_AGENT_URL`,
 /// for exercising the download path without a real vendor binary.
-pub const TEST_BINARY_AGENT_ID: &str = "test.binary";
+#[cfg(test_seams)]
+pub(crate) const TEST_BINARY_AGENT_ID: &str = "test.binary";
+
+/// Whether `agent_id` is the binary-lane test agent, which only the test
+/// seams register.
+#[cfg(test_seams)]
+fn is_test_binary_agent(agent_id: &AgentId) -> bool {
+    agent_id.0 == TEST_BINARY_AGENT_ID
+}
+
+#[cfg(not(test_seams))]
+fn is_test_binary_agent(_agent_id: &AgentId) -> bool {
+    false
+}
 /// Adapter versions are pinned rather than tracked with `@latest` so an
 /// upstream release cannot change what every user runs without an app release.
 /// Bump deliberately; `ModelCatalogService` re-probes when a pin moves. Each
@@ -256,10 +269,7 @@ pub(super) fn command_output_with_path(
     command_output_with_timeout(command, timeout)
 }
 
-pub(super) fn command_output_with_timeout(
-    command: Command,
-    timeout: Duration,
-) -> io::Result<Output> {
+pub(super) fn command_output_with_timeout(command: Command, timeout: Duration) -> io::Result<Output> {
     command_output_until(command, timeout, || false)
 }
 
@@ -992,10 +1002,8 @@ impl AgentRegistry {
             }
         };
         if existing.starts_with(&root) || root.starts_with(&existing) {
-            return Err(HarnessError::new(
-                HarnessErrorKind::Internal,
-                "This CLI home overlaps Ottam's managed profiles. Use the managed profile instead.",
-            ));
+            return Err(HarnessError::new(HarnessErrorKind::Internal,
+                "This CLI home overlaps Ottam's managed profiles. Use the managed profile instead."));
         }
         Ok(())
     }
@@ -1049,12 +1057,7 @@ impl AgentRegistry {
         let definition = self.definition(agent)?;
         self.write_client_plugin(&definition)?;
         if let Some(home) = definition.existing_home() {
-            return std::fs::read_dir(home).map(|_| ()).map_err(|_| {
-                HarnessError::new(
-                    HarnessErrorKind::Internal,
-                    "Your CLI setup is missing or unreadable. Ottam will not create or replace it.",
-                )
-            });
+            return std::fs::read_dir(home).map(|_| ()).map_err(|_| HarnessError::new(HarnessErrorKind::Internal, "Your CLI setup is missing or unreadable. Ottam will not create or replace it."));
         }
         if let Some(home) = self.agent_home(agent) {
             create_managed_home(&home, &definition).map_err(|_| HarnessError::new(HarnessErrorKind::Internal, "Cannot create the agent's managed home; refusing to use your CLI home as a fallback."))?;
@@ -1381,10 +1384,7 @@ impl AgentRegistry {
         }) = definition.instance.clone()
         {
             for (name, value) in environment {
-                definition
-                    .launch
-                    .environment
-                    .retain(|(key, _)| key != &name);
+                definition.launch.environment.retain(|(key, _)| key != &name);
                 if let Some(value) = value {
                     definition.launch.environment.push((name, value));
                 }
@@ -1847,7 +1847,7 @@ impl AgentRegistry {
         // Product harnesses must never resolve a deleted seed via a template.
         if self.persistent_instances.load(Ordering::Acquire)
             && agent_id.0 != TEST_NATIVE_AGENT_ID
-            && agent_id.0 != TEST_BINARY_AGENT_ID
+            && !is_test_binary_agent(agent_id)
         {
             return Err(HarnessError::new(
                 HarnessErrorKind::AgentNotFound,
@@ -2439,10 +2439,7 @@ fn set_existing_home_arguments(
         set_flag(
             &mut definition.launch.arguments,
             argument.flag,
-            value
-                .as_ref()
-                .map(|value| value.to_string_lossy())
-                .as_deref(),
+            value.as_ref().map(|value| value.to_string_lossy()).as_deref(),
         );
     }
 }
@@ -2596,9 +2593,9 @@ pub fn managed_fixture_launches(root: &Path) -> Result<Vec<ManagedFixtureLaunch>
         .map(|definition| {
             let agent = definition.agent_id;
             registry.prepare_home(&agent)?;
-            let home = registry
-                .agent_home(&agent)
-                .ok_or_else(|| HarnessError::new(HarnessErrorKind::Internal, "no managed home"))?;
+            let home = registry.agent_home(&agent).ok_or_else(|| {
+                HarnessError::new(HarnessErrorKind::Internal, "no managed home")
+            })?;
             let launch = registry.definition(&agent)?.launch;
             Ok(ManagedFixtureLaunch {
                 agent,
@@ -2616,12 +2613,7 @@ fn create_managed_home(home: &Path, definition: &AgentDefinition) -> io::Result<
         .home_variables
         .iter()
         .map(|variable| variable.target)
-        .chain(
-            definition
-                .home_arguments
-                .iter()
-                .map(|argument| argument.target),
-        );
+        .chain(definition.home_arguments.iter().map(|argument| argument.target));
     for target in targets {
         if let HomeTarget::Dir(_) = target {
             std::fs::create_dir_all(target.value(home))?;
@@ -3353,10 +3345,7 @@ mod tests {
     #[test]
     fn command_output_with_large_output_does_not_time_out() {
         let mut command = Command::new("/bin/sh");
-        command.args([
-            "-c",
-            "head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2",
-        ]);
+        command.args(["-c", "head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2"]);
         let output = command_output_with_timeout(command, Duration::from_secs(5))
             .expect("command finishes before the timeout");
         assert!(output.status.success());
@@ -3378,7 +3367,10 @@ mod tests {
             serde_json::json!({"plugins": ["/ottam"]})
         );
         for unusable in ["", "not json", "[1]"] {
-            assert_eq!(merged(unusable), serde_json::json!({"plugins": ["/ottam"]}));
+            assert_eq!(
+                merged(unusable),
+                serde_json::json!({"plugins": ["/ottam"]})
+            );
         }
     }
 
@@ -4074,7 +4066,8 @@ mod tests {
         assert_eq!(env(&definition, "XDG_CACHE_HOME"), None);
         // The plugin gives shell commands the core's own values back.
         let own: serde_json::Value =
-            serde_json::from_str(&env(&definition, "OTTAM_SHELL_ENVIRONMENT").unwrap()).unwrap();
+            serde_json::from_str(&env(&definition, "OTTAM_SHELL_ENVIRONMENT").unwrap())
+                .unwrap();
         for name in [
             "OPENCODE_DB",
             "OPENCODE_CONFIG_DIR",
@@ -4428,10 +4421,7 @@ mod tests {
             gemini_dir(&definition).as_deref(),
             Some(home.to_string_lossy().as_ref())
         );
-        assert_eq!(
-            &definition.launch.arguments[..2],
-            ["acp", "--disable-telemetry"]
-        );
+        assert_eq!(&definition.launch.arguments[..2], ["acp", "--disable-telemetry"]);
         registry.prepare_home(&managed).unwrap();
         assert!(home.is_dir());
         // A second pass over a resolved definition keeps one flag.
@@ -4487,10 +4477,7 @@ mod tests {
             .map(String::from)
             .to_vec();
         set_flag(&mut arguments, "--gemini-dir", Some("/c"));
-        assert_eq!(
-            arguments,
-            ["acp", "--disable-telemetry", "--gemini-dir", "/c"]
-        );
+        assert_eq!(arguments, ["acp", "--disable-telemetry", "--gemini-dir", "/c"]);
     }
 
     /// The pin owns the version, no inherited key changes the account, and
@@ -4508,23 +4495,17 @@ mod tests {
         );
         let unset = crate::definition_unset_variables(&definition);
         assert_eq!(unset, ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
-        assert_eq!(
-            definition.catalog_probe,
-            ProbeCleanup::ScratchSessionDir("--gemini-dir")
-        );
+        assert_eq!(definition.catalog_probe, ProbeCleanup::ScratchSessionDir("--gemini-dir"));
         assert_eq!(definition.terminal_login_args, None);
         let adapter = definition.adapter.as_ref().unwrap();
         assert_eq!(adapter.version, "1.6.4");
         let binary = adapter.binary().unwrap();
         assert_eq!(binary.command, "agy");
-        assert!(binary
-            .artifacts
-            .iter()
-            .all(|artifact| artifact.url.contains("/1.6.4/")
-                && artifact.archive
-                    == BinaryArchive::Tgz {
-                        member: "antigravity".into()
-                    }));
+        assert!(binary.artifacts.iter().all(|artifact| artifact.url.contains("/1.6.4/")
+            && artifact.archive
+                == BinaryArchive::Tgz {
+                    member: "antigravity".into()
+                }));
         let launch = format!("{:?}", definition.launch);
         assert!(!launch.contains("systemPrompt"), "{launch}");
     }

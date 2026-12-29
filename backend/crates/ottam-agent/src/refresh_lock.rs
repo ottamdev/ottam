@@ -51,10 +51,7 @@ pub async fn wait_for_release_within(path: &Path, bound: Duration) -> bool {
 /// Removes the home's locks and owner record when the record proves its
 /// holder is gone. True when a lock was removed.
 pub(crate) fn clear_if_owner_gone(home: &Path) -> bool {
-    clear_abandoned(
-        &Locks::of(&home.join(CLAUDE_REFRESH_LOCK)),
-        Host::current().as_ref(),
-    )
+    clear_abandoned(&Locks::of(&home.join(CLAUDE_REFRESH_LOCK)), Host::current().as_ref())
 }
 
 struct Locks {
@@ -107,10 +104,7 @@ fn read_owner(path: &Path) -> Option<OwnerRecord> {
     }
     let record: OwnerRecord = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let positive = |time: f64| time.is_finite() && time > 0.0;
-    (record
-        .proc_start
-        .as_ref()
-        .is_none_or(|start| start.len() <= 64)
+    (record.proc_start.as_ref().is_none_or(|start| start.len() <= 64)
         && record.pid_domain.len() <= 512
         && record.pid_space.len() <= 512
         && positive(record.lock_birthtime_ms)
@@ -125,13 +119,15 @@ struct Host {
 }
 
 impl Host {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     fn current() -> Option<Self> {
         Self::this_mac()
     }
 
-    /// Fixed, so tests on any platform can write a record that matches.
-    #[cfg(test)]
+    /// Fixed, so tests on any platform can write a record that matches:
+    /// this crate's own, and Core's through `test-support`, whose fixture
+    /// writes records against this host.
+    #[cfg(any(test, feature = "test-support"))]
     fn current() -> Option<Self> {
         Some(Self {
             domain: "darwin".into(),
@@ -141,7 +137,7 @@ impl Host {
 
     /// The CLI's `pidDomain` and `pidSpace` on macOS. Elsewhere its domain
     /// describes a namespace Core does not reproduce, so no record matches.
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
     fn this_mac() -> Option<Self> {
         if !cfg!(target_os = "macos") {
             return None;
@@ -222,10 +218,7 @@ fn clear_abandoned(locks: &Locks, host: Option<&Host>) -> bool {
     let mut removed = false;
     for (path, recorded) in [
         (locks.legacy.as_deref(), record.legacy_lock_birthtime_ms),
-        (
-            Some(locks.current.as_path()),
-            Some(record.lock_birthtime_ms),
-        ),
+        (Some(locks.current.as_path()), Some(record.lock_birthtime_ms)),
     ] {
         let Some(path) = path else { continue };
         match remove(path, recorded) {
@@ -335,10 +328,7 @@ impl HomeUse {
         }
         // Never recursively remove an unexpected directory or follow a symlink.
         let mut removed = false;
-        for path in [Some(&locks.current), locks.legacy.as_ref()]
-            .into_iter()
-            .flatten()
-        {
+        for path in [Some(&locks.current), locks.legacy.as_ref()].into_iter().flatten() {
             removed |= std::fs::remove_dir(path).is_ok();
         }
         if removed {
@@ -565,9 +555,7 @@ mod tests {
         let legacy = Locks::of(&link.join(CLAUDE_REFRESH_LOCK)).legacy.unwrap();
         assert_eq!(
             legacy,
-            std::fs::canonicalize(root.path())
-                .unwrap()
-                .join("claude.home.lock")
+            std::fs::canonicalize(root.path()).unwrap().join("claude.home.lock")
         );
     }
 
@@ -585,9 +573,7 @@ mod tests {
     #[test]
     fn refresh_lock_host_is_named_as_the_cli_names_it() {
         let host = Host::this_mac().unwrap();
-        let output = std::process::Command::new("/bin/hostname")
-            .output()
-            .unwrap();
+        let output = std::process::Command::new("/bin/hostname").output().unwrap();
         assert_eq!(host.domain, "darwin");
         assert_eq!(host.space, String::from_utf8(output.stdout).unwrap().trim());
     }
