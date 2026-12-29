@@ -16,8 +16,8 @@ struct LabTranscriptView: View {
 
     var body: some View {
         switch container {
-        case .stack: LabStack(transcript: transcript)
-        case .list: LabList(transcript: transcript)
+        case .stack: LabStack(transcript: transcript).scrollEdgeEffectStyle(.soft, for: .top)
+        case .list: LabList(transcript: transcript).scrollEdgeEffectStyle(.soft, for: .top)
         case .collection: LabCollection(transcript: transcript).ignoresSafeArea()
         }
     }
@@ -162,12 +162,16 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
             guard let self, let row = transcript.blocks.firstIndex(where: { $0.id == id }) else { return }
             view?.scrollToItem(at: IndexPath(item: row, section: 0), at: .top, animated: false)
         }
+        transcript.selectLastReply = { [weak self] in self?.view?.selection?.selectLastReply() }
+        transcript.selectedCharacters = { [weak self] in self?.view?.selection?.selectedCharacters ?? 0 }
     }
 
     func makeView() -> UICollectionView {
         let view = EndFollowingCollectionView(frame: .zero, collectionViewLayout: layout)
         view.transcript = transcript
         view.backgroundColor = .systemBackground
+        // Automatic is a hard cutoff with a line since iOS 27.
+        view.topEdgeEffect.style = .soft
         view.allowsSelection = false
         view.dataSource = self
         view.delegate = self

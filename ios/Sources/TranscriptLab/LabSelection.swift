@@ -111,7 +111,7 @@ struct LabSelectionDocument {
     }
 
     /// What copying gives: blocks a blank line apart, list items on their own
-    /// lines with their markers.
+    /// lines with their markers. Words inside one item come without its marker.
     func copied(_ range: NSRange) -> String {
         var result = ""
         var wasListItem: Bool?
@@ -119,7 +119,8 @@ struct LabSelectionDocument {
             guard let piece = part.covered(by: range) else { continue }
             let isListItem = !part.marker.isEmpty
             if let wasListItem { result += wasListItem && isListItem ? "\n" : "\n\n" }
-            if isListItem, piece.location == 0 { result += part.marker + " " }
+            let goesBeyond = range.location < part.start || NSMaxRange(range) > part.end
+            if isListItem, piece.location == 0, goesBeyond { result += part.marker + " " }
             result += part.text.substring(with: piece)
             wasListItem = isListItem
         }
@@ -232,6 +233,7 @@ final class LabSelectionView: UIView {
     // MARK: State
 
     var isActive: Bool { document != nil }
+    var selectedCharacters: Int { range?.length ?? 0 }
 
     private var range: NSRange? {
         guard let document, let ends, let from = document.offset(of: ends.from), let to = document.offset(of: ends.to)
@@ -244,6 +246,13 @@ final class LabSelectionView: UIView {
               let to = document.place(at: NSMaxRange(range)) else { return }
         ends = (from, to)
         refresh()
+    }
+
+    /// Everything the last reply has so far, for measuring.
+    func selectLastReply() {
+        guard let row = transcript.blocks.lastIndex(where: { $0.id.part == .reply }) else { return }
+        document = LabSelectionDocument(around: row, in: transcript.blocks)
+        if let document { select(NSRange(location: 0, length: document.length)) }
     }
 
     func clear() {

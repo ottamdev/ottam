@@ -8,6 +8,9 @@ enum LabScenario: String, CaseIterable {
     case stream
     /// Scrolled away while the reply streams.
     case detached
+    /// The same with everything the reply has after two seconds selected.
+    /// Native text only.
+    case selected
     /// A steady scroll up through rows never shown, then back down.
     case scroll
     /// A thousand screenfuls up, one per frame, or to the start: for memory.
@@ -89,7 +92,7 @@ final class LabRunner {
             place = LabPlaceWatcher(scroll, transcript)
             await LabStreamer(fixture, into: transcript, seconds: options.seconds).run()
         case .stream: await stream(fixture, transcript)
-        case .detached:
+        case .detached, .selected:
             transcript.isPinned = false
             await frame()
             // The prompt of the last turn, whose reply is several screens long.
@@ -97,7 +100,14 @@ final class LabRunner {
             await pause(0.5)
             let start = scroll.contentOffset.y
             report["detachedFromEnd"] = Double(scroll.endOffset - start)
+            if options.scenario == .selected {
+                Task {
+                    await pause(2)
+                    transcript.selectLastReply?()
+                }
+            }
             await stream(fixture, transcript)
+            if options.scenario == .selected { report["selectedCharacters"] = transcript.selectedCharacters?() ?? 0 }
             report["detachedMoved"] = Double(scroll.contentOffset.y - start)
         case .scroll: await steadyScroll(scroll, transcript)
         case .scan: await scan(scroll, transcript)
