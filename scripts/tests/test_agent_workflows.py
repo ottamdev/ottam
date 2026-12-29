@@ -611,9 +611,9 @@ class RustTargetPruning(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(os.urandom(size))
 
-    def unit(self, profile, name, mtime):
+    def unit(self, profile, name, mtime, size=UNIT):
         unit = profile / "incremental" / f"{name}-1abc"
-        self.blob(unit / "s-session/query-cache.bin", UNIT)
+        self.blob(unit / "s-session/query-cache.bin", size)
         for path in (unit / "s-session/query-cache.bin", unit / "s-session", unit):
             os.utime(path, (mtime, mtime))
         return unit
@@ -681,13 +681,16 @@ class RustTargetPruning(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.target.iterdir()), ["CACHEDIR.TAG", "debug"])
 
     def test_a_hard_link_into_deps_frees_nothing_until_both_names_go(self):
-        # rustc hard-links incremental work products into deps/.
+        # rustc hard-links incremental work products into deps/. Larger units
+        # keep the margins clear of dir sizes, which are 4 KiB each on ext4.
+        self.unit(self.profile, "old", 1000, 4 * UNIT)
+        self.unit(self.profile, "middle", 2000, 4 * UNIT)
         shared = self.profile / "incremental/old-1abc/s-session/query-cache.bin"
         os.link(shared, self.profile / "deps/dep-0123456789abcdef.object.o")
         used = self.used()
-        # The watermark needs one unit's bytes back. Counting the linked bytes
-        # as freed would stop after the oldest unit.
-        cap = int((used - UNIT + 4 * KIB) / PRUNER.LOW_WATERMARK)
+        # The watermark needs almost one large unit's bytes back. Counting the
+        # linked bytes as freed would stop after the oldest unit.
+        cap = int((used - 4 * UNIT + 4 * KIB) / PRUNER.LOW_WATERMARK)
         self.assertLess(cap, used)
         output = self.prune(cap)
         self.assertIn("removed 2 incremental dirs", output)
