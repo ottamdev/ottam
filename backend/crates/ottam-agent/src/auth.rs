@@ -1519,6 +1519,8 @@ mod tests {
         bytes: u64,
         closed: Vec<TerminalSessionID>,
         registered: bool,
+        /// Fail the next start with this message, as the host reports it.
+        refuse: Option<String>,
     }
 
     #[derive(Default)]
@@ -1564,6 +1566,9 @@ mod tests {
                 // Keep a scheduling point in the fake so concurrent start
                 // tests exercise the service's creation boundary.
                 tokio::task::yield_now().await;
+                if let Some(message) = self.with(|state| state.refuse.take()) {
+                    return Err(HarnessError::new(HarnessErrorKind::Internal, message));
+                }
                 self.with(|state| {
                     state.spawned.push((request.program, request.args));
                     state.roots.push(request.root);
@@ -1732,6 +1737,27 @@ mod tests {
         assert_eq!(awaiting.phase, AgentAuthPhase::AwaitingUser);
         harness.terminals.exit(Some(0));
         assert_eq!(harness.next_event().await.phase, AgentAuthPhase::Succeeded);
+    }
+
+    /// A terminal that cannot start fails the sign-in with the host's own
+    /// message, the only part of the host's failure a client sees.
+    #[tokio::test]
+    async fn a_terminal_that_cannot_start_fails_the_sign_in_with_its_reason() {
+        let harness = Harness::new(claude_methods(), brisk_policy());
+        harness.terminals.with(|state| {
+            state.refuse =
+                Some("failed to create the sign-in working directory: denied".to_string())
+        });
+        let error = harness
+            .sign_in()
+            .await
+            .expect_err("the terminal did not start");
+        assert_eq!(error.kind, HarnessErrorKind::Internal);
+        assert_eq!(
+            error.message,
+            "failed to start the sign-in terminal: \
+             failed to create the sign-in working directory: denied"
+        );
     }
 
     #[tokio::test]
