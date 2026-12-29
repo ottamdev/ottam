@@ -270,6 +270,18 @@ async fn run_steps_names_every_app_its_steps_can_reach() {
         ("run_steps", json!({"app": "Calculator", "steps": [{"click": {"x": 1, "y": 1}}]}), Want::Unresolved),
         ("run_steps", json!({"steps": [{"click": {"element_token": "s000000ff:1"}}]}), Want::Unresolved),
         ("run_steps", json!({}), Want::Unresolved),
+        // A step's own pid wins over a token or window from another app, as
+        // the driver refuses those rather than following them; a typed
+        // target names its own pid.
+        ("run_steps", json!({"steps": [{"click": {"pid": 101, "element_token": "s0000002b:4"}}]}), Want::Apps(&[CALCULATOR])),
+        ("run_steps", json!({"steps": [{"tool": "hover", "args": {"pid": 101, "window_id": 7002, "x": 1, "y": 1}}]}), Want::Apps(&[CALCULATOR])),
+        ("run_steps", json!({"steps": [{"click": {"target": {"kind": "window", "pid": 102, "window_id": 7002}, "window_id": 7001, "x": 1, "y": 1}}]}), Want::Apps(&[NOTES])),
+        // Only the actions a batch takes; a browser command would otherwise
+        // run under the batch's app.
+        ("run_steps", json!({"pid": 101, "steps": [{"tool": "browser_cdp", "args": {"target_id": "bt-1", "tab_id": "t", "method": "Page.navigate"}}]}), Want::Unresolved),
+        ("run_steps", json!({"pid": 101, "steps": [{"browser_cdp": {"target_id": "bt-1"}}]}), Want::Unresolved),
+        ("run_steps", json!({"pid": 101, "steps": [{"tool": "get_window_state", "args": {}}]}), Want::Unresolved),
+        ("run_steps", json!({"pid": 101, "steps": [{"args": {"x": 1, "y": 1}}]}), Want::Unresolved),
         // The end-of-batch read names its own window.
         (
             "run_steps",

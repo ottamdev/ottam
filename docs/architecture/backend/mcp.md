@@ -203,8 +203,12 @@ app, whatever the harness's own permission mode
     navigating and typing in it.
   - `browser_prepare` only launches Ottam's own browser profile. Without a
     pid it names the browser the driver would launch, the first installed
-    of Chrome, Edge, Brave and Chromium; attaching to the user's own
-    browser is refused before it asks.
+    of Chrome, Edge, Brave and Chromium, and is refused when core can't
+    read that one; attaching to the user's own browser is refused before
+    it asks.
+  - A `run_steps` batch names every app its steps can reach, and its steps
+    may only be the window actions core attributes, so a step can't run
+    another tool under the batch's app.
   - A `launch_app` name maps to every installed app the driver's own
     matching could reach, and is refused when that's more than three apps.
     Actions take no app names: the driver acts only on a pid or an id it

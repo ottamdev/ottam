@@ -291,17 +291,15 @@ fn browser_prepare(args: &Map<String, Value>) -> Result<Vec<Named>, String> {
 /// The driver launches the first of these that is installed.
 const LAUNCHABLE_BROWSERS: [&str; 4] = ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"];
 
-/// The browser the driver launches when no pid names one.
+/// The browser the driver launches when no pid names one. The driver goes by
+/// the executable alone, so an installed browser core can't read is refused
+/// rather than passed over for the next one.
 pub(crate) fn launchable_browser() -> Option<App> {
-    LAUNCHABLE_BROWSERS.iter().find_map(|name| {
+    let bundle = LAUNCHABLE_BROWSERS.iter().find_map(|name| {
         let bundle = Path::new("/Applications").join(format!("{name}.app"));
-        bundle
-            .join("Contents/MacOS")
-            .join(name)
-            .is_file()
-            .then(|| app_at_path(&bundle))
-            .flatten()
-    })
+        bundle.join("Contents/MacOS").join(name).is_file().then_some(bundle)
+    })?;
+    app_at_path(&bundle)
 }
 
 /// A direct action's target. An explicit pid wins: the driver refuses a
@@ -356,6 +354,7 @@ fn run_steps(args: &Map<String, Value>) -> Result<Vec<Named>, String> {
         .ok_or("run_steps needs its steps.")?;
     for step in steps {
         let step = step.as_object().ok_or("Each step is an object.")?;
+        check_step_tool(step)?;
         for fields in step_argument_sets(step) {
             named.extend(target_fields(fields)?);
         }
@@ -369,6 +368,31 @@ fn run_steps(args: &Map<String, Value>) -> Result<Vec<Named>, String> {
     }
     named.dedup();
     Ok(named)
+}
+
+/// The actions a batch step may take, each acting in the window its own
+/// fields or the batch name. Any other step is refused here, so a driver
+/// that lets more tools into a batch can't run them under the batch's app.
+const STEP_TOOLS: [&str; 7] = ["click", "hover", "drag", "scroll", "press_key", "type_text", "set_value"];
+
+/// A step names its tool in `tool`, or as the key of `{<tool>: args}`.
+fn check_step_tool(step: &Map<String, Value>) -> Result<(), String> {
+    let names: Vec<&str> = match step.get("tool") {
+        Some(tool) => vec![tool.as_str().ok_or("A step's tool is a string.")?],
+        None => step
+            .iter()
+            .filter(|(key, value)| key.as_str() != "args" && !value.is_null())
+            .map(|(key, _)| key.as_str())
+            .collect(),
+    };
+    match names.iter().find(|name| !STEP_TOOLS.contains(name)) {
+        Some(name) => Err(format!(
+            "Ottam doesn't run {name} in a batch; steps may be {}.",
+            STEP_TOOLS.join(", ")
+        )),
+        None if names.is_empty() => Err("A step names no tool.".into()),
+        None => Ok(()),
+    }
 }
 
 /// The argument objects of a step in each of its shapes: `{tool, args}`,
