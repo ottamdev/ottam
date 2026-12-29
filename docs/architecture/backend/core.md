@@ -59,9 +59,11 @@ did not ship. Test seams in Core (test agents, the adapter-install and Node
 download overrides, the in-memory secret store, ACP wire logging) are
 `cfg(test_seams)`: on in every debug build, and in optimized builds only with
 the `test-seams` feature that `build-app.sh --profile` passes
-(`backend/crates/ottam-core/build.rs`). UI-test hooks and the core-path
-override in the app are `#if DEBUG`, and a release app launches only the core
-in its own bundle. `scripts/check-release-seams.sh` proves the absence on a
+(`backend/crates/ottam-core/build.rs`), which carries over to the agent
+runtime's own seams (`backend/crates/ottam-agent/build.rs`). Its in-memory
+harness is behind `test-support`, which only dev-dependencies enable. UI-test
+hooks and the core-path override in the app are `#if DEBUG`, and a release
+app launches only the core in its own bundle. `scripts/check-release-seams.sh` proves the absence on a
 built bundle. `OTTAM_NODE` and `OTTAM_ATTACH` are user settings and stay.
 
 ## Git
@@ -79,6 +81,20 @@ and translates `GitError` into the error kinds clients match on
 PTY sessions, input, the live delivery queue, scrollback and replay live in
 the `ottam-terminal` library; ownership, delivery and retention rules are in
 `docs/architecture/terminal/README.md`.
+
+## Agent Runtime
+
+The harness-neutral agent runtime lives in the `ottam-agent` library
+(decided 2026-12-28), so the registry, installs, sign-in and model catalog
+build and test without ACP, storage or Core. It depends on no Ottam crate
+but `ottam-protocol` (`scripts/check-architecture-rules.sh` guards the
+manifest). Core injects what names a provider or a store: the
+`AdapterFactory` that builds harnesses (`agent/providers.rs`, ACP today),
+the resolved Ottam home, the terminal a sign-in runs in, and which feature
+names the model catalog persists in its older field. Core converts storage
+records (`server/agents/instance_records.rs`) and wire responses. Until ACP
+has its own crate, Core's `agent` module re-exports the runtime beside the
+ACP provider.
 
 ## Review Diffs
 

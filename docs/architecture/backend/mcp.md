@@ -421,7 +421,7 @@ waited behind the delete reaches none of them.
 At creation a child copies the parent's auto-approval; afterwards the setting
 is the child's own, and core never changes a child's mode. A child created in
 its agent's read-only mode copies no auto-approval. Per-agent modes live on
-`AgentDefinition` (`agent/instances.rs`). Oh-My-Pi children start in
+`AgentDefinition` (`ottam-agent/src/instances.rs`). Oh-My-Pi children start in
 `default`, not `plan`, because its `plan` mode ends every turn with a question
 or plan proposal. A parent that asks before acting may hand a child only one
 of its agent's `asking_modes`, or its own current mode on the same agent.

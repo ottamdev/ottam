@@ -5,15 +5,17 @@ status: active
 
 # ACP and Agent Runtimes
 
-Core speaks Agent Client Protocol to adapters pinned in `agent/registry.rs`;
-Swift presents state and never speaks ACP. This doc records adapter behavior
-seen on the wire, cross-boundary rules, and decisions not to undo. A version
-named with an observation is where it was taken, not rechecked at the pin.
+Core speaks Agent Client Protocol to adapters pinned in the `ottam-agent`
+registry (`ottam-agent/src/registry.rs`); Swift presents state and never
+speaks ACP. This doc records adapter behavior seen on the wire,
+cross-boundary rules, and decisions not to undo. A version named with an
+observation is where it was taken, not rechecked at the pin. Paths under
+`agent/` are Core's (`ottam-core/src/agent/`).
 
 ## Ownership
 
 - ACP is one provider behind the agent-owned harness contract
-  (`agent/harness.rs`): the registry builds harnesses only through the
+  (`ottam-agent/src/harness.rs`): the registry builds harnesses only through the
   `AdapterFactory` Core injects, and no ACP SDK type crosses it (decided
   2026-12-19, because Ottam orchestrates several harnesses and ACP only
   reaches one). The harness, not its caller, reports whether failed input was
@@ -40,12 +42,12 @@ counts to the new updates. What a turn's usage counts differs per adapter
 (`AgentDefinition::turn_usage_scope`): Claude and OpenCode count the main
 agent without subagents, Codex only the turn's last model request, others the
 whole turn. `cost` is not surfaced. Plan usage is account-wide
-(`agent/plan_usage.rs`): live from Claude's `_claude/rateLimit.unifiedWindows`,
-else a probe of the bundled CLI (Claude `get_usage`, Codex
+(`ottam-agent/src/plan_usage.rs`): live from Claude's
+`_claude/rateLimit.unifiedWindows`, else a probe of the bundled CLI (Claude `get_usage`, Codex
 `account/rateLimits/read`) that makes no transcript, rollout or model call.
 Codex 2.14+ and Claude 0.117+ also push the unstable quota RFD's
 `quota/status_update`, which core claims unread (`QUOTA_STATUS_UPDATE` in
-`agent/acp/actor.rs`) while `agent/plan_usage.rs` owns plan limits.
+`agent/acp/actor.rs`) while `ottam-agent`'s plan usage owns plan limits.
 Per-model weekly caps come only from the probe; windows key by kind and model,
 not label. Live Claude values are 0–1, the probe's 0–100. Antigravity has no
 plan usage: core runs agy only as `agy acp`, whose answers carry the plan tier
@@ -121,7 +123,7 @@ Node. Only PATH is imported; the rest of a shell's environment is session
 state, or exports such as API keys that would quietly change an agent.
 Resolved Node goes last on an adapter's PATH so the user's own `node` wins in
 agent shells, and first wherever npm or npx re-resolve it from their shebang
-(`agent/node_resolver.rs`).
+(`ottam-agent/src/node_resolver.rs`).
 
 ## Managed Adapter Lifecycle And Setup UI
 
@@ -149,7 +151,8 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   sibling). Purge removes only an unredirected managed home, never vendor state
   (Claude keychain entries, agy's Keychain login, `~/.omp`). Existing-setup
   homes: Ottam never creates, purges, signs out, or cleans locks in them, and
-  never reads their credentials: detection (`agent/setup_detection.rs`) may
+  never reads their credentials: detection
+  (`ottam-agent/src/setup_detection.rs`) may
   check that a Keychain item exists by its attributes, never its secret.
   Detection never writes; it runs the login shell and the CLI's `--version`,
   except for a CLI that updates itself when run. Every harness with an
@@ -322,7 +325,7 @@ each poll would trigger another.
 The probe opens one session in a throwaway adapter and must leave no vendor
 history. What a bare `session/new` stores differs per adapter, so each
 definition declares its cleanup beside the pin (`ProbeCleanup`,
-`agent/catalog_probe.rs`); it rests on adapter internals, so recheck it with
+`ottam-agent/src/catalog_probe.rs`); it rests on adapter internals, so recheck it with
 `scripts/check-probe-leftovers.py` at every pin bump. A failed cleanup logs
 "model catalog probe left a session behind" and still records the catalog.
 CLI-setup homes are probed too (decided 2026-11-13: onboarding needs their
