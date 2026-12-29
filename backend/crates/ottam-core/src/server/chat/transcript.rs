@@ -1077,6 +1077,7 @@ mod tests {
     use super::*;
     use crate::storage::database::recorded_transaction;
     use crate::storage::{models::*, repositories::*, Database};
+    use crate::test_sqlite::reopen_home;
     use diesel::prelude::*;
     use serde_json::json;
     use tempfile::TempDir;
@@ -1419,7 +1420,7 @@ mod tests {
             .await
             .unwrap();
         drop(chat);
-        let restarted = reopen(home.path()).await;
+        let restarted = reopen_home(home.path()).await;
         assert_eq!(
             restarted
                 .reserve_transcript_positions(&conversation.0, 1)
@@ -1488,7 +1489,7 @@ mod tests {
         .unwrap();
         let workspace = chat.workspace_id.clone();
         drop(chat);
-        let restarted = ChatService::new(reopen(home.path()).await, workspace);
+        let restarted = ChatService::new(reopen_home(home.path()).await, workspace);
         let snapshot = page(&restarted, &conversation).await;
         let text = snapshot
             .items
@@ -1685,7 +1686,7 @@ mod tests {
         .unwrap();
         let workspace = chat.workspace_id.clone();
         drop(chat);
-        let restarted = ChatService::new(reopen(home.path()).await, workspace);
+        let restarted = ChatService::new(reopen_home(home.path()).await, workspace);
         let snapshot = page(&restarted, &conversation).await;
         assert!(snapshot.capture.iter().any(|capture| capture.run_id == run
             && capture.state.as_deref() == Some("open")
@@ -1908,25 +1909,6 @@ mod tests {
         AgentUpdate::AgentMessageChunk {
             text: value.into(),
             message_id: id.map(str::to_owned),
-        }
-    }
-
-    /// Opens `home` again after a simulated restart. A checkpoint the dropped
-    /// coordinator's loop had in flight keeps the old database, and the home
-    /// lock, until it ends.
-    async fn reopen(home: &std::path::Path) -> Database {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match Database::open(home.to_path_buf()) {
-                Ok(database) => return database,
-                Err(error)
-                    if error.kind == "coreAlreadyRunning"
-                        && std::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await
-                }
-                Err(error) => panic!("reopens the database: {error:?}"),
-            }
         }
     }
 
@@ -2456,7 +2438,7 @@ mod tests {
         let workspace_id = chat.workspace_id.clone();
         chat.transcript_coordinator.drain().await;
         drop(chat);
-        let database = reopen(home.path()).await;
+        let database = reopen_home(home.path()).await;
         let chat = ChatService::new(database, workspace_id);
         let after = page(&chat, &conversation).await;
         // Execution status is independently joined from durable run state.

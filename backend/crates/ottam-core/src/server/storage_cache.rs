@@ -187,7 +187,7 @@ mod tests {
         .await;
         assert_eq!(response["result"]["limitGb"], 12);
         drop(database);
-        let database = Database::open(home.path().to_owned()).unwrap();
+        let database = crate::test_sqlite::reopen_home(home.path()).await;
         let response = handle_storage_request(
             &database,
             ProtocolRequest::new(RequestID::Number(3), "storage.status", json!({})),
