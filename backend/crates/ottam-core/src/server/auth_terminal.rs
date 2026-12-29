@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use ottam_protocol::{TerminalSessionID, WorkingRootSelection};
+use ottam_terminal::{TerminalSpawnSpec, TerminalSpawner, TerminalWorkspaceIdentity};
 
 use crate::agent::{
     AuthTerminalFuture, AuthTerminalHost, AuthTerminalRequest, AuthTerminalRoot,
@@ -17,7 +18,6 @@ use crate::agent::{
 use crate::core_error::CoreError;
 use super::runtime_store::WorkspaceRuntimeStore;
 use crate::storage::Database;
-use crate::terminal::{TerminalSpawnSpec, TerminalSpawner, TerminalWorkspaceIdentity};
 
 /// A login terminal nobody has looked at yet has no size worth honouring. This
 /// is the conventional default; a client that reveals one resizes it to the

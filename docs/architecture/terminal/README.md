@@ -9,6 +9,14 @@ Ghostty renders terminal surfaces. Rust `ottam-core` owns PTYs,
 process-lifetime terminal identity, in-memory scrollback, replay, and protocol
 output. Swift and Ghostty own the visible surface only.
 
+Within Core's process, PTY sessions, input, the live delivery queue,
+scrollback and replay live in the `ottam-terminal` library (decided
+2026-12-28), so PTY behavior builds and tests without the rest of Core.
+Core keeps JSONL routing, request handling and sign-in terminals, and
+translates `TerminalError` into the error kinds clients match on. The library
+depends on no Core, storage, agent, ACP or MCP crate
+(`scripts/check-architecture-rules.sh`).
+
 ## Bundled Resources And Licensing
 
 `scripts/build-app.sh` copies Ghostty runtime resources from the pinned
@@ -134,6 +142,15 @@ Live output drops must not kill the PTY. When delivery degrades, core reports
 `deliveryState`, dropped counts and `replaySuggested`; Swift treats degraded
 delivery and sequence gaps as replay boundaries instead of feeding
 discontinuous bytes into Ghostty.
+
+The read loop reaches a client only through the `TerminalEvents` interface
+Core implements (`backend/crates/ottam-terminal/src/events.rs`). Its calls
+run on the read loop, so they never block or panic: a slow client costs live
+output, not PTY reads. A session's output is reported before its exit, and
+Core's writer flushes that session's queued output and drop marker before
+writing `terminal.exited`. Only the primary connection receives terminal
+output; attached connections get the exit broadcast alone. Once shutdown
+starts, exits are suppressed.
 
 ## Replay And Resync
 

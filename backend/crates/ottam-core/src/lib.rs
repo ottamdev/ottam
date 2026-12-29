@@ -10,7 +10,6 @@ mod mcp;
 pub mod net;
 mod orchestration;
 pub mod server;
-pub mod terminal;
 #[cfg(test)]
 mod test_sqlite;
 

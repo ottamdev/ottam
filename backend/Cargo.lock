@@ -1636,7 +1636,7 @@ dependencies = [
  "ottam-git",
  "ottam-protocol",
  "ottam-storage",
- "portable-pty",
+ "ottam-terminal",
  "reqwest 0.12.28",
  "reqwest 0.13.5",
  "rmcp",
@@ -1704,6 +1704,22 @@ dependencies = [
  "tracing",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "ottam-terminal"
+version = "26.12.4"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "ottam-protocol",
+ "portable-pty",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

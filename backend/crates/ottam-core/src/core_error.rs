@@ -96,6 +96,39 @@ impl From<ottam_git::GitError> for CoreError {
     }
 }
 
+/// Terminal failures keep the kinds clients already match on, and every one
+/// stays `recoverable: true`, as clients have always seen it.
+impl From<ottam_terminal::TerminalError> for CoreError {
+    fn from(error: ottam_terminal::TerminalError) -> Self {
+        use ottam_terminal::TerminalErrorKind as Kind;
+        let kind = match error.kind {
+            Kind::CwdInvalid => "terminalCwdInvalid",
+            Kind::CwdOutsideWorkingRoot => "terminalCwdOutsideWorkingRoot",
+            Kind::IdInvalid => "terminalIDInvalid",
+            Kind::OpenFailed => "terminalOpenFailed",
+            Kind::UnknownSession => "unknownTerminalSession",
+            Kind::NotFound => "terminalNotFound",
+            Kind::WriteInvalid => "terminalWriteInvalid",
+            Kind::WriteFailed => "terminalWriteFailed",
+            Kind::InputBusy => "terminalInputBusy",
+            Kind::ResizeFailed => "terminalResizeFailed",
+            Kind::CloseFailed => "terminalCloseFailed",
+            Kind::ListFailed => "terminalListFailed",
+            Kind::UpdateFailed => "terminalUpdateFailed",
+            Kind::ReplayFailed => "terminalReplayFailed",
+            Kind::RegistryFailed => "terminalRegistryFailed",
+        };
+        let mut translated = Self::new(kind, error.message).recoverable(true);
+        if let Some(path) = error.path {
+            translated = translated.with_path(path);
+        }
+        if let Some(project_id) = error.project_id.as_ref() {
+            translated = translated.with_project_id(project_id);
+        }
+        translated
+    }
+}
+
 impl std::error::Error for CoreError {}
 
 /// A storage failure as the exit report Core sends before it stops, with its
@@ -114,5 +147,51 @@ pub(crate) fn storage_exit_error(
 impl From<crate::storage::StorageError> for CoreError {
     fn from(error: crate::storage::StorageError) -> Self {
         Self::new(error.kind, error.message).recoverable(error.recoverable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ottam_terminal::{TerminalError, TerminalErrorKind as Kind};
+    use serde_json::json;
+
+    #[test]
+    fn terminal_errors_keep_their_wire_kinds_and_fields() {
+        let kinds = [
+            (Kind::CwdInvalid, "terminalCwdInvalid"),
+            (Kind::CwdOutsideWorkingRoot, "terminalCwdOutsideWorkingRoot"),
+            (Kind::IdInvalid, "terminalIDInvalid"),
+            (Kind::OpenFailed, "terminalOpenFailed"),
+            (Kind::UnknownSession, "unknownTerminalSession"),
+            (Kind::NotFound, "terminalNotFound"),
+            (Kind::WriteInvalid, "terminalWriteInvalid"),
+            (Kind::WriteFailed, "terminalWriteFailed"),
+            (Kind::InputBusy, "terminalInputBusy"),
+            (Kind::ResizeFailed, "terminalResizeFailed"),
+            (Kind::CloseFailed, "terminalCloseFailed"),
+            (Kind::ListFailed, "terminalListFailed"),
+            (Kind::UpdateFailed, "terminalUpdateFailed"),
+            (Kind::ReplayFailed, "terminalReplayFailed"),
+            (Kind::RegistryFailed, "terminalRegistryFailed"),
+        ];
+        for (kind, wire) in kinds {
+            let error = CoreError::from(TerminalError::new(kind, "detail"));
+            assert_eq!(error.message, "detail");
+            assert_eq!(error.data(), json!({"kind": wire, "recoverable": true}));
+        }
+
+        let mut error = TerminalError::new(Kind::CwdOutsideWorkingRoot, "outside");
+        error.path = Some("/tmp/elsewhere".to_string());
+        error.project_id = Some(ProjectID("project-1".to_string()));
+        assert_eq!(
+            CoreError::from(error).data(),
+            json!({
+                "kind": "terminalCwdOutsideWorkingRoot",
+                "recoverable": true,
+                "path": "/tmp/elsewhere",
+                "projectID": "project-1",
+            })
+        );
     }
 }

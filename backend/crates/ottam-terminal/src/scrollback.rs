@@ -1,4 +1,4 @@
-use crate::core_error::CoreError;
+use crate::error::TerminalError;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use ottam_protocol::{TerminalID, TerminalReplayChunk, TerminalReplayResult};
@@ -81,7 +81,7 @@ impl TerminalScrollback {
         &self,
         terminal_id: TerminalID,
         max_bytes: u64,
-    ) -> Result<TerminalReplayResult, CoreError> {
+    ) -> Result<TerminalReplayResult, TerminalError> {
         // Whole chunks only, newest first: a partially returned chunk would
         // carry a sequence it no longer fully covers, and the client treats
         // `sequenceEnd` as proof it holds everything up to that sequence.
