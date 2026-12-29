@@ -33,7 +33,7 @@ const FIRST_RETRY: Duration = Duration::from_secs(60);
 const MAX_RETRY: Duration = Duration::from_secs(60 * 60);
 
 /// Each snapshot change, including a cleared one.
-pub(crate) type PlanUsageSink = Arc<dyn Fn(AgentPlanUsageChangedParams) + Send + Sync>;
+pub type PlanUsageSink = Arc<dyn Fn(AgentPlanUsageChangedParams) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Provider {
@@ -88,7 +88,7 @@ impl Entry {
     }
 }
 
-pub(crate) struct PlanUsageService {
+pub struct PlanUsageService {
     registry: Arc<AgentRegistry>,
     sink: PlanUsageSink,
     entries: StdMutex<HashMap<String, Entry>>,
@@ -97,7 +97,7 @@ pub(crate) struct PlanUsageService {
 }
 
 impl PlanUsageService {
-    pub(crate) fn new(registry: Arc<AgentRegistry>, sink: PlanUsageSink) -> Arc<Self> {
+    pub fn new(registry: Arc<AgentRegistry>, sink: PlanUsageSink) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             registry,
             sink,
@@ -128,7 +128,7 @@ impl PlanUsageService {
     /// The last-known snapshot. A missing or stale one, or any when `force`
     /// asks, starts a probe whose result arrives through the sink; the first
     /// read also starts polling.
-    pub(crate) fn snapshot(&self, agent: &AgentId, force: bool) -> Option<AgentPlanUsage> {
+    pub fn snapshot(&self, agent: &AgentId, force: bool) -> Option<AgentPlanUsage> {
         self.provider(agent)?;
         self.start_polling();
         self.refresh(agent, force);
@@ -139,7 +139,7 @@ impl PlanUsageService {
 
     /// Fold a `usage_update`'s `_claude/rateLimit` into the snapshot. Windows
     /// the update omits keep their last value.
-    pub(crate) fn record_session_update(&self, agent: &AgentId, payload: &Value) {
+    pub fn record_session_update(&self, agent: &AgentId, payload: &Value) {
         let Some(reading) = claude_session_reading(payload) else {
             return;
         };
@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn claude_session_update_reads_unified_windows_as_percent() {
         // Captured from claude-agent-acp 0.85.1
-        // (fixtures/claude-native-subagents-0.85.1.json).
+        // (Core's agent/fixtures/claude-native-subagents-0.85.1.json).
         let payload = json!({"sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": {
             "_claude/rateLimit": {"status": "allowed", "resetsAt": 1791690000,
                 "rateLimitType": "five_hour", "overageStatus": "allowed",
@@ -826,7 +826,12 @@ mod tests {
         let sink: PlanUsageSink =
             Arc::new(move |change| sink_announced.lock().unwrap().push(change));
         (
-            PlanUsageService::new(Arc::new(AgentRegistry::default()), sink),
+            PlanUsageService::new(
+                Arc::new(AgentRegistry::with_runtime_probe(Arc::new(
+                    crate::SystemRuntimeProbe::default(),
+                ))),
+                sink,
+            ),
             announced,
         )
     }

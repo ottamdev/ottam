@@ -184,7 +184,7 @@ fn recorded_agy_session_offers_families_efforts_and_a_terminal_login() {
         .iter()
         .map(super::protocol::normalize_auth_method)
         .collect();
-    let login = crate::agent::auth::select_auth_method(
+    let login = ottam_agent::test_support::select_auth_method(
         &methods,
         None,
         crate::agent::SignInProof::Session,
@@ -195,7 +195,8 @@ fn recorded_agy_session_offers_families_efforts_and_a_terminal_login() {
     assert_eq!(command.program, None);
     assert_eq!(command.args, ["--login"]);
 
-    let session = serde_json::from_value::<NewSessionResponse>(frames[1]["result"].clone()).unwrap();
+    let session =
+        serde_json::from_value::<NewSessionResponse>(frames[1]["result"].clone()).unwrap();
     let selects = super::session_config::extract_session_selects(session.config_options.as_deref());
     let values = |select: Option<&super::session_config::ConfigSelect>| {
         select
@@ -701,7 +702,7 @@ fn write_fixture_recording_inputs() {
     let home_root = std::env::var_os("OTTAM_FIXTURE_HOME_ROOT")
         .expect("OTTAM_FIXTURE_HOME_ROOT names the managed homes' root");
     let mut managed: BTreeMap<_, _> =
-        super::super::registry::managed_fixture_launches(std::path::Path::new(&home_root))
+        ottam_agent::test_support::managed_fixture_launches(std::path::Path::new(&home_root))
             .expect("managed homes")
             .into_iter()
             .map(|launch| {
@@ -716,11 +717,13 @@ fn write_fixture_recording_inputs() {
                 )
             })
             .collect();
-    let agents: serde_json::Map<String, serde_json::Value> =
-        super::super::registry::built_in_definitions()
-            .into_iter()
-            .map(|definition| {
-                let binary = definition.adapter.as_ref().and_then(|adapter| match &adapter.source {
+    let agents: serde_json::Map<String, serde_json::Value> = super::super::built_in_definitions()
+        .into_iter()
+        .map(|definition| {
+            let binary = definition
+                .adapter
+                .as_ref()
+                .and_then(|adapter| match &adapter.source {
                     AdapterSource::Binary(binary) => binary.for_host().map(|artifact| {
                         let member = match &artifact.archive {
                             BinaryArchive::Raw => None,
@@ -735,19 +738,19 @@ fn write_fixture_recording_inputs() {
                     }),
                     AdapterSource::Npm => None,
                 });
-                let launch = &definition.launch;
-                let spec = serde_json::json!({
-                    "command": launch.command,
-                    "arguments": launch.arguments,
-                    "environment": launch.environment.iter().cloned().collect::<BTreeMap<_, _>>(),
-                    "unset": super::protocol::definition_unset_variables(&definition),
-                    "version": definition.adapter.as_ref().map(|adapter| adapter.version.clone()),
-                    "binary": binary,
-                    "managed": managed.remove(&definition.agent_id.0),
-                });
-                (definition.agent_id.0.clone(), spec)
-            })
-            .collect();
+            let launch = &definition.launch;
+            let spec = serde_json::json!({
+                "command": launch.command,
+                "arguments": launch.arguments,
+                "environment": launch.environment.iter().cloned().collect::<BTreeMap<_, _>>(),
+                "unset": crate::agent::definition_unset_variables(&definition),
+                "version": definition.adapter.as_ref().map(|adapter| adapter.version.clone()),
+                "binary": binary,
+                "managed": managed.remove(&definition.agent_id.0),
+            });
+            (definition.agent_id.0.clone(), spec)
+        })
+        .collect();
     let inputs = serde_json::json!({
         "initialize": super::protocol::initialize_request(),
         "agents": agents,
@@ -826,14 +829,18 @@ fn unhandled_nothing_in_the_recorded_sessions() {
                 if let super::child_sessions::ChildEvent::Update { update } = &typed.event {
                     let inner =
                         serde_json::json!({"sessionId": typed.root_session_id, "update": update});
-                    let decoded =
-                        to_json(&serde_json::from_value::<SessionNotification>(inner.clone()).unwrap());
+                    let decoded = to_json(
+                        &serde_json::from_value::<SessionNotification>(inner.clone()).unwrap(),
+                    );
                     // The frame's own kind decides which defaults may be omitted.
                     let tag = inner["update"]["sessionUpdate"].as_str().unwrap_or("none");
                     let dropped = dropped_paths(&inner, &decoded, &|path, value| {
                         is_omitted_default(tag, path, value)
                     });
-                    assert!(dropped.is_empty(), "{method} frame loses {dropped:?}: {params}");
+                    assert!(
+                        dropped.is_empty(),
+                        "{method} frame loses {dropped:?}: {params}"
+                    );
                 }
                 (method, to_json(&typed))
             }
@@ -1681,7 +1688,10 @@ async fn session_meta_reaches_session_new() {
         })
         .await
         .expect("queues session creation");
-    response.await.expect("new session response").expect("session opens");
+    response
+        .await
+        .expect("new session response")
+        .expect("session opens");
     drop(command_tx);
     task.await
         .expect("command loop task")
@@ -2250,7 +2260,12 @@ async fn a_failed_child_close_fails_the_in_turn_stop() {
     cancel_response.await.unwrap().expect("cancel sent");
     connection.prompt_release.notify_one();
     let error = prompt_response.await.unwrap().expect_err("the Stop failed");
-    assert!(error.message.contains("background work may still be running"), "{error:?}");
+    assert!(
+        error
+            .message
+            .contains("background work may still be running"),
+        "{error:?}"
+    );
     assert_eq!(
         connection.recorded_calls(),
         vec!["prompt:root", "cancel:root", "close:story", "close:root"]
@@ -2269,7 +2284,10 @@ async fn a_failed_child_close_fails_the_in_turn_stop() {
         })
         .await
         .unwrap();
-    stop_response.await.unwrap().expect("the retry closed the tree");
+    stop_response
+        .await
+        .unwrap()
+        .expect("the retry closed the tree");
     assert_eq!(
         connection.recorded_calls()[4..],
         ["close:story", "close:root"]
@@ -2298,14 +2316,11 @@ async fn an_unanswered_stop_close_fails_within_the_budget() {
         })
         .await
         .unwrap();
-    let error = tokio::time::timeout(
-        crate::agent::OUT_OF_TURN_STOP_BUDGET * 2,
-        stop_response,
-    )
-    .await
-    .expect("the Stop answers within the budget")
-    .unwrap()
-    .expect_err("the Stop failed");
+    let error = tokio::time::timeout(crate::agent::OUT_OF_TURN_STOP_BUDGET * 2, stop_response)
+        .await
+        .expect("the Stop answers within the budget")
+        .unwrap()
+        .expect_err("the Stop failed");
     assert!(error.message.contains("timed out"), "{error:?}");
     assert_eq!(shared.sessions().len(), 1, "the root is still held");
     stop_command_loop(&command_tx, task).await;
@@ -2343,7 +2358,10 @@ async fn a_closing_root_holds_only_itself() {
         })
         .await
         .unwrap();
-    cancel_response.await.unwrap().expect("another session is served");
+    cancel_response
+        .await
+        .unwrap()
+        .expect("another session is served");
     let (prompt_reply, prompt_response) = oneshot::channel();
     command_tx
         .send(AdapterCommand::Prompt {
@@ -2354,10 +2372,17 @@ async fn a_closing_root_holds_only_itself() {
         .await
         .unwrap();
     assert_eq!(
-        prompt_response.await.unwrap().expect_err("still stopping").kind,
+        prompt_response
+            .await
+            .unwrap()
+            .expect_err("still stopping")
+            .kind,
         HarnessErrorKind::SessionBusy
     );
-    assert!(stop_response.try_recv().is_err(), "the Stop waits for its close");
+    assert!(
+        stop_response.try_recv().is_err(),
+        "the Stop waits for its close"
+    );
 
     connection.close_release.notify_one();
     stop_response.await.unwrap().expect("stops");
@@ -2374,7 +2399,10 @@ async fn stop_with_no_open_background_child_only_cancels() {
     let (command_tx, task) = spawn_command_loop(connection.clone(), Arc::clone(&shared));
 
     stop_prompt(&connection, &command_tx, &root).await;
-    assert_eq!(connection.recorded_calls(), vec!["prompt:root", "cancel:root"]);
+    assert_eq!(
+        connection.recorded_calls(),
+        vec!["prompt:root", "cancel:root"]
+    );
     assert_eq!(shared.sessions().len(), 1);
     stop_command_loop(&command_tx, task).await;
 }
@@ -2717,7 +2745,9 @@ async fn live_model_switch_tracks_the_confirmed_model() {
         .contains(&"config:live-session:model:deepseek-v4.1-flash".to_string()));
     assert_eq!(model().as_deref(), Some("deepseek-v4.1-flash"));
 
-    let error = apply("gone").await.expect_err("an unlisted model is refused");
+    let error = apply("gone")
+        .await
+        .expect_err("an unlisted model is refused");
     assert_eq!(error.kind, HarnessErrorKind::SelectionUnavailable);
     assert_eq!(model().as_deref(), Some("deepseek-v4.1-flash"));
     stop_command_loop(&command_tx, task).await;
@@ -3081,9 +3111,7 @@ async fn existing_claude_refresh_lock_refuses_shutdown_without_changing_live_ada
         Arc::new(ScriptedBackend::default()),
     );
     adapter.start().await.unwrap();
-    let lock = home
-        .path()
-        .join(super::super::refresh_lock::CLAUDE_REFRESH_LOCK);
+    let lock = home.path().join(super::super::CLAUDE_REFRESH_LOCK);
     std::fs::create_dir(&lock).unwrap();
     let error = adapter.shutdown().await.unwrap_err();
     assert_eq!(error.kind, HarnessErrorKind::AuthRefreshBusy);
@@ -3125,7 +3153,7 @@ async fn managed_claude_shutdown_lets_a_refresh_in_its_home_finish() {
         Arc::new(ScriptedBackend::default()),
     ));
     adapter.start().await.unwrap();
-    let legacy = super::super::refresh_lock::fixture::legacy_lock(&home);
+    let legacy = ottam_agent::test_support::legacy_lock(&home);
     std::fs::create_dir(&legacy).unwrap();
     let stopping = adapter.clone();
     let shutdown = tokio::spawn(async move { stopping.shutdown().await });
@@ -3148,7 +3176,7 @@ async fn managed_claude_shutdown_does_not_wait_on_a_lock_whose_owner_exited() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    super::super::refresh_lock::fixture::abandoned_refresh(&home);
+    ottam_agent::test_support::abandoned_refresh(&home);
     let adapter = AcpHarnessAdapter::with_backend(
         managed_claude_definition(&home),
         1,
@@ -3250,7 +3278,7 @@ async fn existing_claude_refresh_started_during_shutdown_preserves_process_past_
 }
 
 fn context_lock(home: &std::path::Path) -> PathBuf {
-    home.join(super::super::refresh_lock::CLAUDE_REFRESH_LOCK)
+    home.join(super::super::CLAUDE_REFRESH_LOCK)
 }
 
 #[tokio::test]

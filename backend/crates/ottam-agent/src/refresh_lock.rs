@@ -14,19 +14,19 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub(crate) const CLAUDE_REFRESH_LOCK: &str = ".oauth_refresh.lock";
+pub const CLAUDE_REFRESH_LOCK: &str = ".oauth_refresh.lock";
 const OWNER_RECORD: &str = ".oauth_refresh.lock.owner";
 /// The CLI reads at most this much of the record.
 const OWNER_RECORD_LIMIT: u64 = 4096;
 
 /// How long a managed home's own teardown waits for a refresh before it stops
 /// the adapter anyway. Shared homes have no such bound.
-pub(crate) const MANAGED_REFRESH_WAIT: Duration = Duration::from_secs(30);
+pub const MANAGED_REFRESH_WAIT: Duration = Duration::from_secs(30);
 
 /// Whether a refresh may be in progress. `path` is a home's current lock; the
 /// home's legacy lock counts too. A lock whose recorded owner is proven gone
 /// is not a refresh.
-pub(crate) fn is_refreshing(path: Option<&Path>) -> bool {
+pub fn is_refreshing(path: Option<&Path>) -> bool {
     path.is_some_and(|path| {
         let locks = Locks::of(path);
         locks.held() && abandoned(&locks, Host::current().as_ref()).is_none()
@@ -34,7 +34,7 @@ pub(crate) fn is_refreshing(path: Option<&Path>) -> bool {
 }
 
 /// No timer is allowed to destroy a transport while its shared home is refreshing.
-pub(crate) async fn wait_for_release(path: Option<&Path>) {
+pub async fn wait_for_release(path: Option<&Path>) {
     while is_refreshing(path) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -42,7 +42,7 @@ pub(crate) async fn wait_for_release(path: Option<&Path>) {
 
 /// [`wait_for_release`] for a home Core owns, which stops waiting after
 /// `bound`. False when the lock was still held.
-pub(crate) async fn wait_for_release_within(path: &Path, bound: Duration) -> bool {
+pub async fn wait_for_release_within(path: &Path, bound: Duration) -> bool {
     tokio::time::timeout(bound, wait_for_release(Some(path)))
         .await
         .is_ok()
@@ -51,7 +51,10 @@ pub(crate) async fn wait_for_release_within(path: &Path, bound: Duration) -> boo
 /// Removes the home's locks and owner record when the record proves its
 /// holder is gone. True when a lock was removed.
 pub(crate) fn clear_if_owner_gone(home: &Path) -> bool {
-    clear_abandoned(&Locks::of(&home.join(CLAUDE_REFRESH_LOCK)), Host::current().as_ref())
+    clear_abandoned(
+        &Locks::of(&home.join(CLAUDE_REFRESH_LOCK)),
+        Host::current().as_ref(),
+    )
 }
 
 struct Locks {
@@ -104,7 +107,10 @@ fn read_owner(path: &Path) -> Option<OwnerRecord> {
     }
     let record: OwnerRecord = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let positive = |time: f64| time.is_finite() && time > 0.0;
-    (record.proc_start.as_ref().is_none_or(|start| start.len() <= 64)
+    (record
+        .proc_start
+        .as_ref()
+        .is_none_or(|start| start.len() <= 64)
         && record.pid_domain.len() <= 512
         && record.pid_space.len() <= 512
         && positive(record.lock_birthtime_ms)
@@ -216,7 +222,10 @@ fn clear_abandoned(locks: &Locks, host: Option<&Host>) -> bool {
     let mut removed = false;
     for (path, recorded) in [
         (locks.legacy.as_deref(), record.legacy_lock_birthtime_ms),
-        (Some(locks.current.as_path()), Some(record.lock_birthtime_ms)),
+        (
+            Some(locks.current.as_path()),
+            Some(record.lock_birthtime_ms),
+        ),
     ] {
         let Some(path) = path else { continue };
         match remove(path, recorded) {
@@ -231,7 +240,7 @@ fn clear_abandoned(locks: &Locks, host: Option<&Host>) -> bool {
         let _ = std::fs::remove_file(&locks.owner);
     }
     if removed {
-        tracing::info!(target: "ottam_core::agent",
+        tracing::info!(target: "ottam_agent",
             "removed an OAuth refresh lock whose owner has exited");
     }
     removed
@@ -326,18 +335,21 @@ impl HomeUse {
         }
         // Never recursively remove an unexpected directory or follow a symlink.
         let mut removed = false;
-        for path in [Some(&locks.current), locks.legacy.as_ref()].into_iter().flatten() {
+        for path in [Some(&locks.current), locks.legacy.as_ref()]
+            .into_iter()
+            .flatten()
+        {
             removed |= std::fs::remove_dir(path).is_ok();
         }
         if removed {
             let _ = std::fs::remove_file(&locks.owner);
-            tracing::info!(target: "ottam_core::agent",
+            tracing::info!(target: "ottam_agent",
                 "removed an OAuth refresh lock from an exclusively owned agent home");
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod fixture {
     use super::*;
 
@@ -374,13 +386,13 @@ pub(crate) mod fixture {
         child.id()
     }
 
-    pub(crate) fn legacy_lock(home: &Path) -> PathBuf {
+    pub fn legacy_lock(home: &Path) -> PathBuf {
         Locks::of(&home.join(CLAUDE_REFRESH_LOCK)).legacy.unwrap()
     }
 
     /// The home as a refresh whose holder exited leaves it: both locks and
     /// a record naming a reaped pid.
-    pub(crate) fn abandoned_refresh(home: &Path) {
+    pub fn abandoned_refresh(home: &Path) {
         std::fs::create_dir(home.join(CLAUDE_REFRESH_LOCK)).unwrap();
         std::fs::create_dir(legacy_lock(home)).unwrap();
         write_owner(home, exited_pid(), None);
@@ -553,7 +565,9 @@ mod tests {
         let legacy = Locks::of(&link.join(CLAUDE_REFRESH_LOCK)).legacy.unwrap();
         assert_eq!(
             legacy,
-            std::fs::canonicalize(root.path()).unwrap().join("claude.home.lock")
+            std::fs::canonicalize(root.path())
+                .unwrap()
+                .join("claude.home.lock")
         );
     }
 
@@ -571,7 +585,9 @@ mod tests {
     #[test]
     fn refresh_lock_host_is_named_as_the_cli_names_it() {
         let host = Host::this_mac().unwrap();
-        let output = std::process::Command::new("/bin/hostname").output().unwrap();
+        let output = std::process::Command::new("/bin/hostname")
+            .output()
+            .unwrap();
         assert_eq!(host.domain, "darwin");
         assert_eq!(host.space, String::from_utf8(output.stdout).unwrap().trim());
     }

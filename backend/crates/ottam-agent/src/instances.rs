@@ -1,8 +1,7 @@
-use crate::agent::{
+use crate::{
     AdapterPackage, AgentDefinition, AgentId, AgentLaunchSpec, AgentPresentation, ChildSessionTags,
     ClientPlugin, FormSkip, HomeArgument, HomeSetting, HomeVariable, LaunchConfig, McpConnections,
-    SignInProof,
-    SubagentMessageTools, TerminalLoginReveal,
+    SignInProof, SubagentMessageTools, TerminalLoginReveal,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -28,7 +27,7 @@ pub enum HomeLayout {
 /// A CLI whose own setup an instance can use: the login-shell variables
 /// that choose its homes, all recorded on the instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ExistingSetup {
+pub struct ExistingSetup {
     pub title: &'static str,
     /// The CLI's command.
     pub cli: &'static str,
@@ -46,9 +45,9 @@ pub(crate) struct ExistingSetup {
 
 /// Every harness `existing_setup` has an arm for, in the order clients list
 /// them.
-pub(crate) const EXISTING_SETUP_HARNESSES: [&str; 5] = ["codex", "claude", "opencode", "omp", "agy"];
+pub const EXISTING_SETUP_HARNESSES: [&str; 5] = ["codex", "claude", "opencode", "omp", "agy"];
 
-pub(crate) fn existing_setup(harness: &str) -> Option<ExistingSetup> {
+pub fn existing_setup(harness: &str) -> Option<ExistingSetup> {
     Some(match harness {
         "codex" => ExistingSetup {
             title: "Codex",
@@ -127,7 +126,7 @@ impl AgentDefinition {
     /// The instance's label as clients show it. One that only differs in case
     /// from the product name (a profile seeded before a rename) reads as the
     /// product name.
-    pub(crate) fn instance_label(&self) -> Option<String> {
+    pub fn instance_label(&self) -> Option<String> {
         let product_name = self.presentation.product_name;
         self.instance.as_ref().map(|instance| {
             if instance.label.eq_ignore_ascii_case(product_name) {
@@ -316,7 +315,7 @@ impl AgentDefinition {
         }
     }
 
-    pub(crate) fn refresh_lock_path(&self) -> Option<PathBuf> {
+    pub fn refresh_lock_path(&self) -> Option<PathBuf> {
         (self.harness_id() == "claude")
             .then(|| {
                 self.existing_home()
@@ -328,7 +327,7 @@ impl AgentDefinition {
     /// Claude's refresh lock in the Ottam-owned home this launch points
     /// at. Unlike [`Self::refresh_lock_path`], it only delays this adapter's
     /// own teardown, never Quit.
-    pub(crate) fn managed_refresh_lock(&self) -> Option<PathBuf> {
+    pub fn managed_refresh_lock(&self) -> Option<PathBuf> {
         if self.harness_id() != "claude" || self.existing_home().is_some() {
             return None;
         }

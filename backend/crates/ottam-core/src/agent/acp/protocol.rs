@@ -1,17 +1,18 @@
 use super::features::{air_capabilities, client_supports, AcpFeature};
+use crate::agent::unset_variables;
 use crate::agent::{
     AgentDefinition, AsyncTaskUpdate, Delivery, HarnessAuthMethod, HarnessAuthMethodKind,
     HarnessAuthTerminalCommand, HarnessError, HarnessErrorKind, HarnessPermissionOutcome,
     HarnessPrompt, HarnessSessionId, HarnessStopReason, HarnessUpdateKind,
 };
 use crate::diagnostics::{dropped_paths, record_unhandled, shape};
+use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthMethodTerminal, ClientCapabilities, ContentBlock,
     ElicitationCapabilities, ElicitationFormCapabilities, FileSystemCapabilities, ImageContent,
     Implementation, InitializeRequest, RequestPermissionOutcome, SelectedPermissionOutcome,
     SessionNotification, SessionUpdate, StopReason, SubagentCapabilities, TextContent,
 };
-use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, ErrorCode};
 use serde_json::Value;
 
@@ -58,81 +59,6 @@ pub(super) fn build_transport(
         agent
     };
     super::shared_transport::RefreshSafeTransport::new(agent, definition.refresh_lock_path())
-}
-
-/// The variables an adapter launch removes from what core inherited: the
-/// instance's recorded-unset levers and, when core itself runs inside a
-/// Claude Code session, that session's own. A terminal or tool in Claude Code
-/// sets `CLAUDECODE` and `CLAUDE_*` for what it runs, among them its session
-/// id and peer message socket and token. Left in place, a Claude agent's
-/// `ListAgents` and `SendMessage` would reach the launching session. The
-/// launch's own environment is kept, since `env -u` would remove it too.
-fn unset_variables(
-    definition: &AgentDefinition,
-    inherited: impl Iterator<Item = (String, String)>,
-) -> Vec<String> {
-    let mut unset = definition_unset_variables(definition);
-    let inherited: Vec<_> = inherited.map(|(key, _)| key).collect();
-    if inherited.iter().any(|key| key == "CLAUDECODE") {
-        let set_here = |key: &String| {
-            definition
-                .launch
-                .environment
-                .iter()
-                .any(|(name, _)| name == key)
-        };
-        let host: Vec<_> = inherited
-            .into_iter()
-            .filter(|key| {
-                (key == "CLAUDECODE" || key.starts_with("CLAUDE_"))
-                    && !set_here(key)
-                    && !unset.contains(key)
-            })
-            .collect();
-        unset.extend(host);
-    }
-    unset
-}
-
-/// What the definition itself removes, whatever core inherited: the
-/// instance's recorded-unset levers and the definition's `launch_unset`,
-/// except a variable the launch sets itself.
-pub(crate) fn definition_unset_variables(definition: &AgentDefinition) -> Vec<String> {
-    let recorded = definition
-        .instance
-        .as_ref()
-        .and_then(|instance| match &instance.home {
-            super::super::HomeLayout::Existing { environment, .. } => Some(environment),
-            _ => None,
-        })
-        .into_iter()
-        .flat_map(|environment| environment.iter())
-        .filter(|(_, value)| value.is_none())
-        .map(|(key, _)| key.clone());
-    let own = definition
-        .launch_unset
-        .iter()
-        .filter(|key| {
-            !definition
-                .launch
-                .environment
-                .iter()
-                .any(|(name, _)| name == *key)
-        })
-        .map(|key| key.to_string());
-    let mut unset = Vec::new();
-    for key in recorded.chain(own) {
-        if !unset.contains(&key) {
-            unset.push(key);
-        }
-    }
-    unset
-}
-
-/// What an adapter launch removes from core's environment, for another
-/// process started on the agent's behalf (the plan-usage probe).
-pub(crate) fn launch_unset_variables(definition: &AgentDefinition) -> Vec<String> {
-    unset_variables(definition, std::env::vars())
 }
 
 /// `_meta` key by which adapters offer an explicit `{command, args}` for a
@@ -680,9 +606,7 @@ fn refused_before_queueing(error: &agent_client_protocol::Error) -> bool {
 /// Ottam's message on a blocked-refresh failure the adapter publishes
 /// outside a turn: one with no active turn to attach to, or one restored with
 /// its session.
-pub(crate) fn reword_refresh_lock_failure(
-    signal: &mut ottam_protocol::ConversationSessionSignal,
-) {
+pub(crate) fn reword_refresh_lock_failure(signal: &mut ottam_protocol::ConversationSessionSignal) {
     if let Some(failure) = signal
         .failure
         .as_mut()
@@ -728,7 +652,8 @@ pub(super) fn map_acp_error(error: &agent_client_protocol::Error) -> HarnessErro
             sanitize_error_message(&error.message),
         );
     }
-    let kind = if error.code == ErrorCode::AUTH_REQUIRED || adapter_error_kind_requires_auth(error) {
+    let kind = if error.code == ErrorCode::AUTH_REQUIRED || adapter_error_kind_requires_auth(error)
+    {
         HarnessErrorKind::AuthRequired
     } else {
         HarnessErrorKind::Protocol
@@ -1237,7 +1162,10 @@ mod tests {
         let mapped = map_prompt_execution_error(&error);
         assert_eq!(mapped.kind, HarnessErrorKind::AuthRefreshBusy);
         assert_eq!(mapped.message, REFRESH_LOCK_MESSAGE);
-        assert!(mapped.terminal_signal.is_none(), "the CLI's text is not the last report");
+        assert!(
+            mapped.terminal_signal.is_none(),
+            "the CLI's text is not the last report"
+        );
         // The report came after the agent took the prompt: once the model has
         // run, tools may have too, so the prompt must not go out again.
         assert_eq!(mapped.delivery, crate::agent::Delivery::Uncertain);
@@ -1304,7 +1232,10 @@ mod tests {
         error.data = Some(serde_json::json!({ "errorKind": 7 }));
         assert_eq!(map_acp_error(&error).kind, HarnessErrorKind::Protocol);
         assert_eq!(
-            map_acp_error(&agent_client_protocol::Error::from(ErrorCode::AUTH_REQUIRED)).kind,
+            map_acp_error(&agent_client_protocol::Error::from(
+                ErrorCode::AUTH_REQUIRED
+            ))
+            .kind,
             HarnessErrorKind::AuthRequired
         );
     }

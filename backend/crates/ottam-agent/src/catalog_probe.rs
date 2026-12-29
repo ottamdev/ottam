@@ -25,7 +25,7 @@
 
 use super::registry::AgentRegistry;
 use super::ProviderFeatures;
-use crate::agent::{
+use crate::{
     AdapterStatus, AgentId, AgentModelOption, AgentSessionSelects, HarnessAdapter,
     HarnessAuthMethod, HarnessAuthMethodKind, HarnessAuthState, HarnessError, HarnessErrorKind,
     HarnessSessionId, RuntimeAvailability, SessionConfigRequest,
@@ -202,7 +202,7 @@ pub(super) async fn probe(
             let mut session_error = None;
             if let Some(Err(error)) = &session {
                 tracing::info!(
-                    target: "ottam_core::agent",
+                    target: "ottam_agent",
                     agent_id = %agent_id,
                     error = %error,
                     auth_method_count = status.auth_methods.len(),
@@ -271,8 +271,7 @@ async fn delete_probe_session(
     agent_id: &AgentId,
     session: HarnessSessionId,
 ) {
-    let error = match tokio::time::timeout(CLEANUP_TIMEOUT, adapter.delete_session(session)).await
-    {
+    let error = match tokio::time::timeout(CLEANUP_TIMEOUT, adapter.delete_session(session)).await {
         Ok(Ok(())) => return,
         Ok(Err(error)) => error.to_string(),
         Err(_) => "session/delete timed out".to_string(),
@@ -323,7 +322,7 @@ fn remove_dir(path: &Path) -> std::io::Result<()> {
 /// a leftover session is worth fixing, not worth an empty model list.
 fn left_behind(agent_id: &AgentId, error: &str) {
     tracing::warn!(
-        target: "ottam_core::agent",
+        target: "ottam_agent",
         agent_id = %agent_id,
         error = %error,
         "model catalog probe left a session behind"
@@ -444,7 +443,9 @@ mod tests {
         let cleanups = shipped_cleanups();
         assert_eq!(cleanups.get("codex"), Some(&ProbeCleanup::Nothing));
         assert_eq!(
-            cleanups.get("claude").and_then(|cleanup| cleanup.session_meta()),
+            cleanups
+                .get("claude")
+                .and_then(|cleanup| cleanup.session_meta()),
             Some(serde_json::Map::from_iter([(
                 "claudeCode".to_string(),
                 serde_json::json!({"options": {"persistSession": false}}),

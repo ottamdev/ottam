@@ -23,7 +23,7 @@ ACP adapters need Node (`node`, `npm`, `npx`): Claude 22+, Codex 20+.
 OpenCode, Oh-My-Pi, and Antigravity install as pinned prebuilt binaries.
 Core discovers system installs and offers a managed runtime in agent setup;
 `OTTAM_NODE` overrides discovery.
-Adapter pins live in `backend/crates/ottam-core/src/agent/registry.rs`.
+Adapter pins live in `backend/crates/ottam-agent/src/registry.rs`.
 
 ## Docs
 
@@ -216,7 +216,7 @@ Swift logs use the bundle id as subsystem (`dev.ottam.Ottam`, or
 `dev.ottam.Ottam.dev.<id>` for `run-app.sh` instances). Backend logs live under
 `${OTTAM_LOG_DIR:-${OTTAM_HOME:-$HOME/.ottam}/logs}`; `run-app.sh` instances
 log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
-`RUST_LOG`, default `ottam_core=info,ottam_git=info,ottam_storage=info,warn`.
+`RUST_LOG`, default `ottam_core=info,ottam_git=info,ottam_storage=info,ottam_agent=info,warn`.
 
 ```sh
 ./scripts/logs-app.sh --all --last 10m
@@ -238,5 +238,5 @@ log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
   `docs/architecture/backend/acp.md`); find it with
   `rg 'Unhandled agent traffic' .build/run-app/*/logs ~/.ottam/logs`. To see
   the raw ACP wire for a bounded local session, run
-  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,ottam_git=info,ottam_storage=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
+  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,ottam_git=info,ottam_storage=info,ottam_agent=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
   then delete those logs.

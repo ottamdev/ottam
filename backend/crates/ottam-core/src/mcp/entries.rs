@@ -12,7 +12,7 @@
 //! and a server it would not start (turned off, or a Claude project server
 //! never approved) does not count.
 
-use crate::agent::setup_detection::read_config;
+use crate::agent::read_config;
 use ottam_protocol::{McpServerConfig, McpServerTransport};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -574,7 +574,13 @@ mod tests {
                 "docs":{"serverUrl":"https://docs.example.com/mcp/"},
                 "off":{"command":"o","disabled":true}}}"#,
         );
-        let native = native_servers("agy", home.path(), &BTreeMap::new(), home.path(), Path::new("/w"));
+        let native = native_servers(
+            "agy",
+            home.path(),
+            &BTreeMap::new(),
+            home.path(),
+            Path::new("/w"),
+        );
         assert!(native.has(&local("repo", "uvx", &["mcp-git"])));
         assert!(native.has(&remote("site", "https://docs.example.com/mcp")));
         assert!(!native.has(&local("off", "o", &[])));

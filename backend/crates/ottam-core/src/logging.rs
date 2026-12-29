@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
-const DEFAULT_FILTER: &str = "ottam_core=info,ottam_git=info,ottam_storage=info,warn";
+const DEFAULT_FILTER: &str =
+    "ottam_core=info,ottam_git=info,ottam_storage=info,ottam_agent=info,warn";
 
 pub struct LoggingGuard {
     _file_guard: WorkerGuard,
@@ -162,7 +163,8 @@ fn resolve_log_dir() -> Result<PathBuf, String> {
     if let Some(configured) = non_empty_env("OTTAM_LOG_DIR") {
         return Ok(PathBuf::from(configured));
     }
-    let home = crate::home::ottam_home().map_err(|_| crate::home::HomeUnset::MESSAGE.to_string())?;
+    let home =
+        crate::home::ottam_home().map_err(|_| crate::home::HomeUnset::MESSAGE.to_string())?;
     Ok(home.join("logs"))
 }
 

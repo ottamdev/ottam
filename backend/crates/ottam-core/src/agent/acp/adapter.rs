@@ -345,10 +345,8 @@ impl AcpHarnessAdapter {
                 true
             };
             if should_abort {
-                super::super::refresh_lock::wait_for_release(
-                    self.definition.refresh_lock_path().as_deref(),
-                )
-                .await;
+                super::super::wait_for_release(self.definition.refresh_lock_path().as_deref())
+                    .await;
                 supervisor.abort();
                 let _ = supervisor.await;
             }
@@ -515,9 +513,8 @@ impl HarnessAdapter for AcpHarnessAdapter {
                 .supervisor
                 .as_ref()
                 .is_none_or(|task| task.is_finished());
-            if super::super::refresh_lock::is_refreshing(
-                self.definition.refresh_lock_path().as_deref(),
-            ) && !(self.shared.status().lifecycle == AdapterLifecycleState::Dead && finished)
+            if super::super::is_refreshing(self.definition.refresh_lock_path().as_deref())
+                && !(self.shared.status().lifecycle == AdapterLifecycleState::Dead && finished)
             {
                 return Err(HarnessError::new(
                     HarnessErrorKind::AuthRefreshBusy,
@@ -529,11 +526,8 @@ impl HarnessAdapter for AcpHarnessAdapter {
             // home finish first. Bounded, unlike a shared home's fence: an
             // ownerless lock here must not stall Quit or a probe forever.
             if let Some(lock) = self.definition.managed_refresh_lock() {
-                if !super::super::refresh_lock::wait_for_release_within(
-                    &lock,
-                    super::super::refresh_lock::MANAGED_REFRESH_WAIT,
-                )
-                .await
+                if !super::super::wait_for_release_within(&lock, super::super::MANAGED_REFRESH_WAIT)
+                    .await
                 {
                     tracing::warn!(target: "ottam_core::agent",
                         agent_id = %self.definition.agent_id,
@@ -612,7 +606,11 @@ impl HarnessAdapter for AcpHarnessAdapter {
         }))
     }
 
-    fn apply_model(&self, session_id: HarnessSessionId, switch: ModelSwitch) -> HarnessFuture<'_, ()> {
+    fn apply_model(
+        &self,
+        session_id: HarnessSessionId,
+        switch: ModelSwitch,
+    ) -> HarnessFuture<'_, ()> {
         Box::pin(self.request(|reply| AdapterCommand::ApplyModel {
             session_id,
             switch,

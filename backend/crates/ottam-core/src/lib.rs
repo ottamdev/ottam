@@ -7,7 +7,6 @@ pub mod git;
 pub mod home;
 pub mod logging;
 mod mcp;
-pub mod net;
 mod orchestration;
 pub mod server;
 #[cfg(test)]

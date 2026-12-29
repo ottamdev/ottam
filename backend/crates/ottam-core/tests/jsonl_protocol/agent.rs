@@ -174,7 +174,11 @@ fn shared_home_shutdown_and_cancel_remain_observable_over_jsonl() {
     let shared = tempfile::tempdir().unwrap();
     let shell_dir = tempfile::tempdir().unwrap();
     let shell = shell_dir.path().join("zsh");
-    std::fs::write(&shell, "#!/bin/sh\nprintf '\\036OTTAM_SETUP\\000set\\000%s\\000\\000' \"$CLAUDE_CONFIG_DIR\"\n").unwrap();
+    std::fs::write(
+        &shell,
+        "#!/bin/sh\nprintf '\\036OTTAM_SETUP\\000set\\000%s\\000\\000' \"$CLAUDE_CONFIG_DIR\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut environment = runtime.environment();
     environment.extend([
@@ -236,8 +240,7 @@ fn shared_home_shutdown_and_cancel_remain_observable_over_jsonl() {
     core.write_message(json!({"id":891,"method":"agent.delete","params":{"agentID":cli,"purge":false,"operationKey":"cancel-profile-delete"}}));
     let cancelled = core.send(json!({"id":892,"method":"agent.cancelShutdown","params":{"operationKey":"cancel-profile-delete"}}));
     assert_success_response(&cancelled, &json!(892));
-    let retained =
-        core.send(json!({"id":893,"method":"agent.authState","params":{"agentID":cli}}));
+    let retained = core.send(json!({"id":893,"method":"agent.authState","params":{"agentID":cli}}));
     assert_eq!(retained["result"]["adapter"]["lifecycle"], "ready");
     assert!(lock.exists());
     std::fs::remove_dir(&lock).unwrap();
@@ -251,10 +254,10 @@ fn shared_home_shutdown_and_cancel_remain_observable_over_jsonl() {
     // Represent models learned during a prior real session. A shared home's
     // recheck only re-reads sign-in itself (the catalog probe it may start is
     // gated off here), so it must retain them.
-    use ottam_core::agent::{AgentId, AgentRegistry, ModelCatalogService};
+    use ottam_core::agent::{unattended_registry, AgentId, ModelCatalogService};
     let catalog_path = ottam_home.path().join("model-catalog.json");
     let id = AgentId::new(cli.clone());
-    let package = AgentRegistry::default()
+    let package = unattended_registry()
         .definition(&AgentId::new("claude"))
         .unwrap()
         .adapter

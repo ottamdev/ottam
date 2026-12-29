@@ -1,12 +1,12 @@
+use super::instance_records;
 use super::AgentRuntimeBridge;
-use crate::agent::{setup_detection, AgentId};
+use crate::agent::{detect_existing_setup, existing_setup_summary, AgentId};
 use crate::server::{
     outbound::ConnectionId,
     request_params::{decode_params, InvalidParamsLog},
     responses::{error_response, success_response},
     AgentServer,
 };
-use super::instance_records;
 use crate::storage::{repositories::AgentInstanceRepository, Database};
 use ottam_protocol::*;
 use serde_json::Value;
@@ -104,7 +104,7 @@ impl AgentServer {
                     let detected = tokio::task::spawn_blocking(|| {
                         crate::agent::EXISTING_SETUP_HARNESSES
                             .into_iter()
-                            .map(setup_detection::summary)
+                            .map(existing_setup_summary)
                             .collect::<Vec<_>>()
                     })
                     .await;
@@ -142,7 +142,7 @@ impl AgentServer {
                             );
                         };
                         let registry = task_bridge.registry();
-                        let _changes = registry.instance_changes.lock().await;
+                        let _changes = registry.lock_instance_changes().await;
                         let result = database
                             .run("agent.create.managed", move |connection| {
                                 instance_records::create_managed(
@@ -196,14 +196,10 @@ impl AgentServer {
                         .instance_admission(&AgentId(params.agent_id.0.clone()))
                         .lock_owned()
                         .await;
-                    let _changes = registry.instance_changes.lock().await;
+                    let _changes = registry.lock_instance_changes().await;
                     match database
                         .run("agent.rename", move |connection| {
-                            instance_records::rename(
-                                connection,
-                                &params.agent_id.0,
-                                &params.label,
-                            )
+                            instance_records::rename(connection, &params.agent_id.0, &params.label)
                         })
                         .await
                     {
@@ -305,7 +301,7 @@ async fn delete_instance(
         loop {
             tokio::select! {
                 _ = operation.cancel.cancelled() => return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
-                _ = crate::agent::refresh_lock::wait_for_release(refresh_lock.as_deref()) => {}
+                _ = crate::agent::wait_for_release(refresh_lock.as_deref()) => {}
             }
             let stopped = tokio::select! {
                 _ = operation.cancel.cancelled() => return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
@@ -317,7 +313,7 @@ async fn delete_instance(
         // Waiting for probes, replay, or refresh above fences only this instance.
         let _changes = tokio::select! {
             _ = operation.cancel.cancelled() => return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
-            changes = registry.instance_changes.lock() => changes,
+            changes = registry.lock_instance_changes() => changes,
         };
         let home = if params.purge {
             let retained = database.run("agent.delete.cli_homes", AgentInstanceRepository::retained_cli_homes).await
@@ -364,16 +360,20 @@ async fn add_cli_setup(
         return error_response(request_id, -32602, "Unsupported setup harness");
     };
     let detect = harness.clone();
-    let home = match tokio::task::spawn_blocking(move || setup_detection::detect(&detect)).await {
+    let home = match tokio::task::spawn_blocking(move || detect_existing_setup(&detect)).await {
         Ok(Ok(setup)) if setup.summary.available => setup.layout,
         Ok(Ok(_)) => {
-            return error_response(request_id, -32000, "Your CLI setup is missing or unreadable.")
+            return error_response(
+                request_id,
+                -32000,
+                "Your CLI setup is missing or unreadable.",
+            )
         }
         Ok(Err(error)) => return super::wire::harness_error_response(request_id, error),
         Err(_) => return error_response(request_id, -32000, "Setup detection failed"),
     };
     let registry = bridge.registry();
-    let _change = registry.instance_changes.lock().await;
+    let _change = registry.lock_instance_changes().await;
     if let Err(error) = registry.validate_attachment(&home) {
         return super::wire::harness_error_response(request_id, error);
     }

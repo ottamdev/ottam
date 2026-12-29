@@ -33,16 +33,17 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::registry::AgentRegistry;
-use crate::agent::{
+use crate::{
     AgentDefinition, HarnessAdapter, HarnessAuthMethod, HarnessAuthMethodKind, HarnessError,
     HarnessErrorKind, SignInProof, SignInScope, TerminalLoginReveal,
 };
-use crate::core_error::CoreError;
 
-/// Starting a terminal fails the way the terminal layer fails, not the way an
-/// adapter does, so this cannot reuse `HarnessFuture`.
-pub(crate) type AuthTerminalFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<AuthTerminalSession, CoreError>> + Send + 'a>>;
+/// Starting a terminal fails the way Core's terminal layer fails, not the way
+/// an adapter does, so this cannot reuse `HarnessFuture`. The host carries
+/// that failure's message in a [`HarnessError`]; the sign-in reports it as
+/// the reason the terminal did not start.
+pub type AuthTerminalFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<AuthTerminalSession, HarnessError>> + Send + 'a>>;
 
 /// Methods core will never choose on its own. They authenticate from a secret
 /// this flow has no way to obtain — offering the user a button that opens
@@ -96,7 +97,7 @@ impl Default for AuthTimingPolicy {
 /// resolve differently enough (a DB lookup versus a path on disk) that the host
 /// has to branch on them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AuthTerminalRoot {
+pub enum AuthTerminalRoot {
     /// The caller named a workspace; run in its own files.
     Workspace(WorkspaceID),
     /// No workspace — run in the agent's isolated home, which always exists.
@@ -104,7 +105,7 @@ pub(crate) enum AuthTerminalRoot {
 }
 
 /// A terminal to start for a sign-in, with everything already resolved.
-pub(crate) struct AuthTerminalRequest {
+pub struct AuthTerminalRequest {
     pub root: AuthTerminalRoot,
     pub program: String,
     pub args: Vec<String>,
@@ -117,7 +118,7 @@ pub(crate) struct AuthTerminalRequest {
 
 /// A started sign-in terminal, addressed exactly like any other terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AuthTerminalSession {
+pub struct AuthTerminalSession {
     pub session_id: TerminalSessionID,
     pub terminal_id: TerminalID,
     pub rows: u16,
@@ -140,7 +141,7 @@ impl From<&AuthTerminalSession> for AgentAuthTerminal {
 /// Behind a trait so this module does not reach into the terminal layer, and so
 /// the flow — method choice, reveal timing, restart on success — can be tested
 /// without a PTY.
-pub(crate) trait AuthTerminalHost: Send + Sync {
+pub trait AuthTerminalHost: Send + Sync {
     fn spawn(&self, request: AuthTerminalRequest) -> AuthTerminalFuture<'_>;
     /// Bytes the session has produced, or `None` if it is no longer registered.
     fn output_bytes(&self, session_id: &TerminalSessionID) -> Option<u64>;
@@ -149,12 +150,12 @@ pub(crate) trait AuthTerminalHost: Send + Sync {
 
 /// Where `agent.signInEvent` notifications go. A plain callback so tests can
 /// collect them without a JSONL loop.
-pub(crate) type AuthEventSink = Arc<dyn Fn(AgentSignInEventParams) + Send + Sync>;
+pub type AuthEventSink = Arc<dyn Fn(AgentSignInEventParams) + Send + Sync>;
 
 /// Called once per sign-in that ends in `Succeeded`, with the agent that
 /// signed in. The server hangs cache invalidation off it (the model-catalog
 /// probe that failed while signed out is retried right away).
-pub(crate) type SignedInSink = Arc<dyn Fn(&AgentID) + Send + Sync>;
+pub type SignedInSink = Arc<dyn Fn(&AgentID) + Send + Sync>;
 
 struct LiveSignIn {
     auth_session_id: AgentAuthSessionID,
@@ -175,7 +176,7 @@ type LiveSignIns = Arc<StdMutex<HashMap<AgentID, LiveSignIn>>>;
 /// alive no new sign-in can start, so uninstall can safely shut down and remove
 /// the adapter/home after confirming there is no existing flow.
 #[derive(Debug)]
-pub(crate) struct AgentSignInRemovalGuard {
+pub struct AgentSignInRemovalGuard {
     _guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -194,7 +195,7 @@ fn retire(live: &LiveSignIns, agent_id: &AgentID, auth_session_id: &AgentAuthSes
 
 /// One live sign-in per agent, the flow behind it, and the plumbing both
 /// mechanisms need.
-pub(crate) struct AgentSignInService {
+pub struct AgentSignInService {
     registry: Arc<AgentRegistry>,
     terminals: Arc<dyn AuthTerminalHost>,
     events: AuthEventSink,
@@ -207,7 +208,7 @@ pub(crate) struct AgentSignInService {
 }
 
 impl AgentSignInService {
-    pub(crate) fn new(
+    pub fn new(
         registry: Arc<AgentRegistry>,
         terminals: Arc<dyn AuthTerminalHost>,
         events: AuthEventSink,
@@ -245,7 +246,7 @@ impl AgentSignInService {
     /// Returning the live session rather than starting a second one is what
     /// lets the failed-run card and the engine picker both offer the button
     /// without either having to know about the other.
-    pub(crate) async fn sign_in(
+    pub async fn sign_in(
         &self,
         params: AgentSignInParams,
     ) -> Result<AgentSignInResult, HarnessError> {
@@ -253,7 +254,7 @@ impl AgentSignInService {
             return Ok(existing);
         }
 
-        let agent_id = crate::agent::AgentId(params.agent_id.0.clone());
+        let agent_id = crate::AgentId(params.agent_id.0.clone());
         // Validate before retaining a lock entry, so invalid wire ids cannot
         // grow the per-agent lock table. An existing CLI home signs in too: the
         // login is the CLI's own, run with that home's variables, so it writes
@@ -387,7 +388,7 @@ impl AgentSignInService {
     /// Fence uninstall against sign-in creation. An existing flow is refused
     /// rather than cancelled so the user does not lose an authentication
     /// interaction as a side effect of pressing Remove.
-    pub(crate) async fn guard_removal(
+    pub async fn guard_removal(
         &self,
         agent_id: &AgentID,
     ) -> Result<AgentSignInRemovalGuard, HarnessError> {
@@ -410,7 +411,7 @@ impl AgentSignInService {
     /// back to the app home, which is only ever a working directory.
     fn terminal_root(
         &self,
-        agent_id: &crate::agent::AgentId,
+        agent_id: &crate::AgentId,
         workspace_id: Option<WorkspaceID>,
     ) -> AuthTerminalRoot {
         match workspace_id {
@@ -426,7 +427,7 @@ impl AgentSignInService {
 
     /// Abandon a live sign-in. Unknown or already-finished sessions succeed —
     /// the client cancelling something that just completed is ordinary.
-    pub(crate) fn cancel(&self, agent_id: &AgentID, auth_session_id: &AgentAuthSessionID) {
+    pub fn cancel(&self, agent_id: &AgentID, auth_session_id: &AgentAuthSessionID) {
         let mut live = self
             .live
             .lock()
@@ -446,7 +447,7 @@ impl AgentSignInService {
     /// terminal, restarts the adapter, and retires the entry itself, exactly
     /// as it does when the login command exits. Unknown or stale sessions are
     /// a silent no-op, mirroring [`Self::cancel`].
-    pub(crate) fn finish(&self, agent_id: &AgentID, auth_session_id: &AgentAuthSessionID) {
+    pub fn finish(&self, agent_id: &AgentID, auth_session_id: &AgentAuthSessionID) {
         let live = self
             .live
             .lock()
@@ -548,7 +549,7 @@ pub(crate) struct ResolvedAuthCommand {
 ///
 /// `requested` is honoured whenever the agent advertises it, including methods
 /// core would not have picked itself. Without one, the ranking below applies.
-pub(crate) fn select_auth_method(
+pub fn select_auth_method(
     methods: &[HarnessAuthMethod],
     requested: Option<&str>,
     proof: SignInProof,
@@ -690,7 +691,7 @@ pub(crate) fn terminal_command(
     // The terminal inherits core's environment, so variables the launch
     // removes go the way the adapter's do: `env -u`, argv only. A variable
     // the terminal sets itself stays.
-    let mut unset = super::acp::definition_unset_variables(definition);
+    let mut unset = crate::definition_unset_variables(definition);
     unset.retain(|key| !env.iter().any(|(name, _)| name == key));
     let (program, args) = if unset.is_empty() {
         (program, args)
@@ -864,7 +865,7 @@ async fn supervise_terminal_login(
         // next prompt fails exactly as before.
         TerminalOutcome::Exited(Some(0)) | TerminalOutcome::Finished => {
             terminals.close(&session.session_id);
-            let agent = crate::agent::AgentId(agent_id.0.clone());
+            let agent = crate::AgentId(agent_id.0.clone());
             match registry.restart(&agent).await {
                 Ok(_) => {
                     registry.note_signed_in(&agent);
@@ -987,7 +988,7 @@ enum AdapterOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{AdapterLifecycleState, AgentLaunchSpec, HarnessAuthTerminalCommand};
+    use crate::{AdapterLifecycleState, AgentLaunchSpec, HarnessAuthTerminalCommand};
 
     fn method(id: &str, kind: HarnessAuthMethodKind) -> HarnessAuthMethod {
         HarnessAuthMethod {
@@ -1107,10 +1108,10 @@ mod tests {
                 environment: vec![("SHARED".to_string(), "launch".to_string())],
                 minimum_node_major: 20,
             },
-            adapter: Some(crate::agent::AdapterPackage {
+            adapter: Some(crate::AdapterPackage {
                 name: "claude-agent-acp".to_string(),
                 version: "0.81.0".to_string(),
-                source: crate::agent::AdapterSource::Npm,
+                source: crate::AdapterSource::Npm,
             }),
             ..AgentDefinition::for_test("claude")
         }
@@ -1161,10 +1162,10 @@ mod tests {
     fn a_method_naming_the_adapters_own_binary_reuses_the_launch_spec() {
         let mut definition = definition();
         definition.launch.arguments = vec!["-y".to_string(), "example-acp@1.0.0".to_string()];
-        definition.adapter = Some(crate::agent::AdapterPackage {
+        definition.adapter = Some(crate::AdapterPackage {
             name: "example-acp".to_string(),
             version: "1.0.0".to_string(),
-            source: crate::agent::AdapterSource::Npm,
+            source: crate::AdapterSource::Npm,
         });
         let mut chosen = method("example_terminal_login", HarnessAuthMethodKind::Terminal);
         chosen.terminal_command = Some(HarnessAuthTerminalCommand {
@@ -1182,10 +1183,10 @@ mod tests {
             "-y".to_string(),
             "@agentclientprotocol/claude-agent-acp@0.81.0".to_string(),
         ];
-        definition.adapter = Some(crate::agent::AdapterPackage {
+        definition.adapter = Some(crate::AdapterPackage {
             name: "@agentclientprotocol/claude-agent-acp".to_string(),
             version: "0.81.0".to_string(),
-            source: crate::agent::AdapterSource::Npm,
+            source: crate::AdapterSource::Npm,
         });
         chosen.terminal_command.as_mut().expect("command").program =
             Some("claude-agent-acp".to_string());
@@ -1209,10 +1210,10 @@ mod tests {
         let mut definition = definition();
         definition.launch.command = "/agents/opencode/adapter/2.5.1/bin/opencode".to_string();
         definition.launch.arguments = vec!["acp".to_string()];
-        definition.adapter = Some(crate::agent::AdapterPackage {
+        definition.adapter = Some(crate::AdapterPackage {
             name: "@opencode/cli".to_string(),
             version: "2.5.1".to_string(),
-            source: crate::agent::AdapterSource::Binary(crate::agent::BinaryAdapter {
+            source: crate::AdapterSource::Binary(crate::BinaryAdapter {
                 command: "opencode".to_string(),
                 artifacts: Vec::new(),
             }),
@@ -1248,10 +1249,10 @@ mod tests {
         definition.launch.arguments = ["acp", "--disable-telemetry", "--gemini-dir", "/ottam/home"]
             .map(String::from)
             .to_vec();
-        definition.adapter = Some(crate::agent::AdapterPackage {
+        definition.adapter = Some(crate::AdapterPackage {
             name: "antigravity-cli".to_string(),
             version: "1.5.29".to_string(),
-            source: crate::agent::AdapterSource::Binary(crate::agent::BinaryAdapter {
+            source: crate::AdapterSource::Binary(crate::BinaryAdapter {
                 command: "agy".to_string(),
                 artifacts: Vec::new(),
             }),
@@ -1320,12 +1321,12 @@ mod tests {
     // terminal is revealed, whether the adapter is restarted, what a cancel
     // leaves behind — are exercised without a PTY or a real agent process.
 
-    use crate::agent::{
+    use crate::{
         AdapterFactory, AdapterStatus, HarnessFuture, HarnessPrompt, HarnessSessionId,
         HarnessSessionSummary, HarnessStopReason, HarnessUpdateReceiver, HarnessUpdateSender,
         RuntimeProbe,
     };
-    use crate::agent::{AgentRuntimeStatus, HarnessAuthState};
+    use crate::{AgentRuntimeStatus, HarnessAuthState};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::{mpsc, watch};
@@ -1431,7 +1432,7 @@ mod tests {
         fn new_session(
             &self,
             _cwd: PathBuf,
-            _config: crate::agent::SessionConfigRequest,
+            _config: crate::SessionConfigRequest,
         ) -> HarnessFuture<'_, HarnessSessionId> {
             unimplemented!("sign-in never opens a session")
         }
@@ -1495,7 +1496,7 @@ mod tests {
             &self,
             definition: AgentDefinition,
             generation: u64,
-            _services: crate::agent::AdapterServices,
+            _services: crate::AdapterServices,
         ) -> Arc<dyn HarnessAdapter> {
             let adapter = Arc::new(FakeAuthAdapter::new(
                 definition,
@@ -1755,11 +1756,11 @@ mod tests {
         harness
             .service
             .registry
-            .publish_instance(crate::agent::AgentInstance {
+            .publish_instance(crate::AgentInstance {
                 id: agent_id.clone(),
-                harness_id: crate::agent::HarnessId(agent_id.0.clone()),
+                harness_id: crate::HarnessId(agent_id.0.clone()),
                 label: "Your setup".into(),
-                home: crate::agent::HomeLayout::Existing {
+                home: crate::HomeLayout::Existing {
                     path: home.path().into(),
                     environment: std::collections::BTreeMap::from([(
                         "CLAUDE_CONFIG_DIR".into(),
@@ -1819,12 +1820,12 @@ mod tests {
         let mut harness = Harness::with_definition(claude_methods(), brisk_policy(), definition);
         let registry = Arc::clone(&harness.service.registry);
         let first = registry.definitions()[0].agent_id.clone();
-        let second = crate::agent::AgentId(format!("{}.second", first.0));
-        registry.publish_instance(crate::agent::AgentInstance {
+        let second = crate::AgentId(format!("{}.second", first.0));
+        registry.publish_instance(crate::AgentInstance {
             id: second.clone(),
-            harness_id: crate::agent::HarnessId(first.0.clone()),
+            harness_id: crate::HarnessId(first.0.clone()),
             label: "Second".into(),
-            home: crate::agent::HomeLayout::Managed,
+            home: crate::HomeLayout::Managed,
         });
         let sign_in_second = |service: Arc<AgentSignInService>| {
             let agent_id = AgentID(second.0.clone());
@@ -1931,11 +1932,11 @@ mod tests {
         );
         let registry = Arc::clone(&harness.service.registry);
         let agent_id = registry.definitions()[0].agent_id.clone();
-        registry.publish_instance(crate::agent::AgentInstance {
+        registry.publish_instance(crate::AgentInstance {
             id: agent_id.clone(),
-            harness_id: crate::agent::HarnessId(agent_id.0.clone()),
+            harness_id: crate::HarnessId(agent_id.0.clone()),
             label: "Your setup".into(),
-            home: crate::agent::HomeLayout::Existing {
+            home: crate::HomeLayout::Existing {
                 path: home.path().into(),
                 environment: std::collections::BTreeMap::new(),
             },

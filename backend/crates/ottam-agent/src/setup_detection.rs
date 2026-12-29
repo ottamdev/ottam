@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-pub(crate) struct DetectedSetup {
+pub struct DetectedSetup {
     pub summary: AgentDetectedSetup,
     pub layout: HomeLayout,
 }
 
-pub(crate) fn summary(harness: &str) -> AgentDetectedSetup {
+pub fn summary(harness: &str) -> AgentDetectedSetup {
     match detect(harness) {
         Ok(setup) => setup.summary,
         Err(error) => {
@@ -34,7 +34,7 @@ pub(crate) fn summary(harness: &str) -> AgentDetectedSetup {
     }
 }
 
-pub(crate) fn detect(harness: &str) -> Result<DetectedSetup, HarnessError> {
+pub fn detect(harness: &str) -> Result<DetectedSetup, HarnessError> {
     let setup = super::existing_setup(harness).ok_or_else(|| {
         HarnessError::new(
             HarnessErrorKind::AgentNotFound,
@@ -88,12 +88,14 @@ pub(crate) fn detect(harness: &str) -> Result<DetectedSetup, HarnessError> {
         let value = (fields[index * 2] == b"set")
             .then(|| String::from_utf8_lossy(fields[index * 2 + 1]).into_owned());
         match value.as_deref() {
-            Some("") => return Err(HarnessError::new(
-                HarnessErrorKind::Internal,
-                format!(
+            Some("") => {
+                return Err(HarnessError::new(
+                    HarnessErrorKind::Internal,
+                    format!(
                     "{variable} is empty. Unset it or use an absolute path in your login shell."
                 ),
-            )),
+                ))
+            }
             // OpenCode resolves a relative database against its data home.
             Some(value) if !Path::new(value).is_absolute() && *variable != "OPENCODE_DB" => {
                 return Err(HarnessError::new(
@@ -317,13 +319,8 @@ fn inspect_omp(setup: super::ExistingSetup, path: &Path) -> AgentDetectedSetup {
 /// agy's Google sign-in: service `gemini`, account `antigravity`. Without
 /// `-g` or `-w`, `security` reads only the item's attributes, which raises no
 /// access prompt.
-const AGY_KEYCHAIN_QUERY: [&str; 5] = [
-    "find-generic-password",
-    "-s",
-    "gemini",
-    "-a",
-    "antigravity",
-];
+const AGY_KEYCHAIN_QUERY: [&str; 5] =
+    ["find-generic-password", "-s", "gemini", "-a", "antigravity"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeychainItem {
@@ -519,11 +516,11 @@ fn count_config_map(config: Option<&serde_json::Value>, key: &str) -> Option<u64
 }
 
 /// The largest config file `read_config` reads.
-pub(crate) const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
 
 /// A config file as JSON: `{}` when it is missing, `None` when it cannot be
 /// read or parsed, or is over 2 MiB. JSONC is accepted.
-pub(crate) fn read_config(path: PathBuf, is_toml: bool) -> Option<serde_json::Value> {
+pub fn read_config(path: PathBuf, is_toml: bool) -> Option<serde_json::Value> {
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) if metadata.len() <= MAX_CONFIG_BYTES => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -656,7 +653,7 @@ mod tests {
             "export XDG_DATA_HOME=/tmp/data\nunset XDG_CONFIG_HOME OPENCODE_DB\nexport OPENCODE_CONFIG_DIR=/tmp/config\n",
         )
         .unwrap();
-        let setup = crate::agent::existing_setup("opencode").unwrap();
+        let setup = crate::existing_setup("opencode").unwrap();
         let mut command = setup_command("/bin/zsh", setup.variables, setup.cli).unwrap();
         command.env("ZDOTDIR", root.path());
         let output =
@@ -675,7 +672,7 @@ mod tests {
 
     #[test]
     fn opencode_setup_is_judged_by_file_presence() {
-        let setup = crate::agent::existing_setup("opencode").unwrap();
+        let setup = crate::existing_setup("opencode").unwrap();
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data/opencode");
         let config = root.path().join("config/opencode");
@@ -722,7 +719,7 @@ mod tests {
 
     #[test]
     fn agy_setup_needs_its_state_directory_and_keychain_item() {
-        let setup = crate::agent::existing_setup("agy").unwrap();
+        let setup = crate::existing_setup("agy").unwrap();
         assert!(setup.variables.is_empty());
         assert!(!setup.reads_version, "detection never runs the user's agy");
         let root = tempfile::tempdir().unwrap();
@@ -745,7 +742,10 @@ mod tests {
         // A Keychain that couldn't be checked is not a missing sign-in.
         let unknown = inspect_agy(setup, &home, KeychainItem::Unknown);
         assert!(!unknown.available);
-        assert!(unknown.detail.unwrap().contains("couldn't check the Keychain"));
+        assert!(unknown
+            .detail
+            .unwrap()
+            .contains("couldn't check the Keychain"));
 
         let signed_in = inspect_agy(setup, &home, found);
         assert!(signed_in.available);
@@ -778,7 +778,7 @@ mod tests {
     /// home itself, with no recorded variables.
     #[test]
     fn agy_detection_records_the_default_home_with_no_variables() {
-        let setup = crate::agent::existing_setup("agy").unwrap();
+        let setup = crate::existing_setup("agy").unwrap();
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join(".gemini/antigravity-cli")).unwrap();
         let detected = detect_agy(setup, root.path(), KeychainItem::Found);
@@ -806,14 +806,14 @@ mod tests {
         for definition in super::super::registry::built_in_definitions() {
             let harness = definition.agent_id.0.as_str();
             assert_eq!(
-                crate::agent::existing_setup(harness).is_some(),
-                crate::agent::EXISTING_SETUP_HARNESSES.contains(&harness),
+                crate::existing_setup(harness).is_some(),
+                crate::EXISTING_SETUP_HARNESSES.contains(&harness),
                 "{harness}"
             );
         }
-        assert!(crate::agent::EXISTING_SETUP_HARNESSES
+        assert!(crate::EXISTING_SETUP_HARNESSES
             .iter()
-            .all(|harness| crate::agent::existing_setup(harness).is_some()));
+            .all(|harness| crate::existing_setup(harness).is_some()));
     }
 
     #[test]

@@ -239,10 +239,7 @@ fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
         usage.client_detail.as_deref(),
         Some("context gauge; cost not surfaced")
     );
-    assert_eq!(
-        usage.verdict,
-        ottam_protocol::AgentFeatureVerdict::Unknown
-    );
+    assert_eq!(usage.verdict, ottam_protocol::AgentFeatureVerdict::Unknown);
     assert_eq!(
         row(&stopped, "elicitation.form").sdk_status,
         ottam_protocol::AgentFeatureSdkStatus::Stable
@@ -1066,11 +1063,13 @@ impl HarnessAdapter for FakeConversationAdapter {
             }
             if self
                 .refresh_busy_prompts
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1))
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
                 .is_ok()
             {
                 if let Some(home) = self.abandon_refresh_in.lock().unwrap().as_deref() {
-                    crate::agent::refresh_lock::fixture::abandoned_refresh(home);
+                    ottam_agent::test_support::abandoned_refresh(home);
                 }
                 return Err(HarnessError::new(
                     HarnessErrorKind::AuthRefreshBusy,
@@ -2564,9 +2563,8 @@ async fn conversation_model_follows_the_agent_and_persists_on_the_session() {
             })
             .unwrap_or_default()
     };
-    let owned = |model: &str, level: Option<&str>| {
-        (Some(model.to_string()), level.map(str::to_string))
-    };
+    let owned =
+        |model: &str, level: Option<&str>| (Some(model.to_string()), level.map(str::to_string));
     let first = harness
         .run_to_terminal_with_model("codex", Some("model-a"))
         .await;
@@ -2607,9 +2605,7 @@ async fn conversation_model_follows_the_agent_and_persists_on_the_session() {
 /// nothing is live to take it.
 #[tokio::test]
 async fn conversation_set_mode_applies_to_live_sessions_and_defers_otherwise() {
-    use ottam_protocol::{
-        AgentSessionID, ConversationSetModeOutcome, ConversationSetModeParams,
-    };
+    use ottam_protocol::{AgentSessionID, ConversationSetModeOutcome, ConversationSetModeParams};
     let harness = continuity_harness("conversation_set_mode", FakeFactory::new(true)).await;
     let first = harness
         .run_to_terminal_with("codex", None, Some("default"))
@@ -3461,11 +3457,7 @@ impl ContinuityHarness {
 
     /// Waits for core to write `state` on the tool's background task; loss
     /// writes follow adapter status, not the update stream.
-    async fn wait_for_task_state(
-        &self,
-        tool_call_id: &str,
-        state: ottam_protocol::AsyncTaskState,
-    ) {
+    async fn wait_for_task_state(&self, tool_call_id: &str, state: ottam_protocol::AsyncTaskState) {
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let items = self.env.transcript(&self.conversation_id).await;
@@ -4320,9 +4312,7 @@ async fn conversation_detail_never_reports_a_completed_run_without_its_reply() {
                     .items;
                 let assistant = items
                     .iter()
-                    .filter(|item| {
-                        item.kind == ottam_protocol::TranscriptItemKind::AssistantText
-                    })
+                    .filter(|item| item.kind == ottam_protocol::TranscriptItemKind::AssistantText)
                     .count();
                 if assistant < completed {
                     torn_reader.fetch_add(1, Ordering::Relaxed);
@@ -4485,7 +4475,7 @@ async fn claude_home_harness(
 /// or after that one resend, the failure stands.
 #[tokio::test]
 async fn a_prompt_blocked_by_an_abandoned_refresh_lock_is_resent_once() {
-    use crate::agent::refresh_lock::CLAUDE_REFRESH_LOCK;
+    use crate::agent::CLAUDE_REFRESH_LOCK;
     let homes = tempfile::tempdir().unwrap();
     let harness = claude_home_harness(FakeFactory::new(true), homes.path()).await;
     harness.run_to_terminal("claude").await;
@@ -4503,13 +4493,21 @@ async fn a_prompt_blocked_by_an_abandoned_refresh_lock_is_resent_once() {
     adapter.refresh_busy_prompts.store(1, Ordering::Relaxed);
     let live_holder = harness.run_to_terminal("claude").await;
     assert_eq!(live_holder.status, ConversationRunStatus::Failed);
-    assert_eq!(adapter.recorded_prompts().len(), 4, "nothing cleared, nothing resent");
+    assert_eq!(
+        adapter.recorded_prompts().len(),
+        4,
+        "nothing cleared, nothing resent"
+    );
 
     *adapter.abandon_refresh_in.lock().unwrap() = Some(home.clone());
     adapter.refresh_busy_prompts.store(2, Ordering::Relaxed);
     let still_blocked = harness.run_to_terminal("claude").await;
     assert_eq!(still_blocked.status, ConversationRunStatus::Failed);
-    assert_eq!(adapter.recorded_prompts().len(), 6, "resent once, not looped");
+    assert_eq!(
+        adapter.recorded_prompts().len(),
+        6,
+        "resent once, not looped"
+    );
     harness.bridge.shutdown().await;
 }
 
@@ -6298,11 +6296,7 @@ async fn attached_initialize_leaves_permission_support_untouched() {
     let (sink, mut outbound_rx) = crate::server::outbound::test_sink();
     let client_link = ClientLink::new(sink.clone());
     server.client_link = Some(client_link.clone());
-    server.agent_bridge = Some(AgentRuntimeBridge::new(
-        sink,
-        client_link,
-        home.path(),
-    ));
+    server.agent_bridge = Some(AgentRuntimeBridge::new(sink, client_link, home.path()));
 
     let initialize = |methods: Vec<&str>| {
         ProtocolRequest::new(
@@ -6778,7 +6772,10 @@ async fn unattributed_update_during_replay_and_while_opening_is_not_lost_work() 
     let opened = session_key("opened-session");
     let opening = attribution.opening(&AgentId("codex".to_string()));
     let other = attribution.opening(&AgentId("claude".to_string()));
-    assert_eq!(resolution_label(attribution.resolve(&opened, 1)), "not conversation");
+    assert_eq!(
+        resolution_label(attribution.resolve(&opened, 1)),
+        "not conversation"
+    );
     drop(opening);
     assert_eq!(
         resolution_label(attribution.resolve(&opened, 1)),
@@ -7627,12 +7624,11 @@ async fn autonomous_follow_up_cancel_reports_a_stop_that_failed() {
     let harness = continuity_harness("follow_up_cancel_failed", FakeFactory::new(true)).await;
     let first = harness.run_with_background_task().await;
     let session = first.agent_session_id.clone().expect("bound a session");
-    *harness.adapter().out_of_turn_cancel_error.lock().unwrap() = Some(
-        crate::agent::HarnessError::new(
+    *harness.adapter().out_of_turn_cancel_error.lock().unwrap() =
+        Some(crate::agent::HarnessError::new(
             crate::agent::HarnessErrorKind::PromptExecution,
             "Stop could not close the agent's session",
-        ),
-    );
+        ));
     // A slow close still answers before the cancel grace aborts the worker.
     *harness.adapter().out_of_turn_cancel_delay.lock().unwrap() = Duration::from_millis(40);
     harness
@@ -9009,7 +9005,9 @@ async fn an_unknown_engine_names_the_installed_agents() {
 #[tokio::test]
 async fn delegate_reads_an_unseen_agents_models_before_checking_one() {
     let harness = delegation_harness().await;
-    harness.factory.offer_models(&["gpt-5", "deepseek-v4.1-flash"]);
+    harness
+        .factory
+        .offer_models(&["gpt-5", "deepseek-v4.1-flash"]);
     let request = |model: &str| DelegateArgs {
         engine: Some("codex".into()),
         model: Some(model.into()),
@@ -9095,7 +9093,10 @@ async fn a_failed_child_tells_its_parent_why() {
     })
     .await
     .expect("the parent hears of the failure");
-    assert!(prompt.contains(&format!("Why it failed: {why}")), "{prompt}");
+    assert!(
+        prompt.contains(&format!("Why it failed: {why}")),
+        "{prompt}"
+    );
     harness.bridge.shutdown().await;
 }
 
@@ -9587,10 +9588,7 @@ async fn a_child_wakes_its_parent_five_times_until_the_user_writes() {
     // A turn the user drives wakes no one, so the cap does not hold it.
     harness.user_run(&child, "A side question").await;
     let notes = harness.wait_for_notes(7).await;
-    assert!(
-        notes[6].deferred && !notes[6].waits_for_user,
-        "{notes:#?}"
-    );
+    assert!(notes[6].deferred && !notes[6].waits_for_user, "{notes:#?}");
     assert!(harness.report_waiting(&child).await);
 
     harness.user_run(&harness.conversation_id, "Thanks").await;
@@ -10015,7 +10013,10 @@ async fn send_to_parent_sends_a_held_deferred_report() {
         .await
         .expect("reads notes");
     harness.bridge.shutdown().await;
-    assert!(prompt.contains(&format!("(conversation {})", child.0)), "{prompt}");
+    assert!(
+        prompt.contains(&format!("(conversation {})", child.0)),
+        "{prompt}"
+    );
     assert!(waiting.is_empty(), "{waiting:#?}");
 }
 
@@ -10434,7 +10435,10 @@ async fn a_repeat_start_marks_no_report_it_cannot_send() {
             tokio::task::yield_now().await;
         }
         harness.adapter().pause_release.add_permits(1);
-        harness.env.wait_for_terminal(&parent, &first.run.run_id).await;
+        harness
+            .env
+            .wait_for_terminal(&parent, &first.run.run_id)
+            .await;
         drop(launch);
     };
     let (repeated, ()) = tokio::join!(repeat, first_ends);
@@ -10724,7 +10728,10 @@ async fn a_turn_the_user_drives_in_a_child_waits_for_the_parents_next_run() {
         .conversation_detail(&child)
         .await
         .expect("gets the child");
-    assert_eq!(detail.conversation.deferred_report_run_id, Some(side.run_id));
+    assert_eq!(
+        detail.conversation.deferred_report_run_id,
+        Some(side.run_id)
+    );
 
     harness.user_run(&harness.conversation_id, "Thanks").await;
     let prompt = harness
@@ -10869,7 +10876,9 @@ async fn send_to_parent_wakes_the_parent_with_a_deferred_report() {
         .await;
     assert!(!harness.report_waiting(&child).await);
     let notes = harness.notes_in(&harness.conversation_id).await;
-    assert!(notes.iter().all(|(note, delivered)| *delivered && !note.deferred));
+    assert!(notes
+        .iter()
+        .all(|(note, delivered)| *delivered && !note.deferred));
     let again = harness
         .bridge
         .conversation
@@ -11037,10 +11046,7 @@ async fn a_message_to_an_idle_child_runs_it_and_its_reply_comes_back() {
     let in_child = harness.notes_in(&child).await;
     assert_eq!(in_child.len(), 1);
     let (note, delivered) = &in_child[0];
-    assert_eq!(
-        note.kind,
-        ottam_protocol::DelegationNoteKind::ParentMessage
-    );
+    assert_eq!(note.kind, ottam_protocol::DelegationNoteKind::ParentMessage);
     assert_eq!(note.child_conversation_id, child);
     assert!(delivered);
     let prompt = harness
@@ -11759,7 +11765,12 @@ async fn the_history_reads_a_file_changes_saved_contents() {
     let page = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let page = tools
-                .toolcall_output(harness.caller(), Some(child.0.clone()), "edit-1".into(), None)
+                .toolcall_output(
+                    harness.caller(),
+                    Some(child.0.clone()),
+                    "edit-1".into(),
+                    None,
+                )
                 .await
                 .expect("reads the edit");
             if page.contains("the new line") {
@@ -12003,7 +12014,13 @@ async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
         )
         .await
         .expect("creates the parent");
-    let root = PathBuf::from(&created.conversation.conversation.working_root.canonical_path);
+    let root = PathBuf::from(
+        &created
+            .conversation
+            .conversation
+            .working_root
+            .canonical_path,
+    );
     match parent_at {
         ParentAt::Primary => {}
         ParentAt::Worktree => commit_file(&root, "parent.txt", "the parent's own work\n"),
@@ -12268,10 +12285,13 @@ impl WorktreeDelegation {
     }
 
     fn worktree_branches(&self) -> Vec<String> {
-        git_in(&self.primary, &["branch", "--list", "ottam/*", "--format=%(refname:short)"])
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        git_in(
+            &self.primary,
+            &["branch", "--list", "ottam/*", "--format=%(refname:short)"],
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
     }
 
     fn parent_prompt(&self) -> String {
@@ -12297,13 +12317,25 @@ async fn a_worktree_child_starts_in_its_own_checkout() {
         .expect("delegates");
     let child = harness.child_ids().await.remove(0);
     assert_eq!(delegated.conversation_id, child);
-    harness.wait_for_ended_runs(&harness.conversation_id, 2).await;
+    harness
+        .wait_for_ended_runs(&harness.conversation_id, 2)
+        .await;
     let parent_root = fixture.root(&harness.conversation_id).await;
     let root = fixture.root(&child).await;
-    let worktree = root.worktree.clone().expect("the child works in a worktree");
+    let worktree = root
+        .worktree
+        .clone()
+        .expect("the child works in a worktree");
     assert_ne!(root.source_id, parent_root.source_id);
-    assert!(worktree.branch.starts_with("ottam/fix-the-readme-"), "{}", worktree.branch);
-    assert_eq!(worktree.base_commit, git_in(&fixture.primary, &["rev-parse", "HEAD"]));
+    assert!(
+        worktree.branch.starts_with("ottam/fix-the-readme-"),
+        "{}",
+        worktree.branch
+    );
+    assert_eq!(
+        worktree.base_commit,
+        git_in(&fixture.primary, &["rev-parse", "HEAD"])
+    );
     let home_worktrees = harness.env.database.home().join("worktrees");
     assert!(
         Path::new(&root.canonical_path).starts_with(home_worktrees.canonicalize().expect("exists")),
@@ -12313,7 +12345,11 @@ async fn a_worktree_child_starts_in_its_own_checkout() {
     // The parent's first session was in the primary checkout; the child's
     // in its worktree.
     let cwds = harness.adapter().recorded_new_session_cwds();
-    assert_eq!(cwds.last(), Some(&PathBuf::from(&root.canonical_path)), "{cwds:?}");
+    assert_eq!(
+        cwds.last(),
+        Some(&PathBuf::from(&root.canonical_path)),
+        "{cwds:?}"
+    );
     let prompt = fixture.parent_prompt();
     assert!(
         prompt.contains(&format!(
@@ -12348,14 +12384,19 @@ async fn a_child_without_the_flag_shares_its_parents_worktree() {
     let fixture = worktree_delegation(ParentAt::Worktree).await;
     let harness = &fixture.harness;
     let branches = fixture.worktree_branches();
-    fixture.delegate("Look around", false).await.expect("delegates");
+    fixture
+        .delegate("Look around", false)
+        .await
+        .expect("delegates");
     let child = harness.child_ids().await.remove(0);
     assert_eq!(
         fixture.root(&child).await.source_id,
         fixture.root(&harness.conversation_id).await.source_id
     );
     assert_eq!(fixture.worktree_branches(), branches);
-    harness.wait_for_ended_runs(&harness.conversation_id, 2).await;
+    harness
+        .wait_for_ended_runs(&harness.conversation_id, 2)
+        .await;
     assert!(!fixture.parent_prompt().contains("Its work is on branch"));
     harness.bridge.shutdown().await;
 }
@@ -12368,13 +12409,25 @@ async fn a_childs_worktree_starts_at_its_parents_commit() {
         let fixture = worktree_delegation(parent_at).await;
         let harness = &fixture.harness;
         let parent_head = git_in(&harness.root, &["rev-parse", "HEAD"]);
-        assert_ne!(parent_head, git_in(&fixture.primary, &["rev-parse", "HEAD"]));
-        fixture.delegate("Build on it", true).await.expect("delegates");
+        assert_ne!(
+            parent_head,
+            git_in(&fixture.primary, &["rev-parse", "HEAD"])
+        );
+        fixture
+            .delegate("Build on it", true)
+            .await
+            .expect("delegates");
         let child = harness.child_ids().await.remove(0);
         let root = fixture.root(&child).await;
-        assert_ne!(root.source_id, fixture.root(&harness.conversation_id).await.source_id);
+        assert_ne!(
+            root.source_id,
+            fixture.root(&harness.conversation_id).await.source_id
+        );
         assert_eq!(root.worktree.expect("a worktree").base_commit, parent_head);
-        assert_eq!(git_in(Path::new(&root.canonical_path), &["rev-parse", "HEAD"]), parent_head);
+        assert_eq!(
+            git_in(Path::new(&root.canonical_path), &["rev-parse", "HEAD"]),
+            parent_head
+        );
         let source_id = crate::storage::models::ProjectSourceId::try_from(
             root.source_id.expect("a source").0.as_str(),
         )
@@ -12390,7 +12443,9 @@ async fn a_childs_worktree_starts_at_its_parents_commit() {
         let expected = (parent_at == ParentAt::Worktree)
             .then(|| git_in(&harness.root, &["symbolic-ref", "-q", "HEAD"]));
         assert_eq!(source.worktree.expect("managed").base_ref, expected);
-        harness.wait_for_ended_runs(&harness.conversation_id, 2).await;
+        harness
+            .wait_for_ended_runs(&harness.conversation_id, 2)
+            .await;
         harness.bridge.shutdown().await;
     }
 }
@@ -12459,9 +12514,14 @@ async fn a_child_that_cannot_be_linked_leaves_nothing_behind() {
 async fn a_worktree_childs_report_counts_what_it_left() {
     let fixture = worktree_delegation(ParentAt::Primary).await;
     let harness = &fixture.harness;
-    fixture.delegate("Write notes", true).await.expect("delegates");
+    fixture
+        .delegate("Write notes", true)
+        .await
+        .expect("delegates");
     let child = harness.child_ids().await.remove(0);
-    harness.wait_for_ended_runs(&harness.conversation_id, 2).await;
+    harness
+        .wait_for_ended_runs(&harness.conversation_id, 2)
+        .await;
     let root = fixture.root(&child).await;
     let checkout = Path::new(&root.canonical_path);
     commit_file(checkout, "notes.md", "done\n");
@@ -12471,7 +12531,9 @@ async fn a_worktree_childs_report_counts_what_it_left() {
         .message_child(&child, "Anything else?")
         .await
         .expect("messages the child");
-    harness.wait_for_ended_runs(&harness.conversation_id, 3).await;
+    harness
+        .wait_for_ended_runs(&harness.conversation_id, 3)
+        .await;
     let prompt = fixture.parent_prompt();
     assert!(
         prompt.contains(
@@ -12517,8 +12579,14 @@ async fn a_failed_checkout_starts_no_child() {
 #[tokio::test]
 async fn a_parent_removes_its_childs_merged_worktree() {
     let mut fixture = worktree_delegation(ParentAt::Primary).await;
-    fixture.delegate("Write notes", true).await.expect("delegates");
-    fixture.delegate("Look around", false).await.expect("delegates");
+    fixture
+        .delegate("Write notes", true)
+        .await
+        .expect("delegates");
+    fixture
+        .delegate("Look around", false)
+        .await
+        .expect("delegates");
     let children = fixture.harness.child_ids().await;
     let (child, sharing) = (children[0].clone(), children[1].clone());
     fixture
@@ -12531,7 +12599,10 @@ async fn a_parent_removes_its_childs_merged_worktree() {
     let branch = root.worktree.clone().expect("a worktree").branch;
     let checkout = PathBuf::from(&root.canonical_path);
 
-    let error = fixture.remove(&sharing).await.expect_err("nothing to remove");
+    let error = fixture
+        .remove(&sharing)
+        .await
+        .expect_err("nothing to remove");
     assert!(error.contains("works in your folder"), "{error}");
 
     let prompts = fixture.harness.adapter().recorded_prompts().len();
@@ -12548,12 +12619,18 @@ async fn a_parent_removes_its_childs_merged_worktree() {
     .await
     .expect("the child holds its prompt");
     let error = fixture.remove(&working).await.expect_err("still working");
-    assert!(error.contains("is still working, so its worktree was kept"), "{error}");
+    assert!(
+        error.contains("is still working, so its worktree was kept"),
+        "{error}"
+    );
     assert!(Path::new(&fixture.root(&working).await.canonical_path).exists());
 
     std::fs::write(checkout.join("notes.md"), "done\n").expect("writes");
     let error = fixture.remove(&child).await.expect_err("uncommitted work");
-    assert!(error.contains("has 1 uncommitted file, so it was kept"), "{error}");
+    assert!(
+        error.contains("has 1 uncommitted file, so it was kept"),
+        "{error}"
+    );
     assert!(checkout.exists());
 
     git_in(&checkout, &["add", "notes.md"]);
@@ -12590,7 +12667,10 @@ async fn a_parent_removes_its_childs_merged_worktree() {
 
 /// A finished child's clean worktree, ready for its parent to remove.
 async fn removable_child(fixture: &WorktreeDelegation) -> (ConversationID, PathBuf) {
-    fixture.delegate("Write notes", true).await.expect("delegates");
+    fixture
+        .delegate("Write notes", true)
+        .await
+        .expect("delegates");
     let child = fixture.harness.child_ids().await.remove(0);
     fixture
         .harness
@@ -12619,7 +12699,9 @@ async fn shutdown_finishes_a_parents_removal_in_flight() {
         .server
         .settle_worktree_work(&mut fixture.commands)
         .await;
-    call.await.map_err(|refusal| refusal.message).expect("removes");
+    call.await
+        .map_err(|refusal| refusal.message)
+        .expect("removes");
     assert!(!checkout.exists());
     assert_eq!(
         fixture.root(&child).await.availability,
@@ -12652,7 +12734,11 @@ async fn a_settle_that_times_out_still_closes_the_lane() {
         .server
         .settle_worktree_work(&mut fixture.commands)
         .await;
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     drop(stuck);
     let error = fixture
         .delegate("Late work", true)
@@ -12742,9 +12828,7 @@ async fn a_dropped_removal_caller_keeps_the_folder_marked() {
         }
         // The caller is dropped here, with its command queued.
     };
-    let refused = |messaged: Result<crate::orchestration::Delivery, String>| {
-        matches!(&messaged, Err(message) if message.contains("its worktree is being removed"))
-    };
+    let refused = |messaged: Result<crate::orchestration::Delivery, String>| matches!(&messaged, Err(message) if message.contains("its worktree is being removed"));
     let while_queued = fixture.message_child(&child, "Queued").await;
 
     // The dispatcher takes it and hands Git the folder.
@@ -12803,7 +12887,10 @@ async fn a_kept_folder_delivers_the_wake_its_mark_refused() {
         .harness
         .bridge
         .start_conversation_run(
-            fixture.harness.env.start_params(&other, "codex", None, &input),
+            fixture
+                .harness
+                .env
+                .start_params(&other, "codex", None, &input),
             fixture.harness.env.chat.clone(),
             checkout,
             None,
@@ -12905,9 +12992,15 @@ async fn a_late_change_keeps_the_childs_worktree() {
         .remove_after(&child, Meanwhile::Write(late.clone()))
         .await
         .expect_err("git refuses");
-    assert!(error.contains("was kept: It has uncommitted or untracked files."), "{error}");
+    assert!(
+        error.contains("was kept: It has uncommitted or untracked files."),
+        "{error}"
+    );
     assert_eq!(std::fs::read_to_string(&late).expect("kept"), "saved late");
-    assert_eq!(fixture.root(&child).await.availability, WorkingRootAvailability::Available);
+    assert_eq!(
+        fixture.root(&child).await.availability,
+        WorkingRootAvailability::Available
+    );
     assert_eq!(fixture.worktree_branches(), branches);
     std::fs::remove_file(&late).expect("removes");
 
@@ -12915,9 +13008,15 @@ async fn a_late_change_keeps_the_childs_worktree() {
         .remove_after(&child, Meanwhile::UserRun)
         .await
         .expect_err("the child works");
-    assert!(error.contains("is still working, so its worktree was kept"), "{error}");
+    assert!(
+        error.contains("is still working, so its worktree was kept"),
+        "{error}"
+    );
     assert!(checkout.exists());
-    assert_eq!(fixture.root(&child).await.availability, WorkingRootAvailability::Available);
+    assert_eq!(
+        fixture.root(&child).await.availability,
+        WorkingRootAvailability::Available
+    );
     fixture
         .harness
         .bridge
@@ -12935,12 +13034,23 @@ async fn a_late_change_keeps_the_childs_worktree() {
         .remove_after(&child, Meanwhile::Commit(checkout.clone()))
         .await
         .expect_err("an unmerged commit");
-    assert!(error.contains("has commits your checkout does not contain"), "{error}");
+    assert!(
+        error.contains("has commits your checkout does not contain"),
+        "{error}"
+    );
     assert!(checkout.join("late.md").exists());
-    assert_eq!(fixture.root(&child).await.availability, WorkingRootAvailability::Available);
+    assert_eq!(
+        fixture.root(&child).await.availability,
+        WorkingRootAvailability::Available
+    );
     assert_eq!(recovery_refs(&fixture.primary), "");
 
-    let branch = fixture.root(&child).await.worktree.expect("a worktree").branch;
+    let branch = fixture
+        .root(&child)
+        .await
+        .worktree
+        .expect("a worktree")
+        .branch;
     git_in(&fixture.primary, &["merge", "-q", "--ff-only", &branch]);
     fixture.remove(&child).await.expect("removes once merged");
     assert!(!checkout.exists());
@@ -12948,7 +13058,10 @@ async fn a_late_change_keeps_the_childs_worktree() {
 }
 
 fn recovery_refs(repo: &Path) -> String {
-    git_in(repo, &["for-each-ref", "--format=%(refname)", "refs/ottam/removed/"])
+    git_in(
+        repo,
+        &["for-each-ref", "--format=%(refname)", "refs/ottam/removed/"],
+    )
 }
 
 /// A refused removal writes nothing to Git, even where a user's removal
@@ -12961,7 +13074,10 @@ async fn a_refused_removal_writes_no_recovery_ref() {
     git_in(&checkout, &["checkout", "-q", "--detach"]);
     commit_file(&checkout, "notes.md", "on no branch\n");
     let commit = git_in(&checkout, &["rev-parse", "HEAD"]);
-    git_in(&fixture.harness.root, &["checkout", "-q", "--detach", &commit]);
+    git_in(
+        &fixture.harness.root,
+        &["checkout", "-q", "--detach", &commit],
+    );
 
     let error = fixture
         .remove_after(&child, Meanwhile::Write(checkout.join("late.md")))
@@ -12999,15 +13115,24 @@ async fn a_worktree_whose_project_left_is_not_called_removed() {
     let unavailable = "is unavailable because its project is no longer in this workspace";
 
     let error = fixture.remove(&child).await.expect_err("nothing to remove");
-    assert!(error.contains(unavailable) && error.contains("nothing was removed"), "{error}");
+    assert!(
+        error.contains(unavailable) && error.contains("nothing was removed"),
+        "{error}"
+    );
     assert!(checkout.exists());
     let error = fixture
         .message_child(&child, "Anything else?")
         .await
         .expect_err("cannot run");
-    assert!(error.contains("cannot work now") && error.contains(unavailable), "{error}");
+    assert!(
+        error.contains("cannot work now") && error.contains(unavailable),
+        "{error}"
+    );
     let listed = fixture.listed_worktrees().await;
-    assert!(listed.contains(unavailable) && !listed.contains("was removed"), "{listed}");
+    assert!(
+        listed.contains(unavailable) && !listed.contains("was removed"),
+        "{listed}"
+    );
     fixture.harness.bridge.shutdown().await;
 }
 
@@ -13017,9 +13142,18 @@ async fn a_worktree_whose_project_left_is_not_called_removed() {
 async fn deleting_a_parent_releases_each_worktree_once() {
     let fixture = worktree_delegation(ParentAt::Worktree).await;
     let harness = &fixture.harness;
-    fixture.delegate("Look around", false).await.expect("delegates");
-    fixture.delegate("Write notes", true).await.expect("delegates");
-    fixture.delegate("Write more", true).await.expect("delegates");
+    fixture
+        .delegate("Look around", false)
+        .await
+        .expect("delegates");
+    fixture
+        .delegate("Write notes", true)
+        .await
+        .expect("delegates");
+    fixture
+        .delegate("Write more", true)
+        .await
+        .expect("delegates");
     let children = harness.child_ids().await;
     for child in &children {
         harness.wait_for_ended_runs(child, 1).await;
