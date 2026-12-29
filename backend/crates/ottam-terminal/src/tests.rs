@@ -247,6 +247,69 @@ async fn close_all_suppresses_the_exits_it_causes() {
         .expect("close_all reaps the session")
         .expect("the observer must not be dropped");
     assert!(exits(&recorded.events()).is_empty());
+    assert_eq!(recorded.shutdowns(), 1, "the owner is told once");
+    manager.close_all().await;
+    assert_eq!(recorded.shutdowns(), 1, "a second close_all adds nothing");
+}
+
+/// A child that ignores the hangup outlives the bounded drain, and its read
+/// task keeps the events while it waits for the child's status. `close_all`
+/// must still return, and must already have told the owner to release its
+/// transport, or the owner could never finish shutting down.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_all_releases_the_transport_while_a_read_task_outlives_it() {
+    let root = tempfile::TempDir::new().expect("temp root");
+    let recorded = RecordingEvents::new();
+    let mut manager = TerminalManager::new(recorded.clone(), Handle::current());
+    let (exit_tx, mut exit_rx) = tokio::sync::oneshot::channel();
+    manager
+        .spawn_session(TerminalSpawnSpec {
+            exit_observer: Some(exit_tx),
+            ..hidden_sessions::hidden_spec(
+                root.path(),
+                &["-c", "trap '' HUP; echo $$ > pid; exec sleep 60"],
+            )
+        })
+        .await
+        .expect("session");
+    let pid_path = root.path().join("pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pid = loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_path)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok())
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "the child never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+
+    manager.close_all().await;
+
+    assert_eq!(recorded.shutdowns(), 1, "the owner releases its transport");
+    assert!(
+        exit_rx.try_recv().is_err(),
+        "the read task is still waiting on the child"
+    );
+    drop(manager);
+    assert!(
+        Arc::strong_count(&recorded) > 1,
+        "the read task still holds the events"
+    );
+    assert!(exits(&recorded.events()).is_empty());
+
+    // SAFETY: `pid` is the child this test started, still unreaped.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    tokio::time::timeout(Duration::from_secs(10), exit_rx)
+        .await
+        .expect("the read task reaps the child once it dies")
+        .expect("the observer must not be dropped");
+    assert!(
+        exits(&recorded.events()).is_empty(),
+        "an exit after shutdown is never reported"
+    );
 }
 
 /// Feeds output into a live delivery queue nobody drains: the slowest
@@ -264,6 +327,8 @@ impl TerminalEvents for StalledClient {
     fn exited(&self, exit: TerminalExitedParams) {
         self.exits.lock().expect("exits").push(exit);
     }
+
+    fn shutdown(&self) {}
 }
 
 /// A client that never reads costs only live output: the PTY runs to its own

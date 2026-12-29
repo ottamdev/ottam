@@ -145,12 +145,19 @@ discontinuous bytes into Ghostty.
 
 The read loop reaches a client only through the `TerminalEvents` interface
 Core implements (`backend/crates/ottam-terminal/src/events.rs`). Its calls
-run on the read loop, so they never block or panic: a slow client costs live
-output, not PTY reads. A session's output is reported before its exit, and
-Core's writer flushes that session's queued output and drop marker before
-writing `terminal.exited`. Only the primary connection receives terminal
-output; attached connections get the exit broadcast alone. Once shutdown
-starts, exits are suppressed.
+run on the read loop, so they never panic and never wait on I/O or on the
+client; they take only brief internal locks. A slow client costs live output,
+not PTY reads. A session's output is reported before its exit, and Core's
+writer flushes that session's surviving queued output and drop marker before
+writing `terminal.exited`. Output another session's burst evicted first is
+not waited for; the client recovers it through replay. Only the primary
+connection receives terminal output; attached connections get the exit
+broadcast alone.
+
+Once shutdown starts, exits are suppressed and Core releases its outbound
+sink, keeping only the live queue. A read task whose child ignores the hangup
+outlives the bounded drain and still holds the events, so it must not hold
+anything that keeps Core's transport open.
 
 ## Replay And Resync
 

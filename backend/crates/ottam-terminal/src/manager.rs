@@ -355,8 +355,11 @@ impl TerminalManager {
     }
 
     /// Tear down every terminal on server shutdown: kill + cancel each session,
-    /// close the event sender (so trailing exits are suppressed), then wait —
-    /// bounded — for the read tasks to finish their EOF-driven reap.
+    /// close the event sender (so trailing exits are suppressed and the owner
+    /// releases its transport through [`TerminalEvents::shutdown`]), then wait
+    /// — bounded — for the read tasks to finish their EOF-driven reap. A read
+    /// task whose child ignores the hangup outlives that wait; it holds the
+    /// events but no longer the transport.
     pub async fn close_all(&mut self) {
         let session_ids = self
             .sessions
