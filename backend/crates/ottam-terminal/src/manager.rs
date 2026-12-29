@@ -355,11 +355,14 @@ impl TerminalManager {
     }
 
     /// Tear down every terminal on server shutdown: kill + cancel each session,
-    /// close the event sender (so trailing exits are suppressed and the owner
-    /// releases its transport through [`TerminalEvents::shutdown`]), then wait
-    /// — bounded — for the read tasks to finish their EOF-driven reap. A read
-    /// task whose child ignores the hangup outlives that wait; it holds the
-    /// events but no longer the transport.
+    /// close the event sender, then wait — bounded — for the read tasks to
+    /// finish their EOF-driven reap. Closing the sender is the cutoff: an exit
+    /// offered after it is suppressed, and the owner releases its transport
+    /// through [`TerminalEvents::shutdown`]. Sessions are signalled before the
+    /// cutoff, so a child that exits at once may still report its exit first,
+    /// and an exit already handed to the owner can still flush. A read task
+    /// whose child ignores the hangup outlives the wait; it holds the events
+    /// but no longer the transport.
     pub async fn close_all(&mut self) {
         let session_ids = self
             .sessions
@@ -377,6 +380,13 @@ impl TerminalManager {
         {
             tracing::warn!("terminal read tasks did not drain before shutdown timeout");
         }
+    }
+
+    /// Every read and input task the manager started; once `close_all` has
+    /// closed it, `wait` resolves when the last one finishes.
+    #[cfg(test)]
+    pub(crate) fn read_tasks(&self) -> TaskTracker {
+        self.tasks.clone()
     }
 
     fn session(

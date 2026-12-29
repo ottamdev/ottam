@@ -154,8 +154,11 @@ not waited for; the client recovers it through replay. Only the primary
 connection receives terminal output; attached connections get the exit
 broadcast alone.
 
-Once shutdown starts, exits are suppressed and Core releases its outbound
-sink, keeping only the live queue. A read task whose child ignores the hangup
+Shutdown signals every session, then closes the event gate, which is the
+cutoff: an exit reported after it is suppressed, and Core releases its
+outbound sink, keeping only the live queue. A shell that exits before the
+cutoff may still report its exit, and an exit Core already queued can still
+flush. A read task whose child ignores the hangup
 outlives the bounded drain and still holds the events, so it must not hold
 anything that keeps Core's transport open.
 

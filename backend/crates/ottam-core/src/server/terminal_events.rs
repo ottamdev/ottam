@@ -192,12 +192,15 @@ mod tests {
         // Room for about sixteen of these frames.
         let queue = TerminalOutputQueue::new(16 * 1024);
         let (wire_write, mut wire_read) = tokio::io::duplex(1 << 20);
-        let writer = tokio::spawn(writer_task(primary_rx, queue.clone(), wire_write));
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-        }
+        let writer = writer_task(primary_rx, queue.clone(), wire_write);
+        tokio::pin!(writer);
+        let parked = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(writer.as_mut(), cx).is_pending())
+        })
+        .await;
+        assert!(parked, "the writer parks on an empty channel and queue");
 
-        // Nothing below yields, so the parked writer cannot run in between.
+        // The writer is not polled again until the router has finished.
         let events = CoreTerminalEvents::new(OutboundSink::new(frame_tx), queue);
         for sequence in 1..=5 {
             events.output(delta("session-a", sequence));
@@ -215,10 +218,7 @@ mod tests {
         // Inline, the router forwards both exits and ends without yielding.
         router_task(frame_rx, primary_tx, AttachedRegistry::default()).await;
 
-        writer
-            .await
-            .expect("the writer task")
-            .expect("the writer drains");
+        writer.await.expect("the writer drains");
         let mut bytes = Vec::new();
         wire_read
             .read_to_end(&mut bytes)
@@ -294,7 +294,13 @@ mod tests {
                 program: "/bin/sh".to_string(),
                 args: vec![
                     "-c".to_string(),
-                    "trap '' HUP; echo $$ > pid; exec sleep 60".to_string(),
+                    // Ignores the hangup until the test creates `release`
+                    // (or a minute passes): releasing through a file never
+                    // signals a PID that may have been reaped and reused.
+                    "trap '' HUP; : > started; i=0; \
+                     while [ ! -e release ] && [ \"$i\" -lt 600 ]; \
+                     do sleep 0.1; i=$((i + 1)); done"
+                        .to_string(),
                 ],
                 extra_env: Vec::new(),
                 rows: 24,
@@ -304,18 +310,12 @@ mod tests {
             })
             .await
             .expect("session");
-        let pid_path = root.path().join("pid");
+        let started = root.path().join("started");
         let deadline = Instant::now() + Duration::from_secs(10);
-        let pid = loop {
-            if let Some(pid) = std::fs::read_to_string(&pid_path)
-                .ok()
-                .and_then(|text| text.trim().parse::<i32>().ok())
-            {
-                break pid;
-            }
+        while !started.exists() {
             assert!(Instant::now() < deadline, "the child never started");
             tokio::time::sleep(Duration::from_millis(10)).await;
-        };
+        }
 
         manager.close_all().await;
         drop(manager);
@@ -329,11 +329,10 @@ mod tests {
         );
         let routed = tokio::time::timeout(Duration::from_secs(5), router).await;
 
-        // SAFETY: `pid` is the child this test started, still unreaped.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        std::fs::write(root.path().join("release"), b"").expect("release the child");
         tokio::time::timeout(Duration::from_secs(10), exit_rx)
             .await
-            .expect("the read task reaps the child once it dies")
+            .expect("the read task reaps the child once it exits")
             .expect("the observer must not be dropped");
         routed
             .expect("the router reaches EOF while the read task waits")

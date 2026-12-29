@@ -252,6 +252,23 @@ async fn close_all_suppresses_the_exits_it_causes() {
     assert_eq!(recorded.shutdowns(), 1, "a second close_all adds nothing");
 }
 
+/// Ignores the hangup and waits until the test creates `release` in its
+/// working directory, or a minute passes. The test ends it through that file
+/// rather than a signal, so it never signals a PID that may have been reaped
+/// and reused.
+#[cfg(unix)]
+const HANGUP_IGNORING_CHILD: &str = "trap '' HUP; : > started; i=0; \
+    while [ ! -e release ] && [ \"$i\" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done";
+
+#[cfg(unix)]
+async fn wait_for_file(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "the child never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// A child that ignores the hangup outlives the bounded drain, and its read
 /// task keeps the events while it waits for the child's status. `close_all`
 /// must still return, and must already have told the owner to release its
@@ -266,25 +283,12 @@ async fn close_all_releases_the_transport_while_a_read_task_outlives_it() {
     manager
         .spawn_session(TerminalSpawnSpec {
             exit_observer: Some(exit_tx),
-            ..hidden_sessions::hidden_spec(
-                root.path(),
-                &["-c", "trap '' HUP; echo $$ > pid; exec sleep 60"],
-            )
+            ..hidden_sessions::hidden_spec(root.path(), &["-c", HANGUP_IGNORING_CHILD])
         })
         .await
         .expect("session");
-    let pid_path = root.path().join("pid");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let pid = loop {
-        if let Some(pid) = std::fs::read_to_string(&pid_path)
-            .ok()
-            .and_then(|text| text.trim().parse::<i32>().ok())
-        {
-            break pid;
-        }
-        assert!(Instant::now() < deadline, "the child never started");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    wait_for_file(&root.path().join("started")).await;
+    let read_tasks = manager.read_tasks();
 
     manager.close_all().await;
 
@@ -300,12 +304,16 @@ async fn close_all_releases_the_transport_while_a_read_task_outlives_it() {
     );
     assert!(exits(&recorded.events()).is_empty());
 
-    // SAFETY: `pid` is the child this test started, still unreaped.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    std::fs::write(root.path().join("release"), b"").expect("release the child");
     tokio::time::timeout(Duration::from_secs(10), exit_rx)
         .await
-        .expect("the read task reaps the child once it dies")
+        .expect("the read task reaps the child once it exits")
         .expect("the observer must not be dropped");
+    // The observer hears the status before the exit is offered to the
+    // events, so only the finished task shows that exit was suppressed.
+    tokio::time::timeout(Duration::from_secs(10), read_tasks.wait())
+        .await
+        .expect("the read task finishes once its child is reaped");
     assert!(
         exits(&recorded.events()).is_empty(),
         "an exit after shutdown is never reported"
