@@ -95,7 +95,7 @@ delivered. A → B → A resumes A's session with no catch-up; replay is text on
 ## Agent Questions (Form Elicitation)
 
 Core advertises `elicitation.form` only and claims `elicitation/create` raw so
-AIR markers survive (`agent/acp/elicitation.rs`). A select pairs with its
+AIR markers survive (`ottam-agent/src/elicitation.rs`). A select pairs with its
 free-text companion by `_meta.jetbrains.air.customAnswer` (Claude, Codex), else
 `<key>_custom` (OpenCode, Claude) or `<key>__other` (oh-my-pi); Codex marks
 secrets `_meta.codex.isSecret`. The broker (`server/agents/permission.rs`) sets

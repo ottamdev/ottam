@@ -11,7 +11,6 @@ mod providers;
 // Keeps Core's `crate::agent::` paths while the ACP adapter still lives here.
 pub use ottam_agent::*;
 
-pub(crate) use acp::elicitation;
 pub(crate) use acp::reword_refresh_lock_failure;
 pub(crate) use acp::DEVICE_CALL_STAMP;
 pub use acp::{

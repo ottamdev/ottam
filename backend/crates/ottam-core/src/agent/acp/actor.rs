@@ -1,6 +1,5 @@
 use super::async_tasks::StopAsyncTaskRequest;
 use super::child_sessions::{ChildSessions, ChildUpdate};
-use super::elicitation;
 use super::features::{advertised_features, AcpFeature};
 use super::prompt::{AnswerUsage, PromptAnswer, PromptForUsage};
 use super::protocol::{
@@ -34,6 +33,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::v1::{ConnectionTo, Dispatch};
 use agent_client_protocol::{Agent, Handled, UntypedMessage};
+use ottam_agent::elicitation;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::PathBuf;

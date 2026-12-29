@@ -7,10 +7,10 @@
 //! with no call in flight at all (SEP-2260).
 
 use super::tokens::McpCaller;
-use crate::agent::elicitation;
 use crate::agent::{HarnessPermissionBroker, HarnessQuestionOutcome, HarnessQuestionRequest};
 use ottam_protocol::{McpServerID, WorkspaceID};
 use futures::future::BoxFuture;
+use ottam_agent::elicitation;
 use rmcp::model::{ElicitRequestParams, ElicitResult, ElicitationAction};
 use serde_json::{Map, Value};
 use std::collections::HashMap;

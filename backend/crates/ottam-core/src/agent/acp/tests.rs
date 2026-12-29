@@ -802,7 +802,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
                 ),
             ),
             Some(method @ "elicitation/create") => {
-                if let Err(refusal) = super::elicitation::parse(params) {
+                if let Err(refusal) = ottam_agent::elicitation::parse_form(params, false) {
                     panic!("core can't show a recorded form ({refusal:?}): {params}");
                 }
                 (
