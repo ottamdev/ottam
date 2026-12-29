@@ -117,4 +117,15 @@ mod keychain {
             }
         }
     }
+
+    /// Saved credentials are found again by this service name, and a locked
+    /// or refused Keychain reads the same to the user, in every version.
+    #[test]
+    fn the_service_and_a_refusal_never_change() {
+        assert_eq!(SERVICE, "dev.ottam.Ottam.mcp");
+        let error = unavailable(security_framework::base::Error::from_code(-25308));
+        assert_eq!(error.kind, "secretStoreUnavailable");
+        assert_eq!(error.message, "The Keychain refused the request (-25308)");
+        assert!(error.recoverable);
+    }
 }

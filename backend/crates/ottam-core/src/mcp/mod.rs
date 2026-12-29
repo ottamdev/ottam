@@ -33,6 +33,8 @@ pub(crate) use oauth::redirect_port;
 pub(crate) use proxy::{McpProxy, McpSessions};
 pub(crate) use runtime::{McpNotice, McpNoticeSink, McpRuntime};
 pub(crate) use secrets::default_secret_store;
+#[cfg(test)]
+pub(crate) use secrets::MemorySecretStore;
 pub(crate) use service::{McpService, SessionGrant};
 #[cfg(test)]
 pub(crate) use tokens::{BoundSession, McpCaller};

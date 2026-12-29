@@ -140,3 +140,6 @@ pub(super) async fn handle_mcp_request(
     };
     result.unwrap_or_else(|error| core_error_response(id, -32000, error))
 }
+
+#[cfg(test)]
+mod tests;

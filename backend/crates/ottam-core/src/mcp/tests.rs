@@ -694,6 +694,27 @@ mod config {
     }
 
     #[tokio::test]
+    async fn a_secret_gone_from_the_store_is_named() {
+        let (_home, servers, secrets) = servers();
+        let added = servers
+            .add(remote(vec![header("X-Api-Key", Some("k1"), true)]))
+            .await
+            .expect("adds");
+        secrets
+            .delete(&format!("{}/header/X-Api-Key", added.server_id.0))
+            .expect("deletes");
+        let Err(error) = servers.resolve(&added.server_id).await else {
+            panic!("the secret is gone");
+        };
+        assert_eq!(error.kind, "mcpSecretMissing");
+        assert_eq!(
+            error.message,
+            "X-Api-Key has no stored value; enter it again"
+        );
+        assert!(!error.recoverable);
+    }
+
+    #[tokio::test]
     async fn invalid_configs_are_refused_before_anything_is_stored() {
         let (_home, servers, _secrets) = servers();
         let cases = [
@@ -1104,12 +1125,15 @@ mod runtime {
         harness.runtime.shutdown().await;
         assert!(!alive(pid), "the server is reaped before shutdown returns");
         eventually(|| (!alive(child)).then_some(())).await;
-        harness
+        let refused = harness
             .runtime
             .acquire(&server, &workspace)
             .await
             .err()
             .expect("no leases after quitting");
+        assert_eq!(refused.kind, "coreShuttingDown");
+        assert_eq!(refused.message, "core is shutting down");
+        assert!(!refused.recoverable);
     }
 
     #[tokio::test]
@@ -3465,8 +3489,18 @@ mod proxied {
                 .await
                 .expect_err("needs a client ID");
             assert_eq!(error.kind, "mcpClientIDRequired");
+            assert!(error.recoverable);
+            let redirect = error
+                .message
+                .strip_prefix(
+                    "This server needs Ottam registered by hand. Register an app with the \
+                     redirect URI http://127.0.0.1:",
+                )
+                .expect("names the redirect URI");
             assert!(
-                error.message.contains("/oauth/callback"),
+                redirect.ends_with(
+                    "/oauth/callback, then sign in with the client ID it gives you."
+                ),
                 "{}",
                 error.message
             );
@@ -3595,7 +3629,11 @@ mod proxied {
                 .await
                 .expect_err("not a web page");
             assert_eq!(error.kind, "mcpSignInUnavailable");
-            assert!(error.message.contains("web page"), "{}", error.message);
+            assert_eq!(
+                error.message,
+                "The server's sign-in page is not a web page Ottam can open"
+            );
+            assert!(error.recoverable);
             harness.finish().await;
         }
 
@@ -3639,6 +3677,8 @@ mod proxied {
                 .expect("joins")
                 .expect_err("cancelled");
             assert_eq!(error.kind, "mcpSignInCancelled");
+            assert_eq!(error.message, "The sign-in was cancelled");
+            assert!(error.recoverable);
             let (outcome, _) = harness.notice(finished(&server)).await;
             assert_eq!(outcome, McpSignInOutcome::Cancelled);
             held.abort();
