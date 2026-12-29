@@ -1141,7 +1141,8 @@ mod tests {
 
     #[test]
     fn versioned_roots_pick_the_highest_version_numerically() {
-        let root = std::env::temp_dir().join(format!("ottam-node-resolver-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("ottam-node-resolver-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for version in ["v9.11.2", "v20.3.1", "v18.0.0"] {
             std::fs::create_dir_all(root.join(version).join("bin")).expect("create version dir");

@@ -258,9 +258,7 @@ impl AgentServer {
             Ok(path) => path,
             Err(error) => return core_error_response(request.id, -32000, error),
         };
-        if let Err(error) =
-            super::worktrees::refuse_managed_project_path(self.database.home(), &canonical_path)
-        {
+        if let Err(error) = super::worktrees::refuse_managed_project_path(self.database.home(), &canonical_path) {
             return core_error_response(request.id, -32000, error);
         }
         let display_name = Path::new(&canonical_path)

@@ -264,7 +264,9 @@ fn stamp_background(tool: &mut TranscriptTool, payload: &Value) {
 /// Settles a question still pending as not answered. `true` when it was.
 fn settle_question(tool: &mut TranscriptTool) -> bool {
     match tool.question.as_mut() {
-        Some(question) if question.state == ottam_protocol::TranscriptQuestionState::Pending => {
+        Some(question)
+            if question.state == ottam_protocol::TranscriptQuestionState::Pending =>
+        {
             question.state = ottam_protocol::TranscriptQuestionState::NotAnswered;
             true
         }

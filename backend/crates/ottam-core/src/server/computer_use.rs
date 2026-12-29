@@ -71,13 +71,9 @@ fn has_prefix(bundle_id: &str, prefix: &str) -> bool {
 /// Terminal, iTerm2, Ghostty and Warp: text typed into a terminal is a
 /// shell command the harness never saw, so they start denied.
 fn is_default_denied(bundle_id: &str) -> bool {
-    [
-        "com.apple.Terminal",
-        "com.googlecode.iterm2",
-        "com.mitchellh.ghostty",
-    ]
-    .iter()
-    .any(|terminal| bundle_id.eq_ignore_ascii_case(terminal))
+    ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty"]
+        .iter()
+        .any(|terminal| bundle_id.eq_ignore_ascii_case(terminal))
         || has_prefix(bundle_id, "dev.warp.Warp")
 }
 
@@ -484,7 +480,8 @@ impl AgentServer {
         &mut self,
         request: ProtocolRequest<Value>,
     ) -> Value {
-        let params = match decode_params::<ComputerUseSetParams>(&request, InvalidParamsLog::Warn) {
+        let params = match decode_params::<ComputerUseSetParams>(&request, InvalidParamsLog::Warn)
+        {
             Ok(params) => params,
             Err(response) => return response,
         };
@@ -500,11 +497,7 @@ impl AgentServer {
             .run("computerUse.set", move |connection| {
                 recorded_transaction(connection, "computerUse.set", |connection| {
                     CoreSettingsRepository::set_bool(connection, ENABLED, enabled)?;
-                    CoreSettingsRepository::set_bool(
-                        connection,
-                        SHOW_AGENT_CURSOR,
-                        show_agent_cursor,
-                    )
+                    CoreSettingsRepository::set_bool(connection, SHOW_AGENT_CURSOR, show_agent_cursor)
                 })
             })
             .await;
@@ -566,25 +559,16 @@ mod tests {
             .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
             .unwrap();
         assert!(routes.has_changed().unwrap());
-        assert_eq!(
-            *routes.borrow_and_update(),
-            route(true, Some("/tmp/cu.sock"))
-        );
+        assert_eq!(*routes.borrow_and_update(), route(true, Some("/tmp/cu.sock")));
         daemon
             .report(ConnectionId::Primary, params(Some("/tmp/cu.sock")))
             .unwrap();
         let mut regranted = params(Some("/tmp/cu.sock"));
         regranted.driver_version = Some("0.70.8".to_owned());
-        assert!(daemon
-            .report(ConnectionId::Primary, regranted)
-            .unwrap()
-            .is_some());
+        assert!(daemon.report(ConnectionId::Primary, regranted).unwrap().is_some());
         assert!(daemon.apply(true, false).is_some());
         assert!(daemon
-            .put_app_rule(
-                "com.example.app".to_owned(),
-                Some((ComputerUseAppRuleKind::Allow, 1))
-            )
+            .put_app_rule("com.example.app".to_owned(), Some((ComputerUseAppRuleKind::Allow, 1)))
             .is_some());
         assert!(!routes.has_changed().unwrap());
         daemon.report(ConnectionId::Primary, params(None)).unwrap();
@@ -600,10 +584,7 @@ mod tests {
             .unwrap();
         assert_eq!(*routes.borrow_and_update(), route(false, None));
         daemon.apply(true, true);
-        assert_eq!(
-            *routes.borrow_and_update(),
-            route(true, Some("/tmp/cu.sock"))
-        );
+        assert_eq!(*routes.borrow_and_update(), route(true, Some("/tmp/cu.sock")));
         daemon.apply(false, true);
         assert_eq!(*routes.borrow_and_update(), route(false, None));
     }

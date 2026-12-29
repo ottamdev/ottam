@@ -518,7 +518,9 @@ fn unexpanded(transport: &McpServerTransport) -> Vec<String> {
     parts
         .into_iter()
         .map(|part| {
-            format!("{part} uses ${{…}}, which Ottam does not expand; replace it with the value")
+            format!(
+                "{part} uses ${{…}}, which Ottam does not expand; replace it with the value"
+            )
         })
         .collect()
 }

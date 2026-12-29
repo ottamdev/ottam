@@ -606,11 +606,7 @@ impl HarnessAdapter for AcpHarnessAdapter {
         }))
     }
 
-    fn apply_model(
-        &self,
-        session_id: HarnessSessionId,
-        switch: ModelSwitch,
-    ) -> HarnessFuture<'_, ()> {
+    fn apply_model(&self, session_id: HarnessSessionId, switch: ModelSwitch) -> HarnessFuture<'_, ()> {
         Box::pin(self.request(|reply| AdapterCommand::ApplyModel {
             session_id,
             switch,

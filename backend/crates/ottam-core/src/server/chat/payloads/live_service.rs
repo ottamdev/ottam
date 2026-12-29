@@ -691,9 +691,10 @@ impl PayloadService {
             };
         let database = self.database.clone();
         let after = *cursor;
-        let Ok(Ok(candidates)) =
-            tokio::task::spawn_blocking(move || database.payload_maintenance()?.candidates(after))
-                .await
+        let Ok(Ok(candidates)) = tokio::task::spawn_blocking(move || {
+            database.payload_maintenance()?.candidates(after)
+        })
+        .await
         else {
             return true;
         };

@@ -2929,9 +2929,7 @@ mod tests {
             fn shutdown(&self) -> HarnessFuture<'_, ()> {
                 let busy = self
                     .refresh_busy
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                        left.checked_sub(1)
-                    })
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
                     .is_ok();
                 if busy {
                     return Box::pin(std::future::ready(Err(HarnessError::new(
@@ -2976,10 +2974,7 @@ mod tests {
             fn delete_session(&self, session_id: HarnessSessionId) -> HarnessFuture<'_, ()> {
                 self.log.lock().unwrap().deleted.push(session_id.0);
                 Box::pin(std::future::ready(if self.fail_delete {
-                    Err(HarnessError::new(
-                        HarnessErrorKind::Internal,
-                        "delete refused",
-                    ))
+                    Err(HarnessError::new(HarnessErrorKind::Internal, "delete refused"))
                 } else {
                     Ok(())
                 }))
@@ -3397,11 +3392,7 @@ mod tests {
                 .await
                 .expect_err("the session failure surfaces");
 
-            assert!(
-                error.message.contains("network unreachable"),
-                "{}",
-                error.message
-            );
+            assert!(error.message.contains("network unreachable"), "{}", error.message);
             assert_eq!(catalog.models_for(&id), vec![option("cached")]);
         }
 
@@ -3517,11 +3508,13 @@ mod tests {
             let factory = Arc::new(FakeProbeFactory::with_models(vec![option("sonnet")]));
             let registry = registry(factory.clone());
             let id = publish_existing(&registry, home.path());
-            let result =
-                tokio::time::timeout(Duration::from_secs(2), catalog_probe::probe(&registry, &id))
-                    .await
-                    .expect("the probe settles while the lock is held")
-                    .unwrap();
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                catalog_probe::probe(&registry, &id),
+            )
+            .await
+            .expect("the probe settles while the lock is held")
+            .unwrap();
             assert_eq!(result.models, vec![option("sonnet")]);
             tokio::time::sleep(Duration::from_millis(250)).await;
             assert_eq!(factory.shutdowns.load(Ordering::SeqCst), 0);
@@ -3565,15 +3558,8 @@ mod tests {
             let registry = registry(factory.clone());
             let id = publish_existing(&registry, home.path());
             catalog_probe::probe(&registry, &id).await.unwrap();
-            let refused = catalog_probe::probe(&registry, &id)
-                .await
-                .err()
-                .expect("refused");
-            assert!(
-                refused.message.contains("still stopping"),
-                "{}",
-                refused.message
-            );
+            let refused = catalog_probe::probe(&registry, &id).await.err().expect("refused");
+            assert!(refused.message.contains("still stopping"), "{}", refused.message);
             assert_eq!(factory.created.load(Ordering::SeqCst), 1);
             std::fs::remove_dir(&lock).unwrap();
             tokio::time::timeout(Duration::from_secs(2), async {

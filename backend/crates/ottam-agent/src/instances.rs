@@ -1,7 +1,8 @@
 use crate::{
     AdapterPackage, AgentDefinition, AgentId, AgentLaunchSpec, AgentPresentation, ChildSessionTags,
     ClientPlugin, FormSkip, HomeArgument, HomeSetting, HomeVariable, LaunchConfig, McpConnections,
-    SignInProof, SubagentMessageTools, TerminalLoginReveal,
+    SignInProof,
+    SubagentMessageTools, TerminalLoginReveal,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

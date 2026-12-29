@@ -199,7 +199,11 @@ impl AgentServer {
                     let _changes = registry.lock_instance_changes().await;
                     match database
                         .run("agent.rename", move |connection| {
-                            instance_records::rename(connection, &params.agent_id.0, &params.label)
+                            instance_records::rename(
+                                connection,
+                                &params.agent_id.0,
+                                &params.label,
+                            )
                         })
                         .await
                     {
@@ -363,11 +367,7 @@ async fn add_cli_setup(
     let home = match tokio::task::spawn_blocking(move || detect_existing_setup(&detect)).await {
         Ok(Ok(setup)) if setup.summary.available => setup.layout,
         Ok(Ok(_)) => {
-            return error_response(
-                request_id,
-                -32000,
-                "Your CLI setup is missing or unreadable.",
-            )
+            return error_response(request_id, -32000, "Your CLI setup is missing or unreadable.")
         }
         Ok(Err(error)) => return super::wire::harness_error_response(request_id, error),
         Err(_) => return error_response(request_id, -32000, "Setup detection failed"),

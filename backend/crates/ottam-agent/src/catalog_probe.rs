@@ -271,7 +271,8 @@ async fn delete_probe_session(
     agent_id: &AgentId,
     session: HarnessSessionId,
 ) {
-    let error = match tokio::time::timeout(CLEANUP_TIMEOUT, adapter.delete_session(session)).await {
+    let error = match tokio::time::timeout(CLEANUP_TIMEOUT, adapter.delete_session(session)).await
+    {
         Ok(Ok(())) => return,
         Ok(Err(error)) => error.to_string(),
         Err(_) => "session/delete timed out".to_string(),
@@ -443,9 +444,7 @@ mod tests {
         let cleanups = shipped_cleanups();
         assert_eq!(cleanups.get("codex"), Some(&ProbeCleanup::Nothing));
         assert_eq!(
-            cleanups
-                .get("claude")
-                .and_then(|cleanup| cleanup.session_meta()),
+            cleanups.get("claude").and_then(|cleanup| cleanup.session_meta()),
             Some(serde_json::Map::from_iter([(
                 "claudeCode".to_string(),
                 serde_json::json!({"options": {"persistSession": false}}),

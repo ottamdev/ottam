@@ -606,7 +606,9 @@ fn refused_before_queueing(error: &agent_client_protocol::Error) -> bool {
 /// Ottam's message on a blocked-refresh failure the adapter publishes
 /// outside a turn: one with no active turn to attach to, or one restored with
 /// its session.
-pub(crate) fn reword_refresh_lock_failure(signal: &mut ottam_protocol::ConversationSessionSignal) {
+pub(crate) fn reword_refresh_lock_failure(
+    signal: &mut ottam_protocol::ConversationSessionSignal,
+) {
     if let Some(failure) = signal
         .failure
         .as_mut()
@@ -652,8 +654,7 @@ pub(super) fn map_acp_error(error: &agent_client_protocol::Error) -> HarnessErro
             sanitize_error_message(&error.message),
         );
     }
-    let kind = if error.code == ErrorCode::AUTH_REQUIRED || adapter_error_kind_requires_auth(error)
-    {
+    let kind = if error.code == ErrorCode::AUTH_REQUIRED || adapter_error_kind_requires_auth(error) {
         HarnessErrorKind::AuthRequired
     } else {
         HarnessErrorKind::Protocol
@@ -1162,10 +1163,7 @@ mod tests {
         let mapped = map_prompt_execution_error(&error);
         assert_eq!(mapped.kind, HarnessErrorKind::AuthRefreshBusy);
         assert_eq!(mapped.message, REFRESH_LOCK_MESSAGE);
-        assert!(
-            mapped.terminal_signal.is_none(),
-            "the CLI's text is not the last report"
-        );
+        assert!(mapped.terminal_signal.is_none(), "the CLI's text is not the last report");
         // The report came after the agent took the prompt: once the model has
         // run, tools may have too, so the prompt must not go out again.
         assert_eq!(mapped.delivery, crate::agent::Delivery::Uncertain);
@@ -1232,10 +1230,7 @@ mod tests {
         error.data = Some(serde_json::json!({ "errorKind": 7 }));
         assert_eq!(map_acp_error(&error).kind, HarnessErrorKind::Protocol);
         assert_eq!(
-            map_acp_error(&agent_client_protocol::Error::from(
-                ErrorCode::AUTH_REQUIRED
-            ))
-            .kind,
+            map_acp_error(&agent_client_protocol::Error::from(ErrorCode::AUTH_REQUIRED)).kind,
             HarnessErrorKind::AuthRequired
         );
     }

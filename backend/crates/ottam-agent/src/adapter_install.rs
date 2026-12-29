@@ -1220,9 +1220,7 @@ mod tests {
         installs.commit_publish(published).expect("commit");
 
         let recovered = ManagedAdapterInstalls::at(directory.path().to_path_buf());
-        assert!(recovered
-            .installed_entrypoint("claude", &package())
-            .is_some());
+        assert!(recovered.installed_entrypoint("claude", &package()).is_some());
         let leftovers: Vec<_> = std::fs::read_dir(recovered.adapter_root("claude"))
             .expect("adapter root")
             .flatten()

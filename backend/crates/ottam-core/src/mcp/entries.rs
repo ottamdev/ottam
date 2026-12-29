@@ -574,13 +574,7 @@ mod tests {
                 "docs":{"serverUrl":"https://docs.example.com/mcp/"},
                 "off":{"command":"o","disabled":true}}}"#,
         );
-        let native = native_servers(
-            "agy",
-            home.path(),
-            &BTreeMap::new(),
-            home.path(),
-            Path::new("/w"),
-        );
+        let native = native_servers("agy", home.path(), &BTreeMap::new(), home.path(), Path::new("/w"));
         assert!(native.has(&local("repo", "uvx", &["mcp-git"])));
         assert!(native.has(&remote("site", "https://docs.example.com/mcp")));
         assert!(!native.has(&local("off", "o", &[])));

@@ -88,14 +88,12 @@ pub fn detect(harness: &str) -> Result<DetectedSetup, HarnessError> {
         let value = (fields[index * 2] == b"set")
             .then(|| String::from_utf8_lossy(fields[index * 2 + 1]).into_owned());
         match value.as_deref() {
-            Some("") => {
-                return Err(HarnessError::new(
-                    HarnessErrorKind::Internal,
-                    format!(
+            Some("") => return Err(HarnessError::new(
+                HarnessErrorKind::Internal,
+                format!(
                     "{variable} is empty. Unset it or use an absolute path in your login shell."
                 ),
-                ))
-            }
+            )),
             // OpenCode resolves a relative database against its data home.
             Some(value) if !Path::new(value).is_absolute() && *variable != "OPENCODE_DB" => {
                 return Err(HarnessError::new(
@@ -319,8 +317,13 @@ fn inspect_omp(setup: super::ExistingSetup, path: &Path) -> AgentDetectedSetup {
 /// agy's Google sign-in: service `gemini`, account `antigravity`. Without
 /// `-g` or `-w`, `security` reads only the item's attributes, which raises no
 /// access prompt.
-const AGY_KEYCHAIN_QUERY: [&str; 5] =
-    ["find-generic-password", "-s", "gemini", "-a", "antigravity"];
+const AGY_KEYCHAIN_QUERY: [&str; 5] = [
+    "find-generic-password",
+    "-s",
+    "gemini",
+    "-a",
+    "antigravity",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeychainItem {
@@ -742,10 +745,7 @@ mod tests {
         // A Keychain that couldn't be checked is not a missing sign-in.
         let unknown = inspect_agy(setup, &home, KeychainItem::Unknown);
         assert!(!unknown.available);
-        assert!(unknown
-            .detail
-            .unwrap()
-            .contains("couldn't check the Keychain"));
+        assert!(unknown.detail.unwrap().contains("couldn't check the Keychain"));
 
         let signed_in = inspect_agy(setup, &home, found);
         assert!(signed_in.available);

@@ -10,9 +10,9 @@ use crate::core_error::CoreError;
 use crate::server::outbound::OutboundSink;
 use ottam_protocol::{
     AgentAdapterInstallState, AgentAdapterPackage, AgentInstallEventParams, AgentRuntimeSource,
-    AgentRuntimeStatus, AgentUpdateState, AgentUpdateStatus, EngineChangedParams, EngineID,
-    ProtocolNotification, RuntimeInstallEventParams, METHOD_AGENT_INSTALL_EVENT,
-    METHOD_AGENT_PLAN_USAGE_CHANGED, METHOD_ENGINE_CHANGED, METHOD_RUNTIME_INSTALL_EVENT,
+    AgentRuntimeStatus, AgentUpdateState, AgentUpdateStatus, EngineChangedParams, EngineID, ProtocolNotification,
+    RuntimeInstallEventParams, METHOD_AGENT_INSTALL_EVENT, METHOD_AGENT_PLAN_USAGE_CHANGED,
+    METHOD_ENGINE_CHANGED, METHOD_RUNTIME_INSTALL_EVENT,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -576,16 +576,10 @@ mod runtime_probe_tests {
 
         let engines = sweep.probe_all().await.unwrap();
         assert_eq!(
-            engines
-                .iter()
-                .map(|row| row.1 .0.as_str())
-                .collect::<Vec<_>>(),
+            engines.iter().map(|row| row.1 .0.as_str()).collect::<Vec<_>>(),
             ["claude.work"]
         );
-        assert_eq!(
-            probe.0.lock().unwrap().keys().collect::<Vec<_>>(),
-            ["claude"]
-        );
+        assert_eq!(probe.0.lock().unwrap().keys().collect::<Vec<_>>(), ["claude"]);
 
         let (harnesses, agents) = sweep.probe_catalog().await.unwrap();
         assert_eq!(agents.len(), 1);
@@ -600,9 +594,7 @@ mod runtime_probe_tests {
                 .map(|template| template.harness_id())
                 .collect::<Vec<_>>()
         );
-        assert!(harnesses
-            .iter()
-            .any(|(template, _)| template.harness_id() == "agy"));
+        assert!(harnesses.iter().any(|(template, _)| template.harness_id() == "agy"));
         assert!(harnesses
             .iter()
             .filter(|(template, _)| !template.runs_binary())

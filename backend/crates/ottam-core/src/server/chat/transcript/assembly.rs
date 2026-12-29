@@ -179,7 +179,8 @@ impl TranscriptAssembler<'_> {
                 } else {
                     (
                         self.new_row(
-                            if payload.get("_ottamImage").and_then(Value::as_bool) == Some(true) {
+                            if payload.get("_ottamImage").and_then(Value::as_bool) == Some(true)
+                            {
                                 "image"
                             } else {
                                 "tool"

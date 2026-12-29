@@ -4,13 +4,14 @@ use super::elicitation;
 use super::features::{advertised_features, AcpFeature};
 use super::prompt::{AnswerUsage, PromptAnswer, PromptForUsage};
 use super::protocol::{
-    build_transport, decode_session_update, harness_to_acp_error, initialize_request,
-    map_acp_error, map_prompt_execution_error, normalize_auth_method, prompt_content_blocks,
+    build_transport, decode_session_update, harness_to_acp_error, initialize_request, map_acp_error,
+    map_prompt_execution_error, normalize_auth_method, prompt_content_blocks,
     sanitize_error_message, to_json, validate_permission_outcome, CLIENT_NAME,
 };
 use super::session_config::{
     apply_live_mode, apply_live_model, apply_restored_mode, apply_session_config,
-    extract_session_selects, model_option, ConfigSelect, SessionConfigSetter, SessionSelects,
+    extract_session_selects,
+    model_option, ConfigSelect, SessionConfigSetter, SessionSelects,
 };
 use super::steering::{map_steer_error, steering_capability, SteerOutcome, SteerRequest};
 use super::subagent_sessions::SubagentSessions;
@@ -430,11 +431,7 @@ impl SharedState {
             );
     }
 
-    fn update_session(
-        &self,
-        session_id: &HarnessSessionId,
-        update: impl FnOnce(&mut HarnessSessionSummary),
-    ) {
+    fn update_session(&self, session_id: &HarnessSessionId, update: impl FnOnce(&mut HarnessSessionSummary)) {
         if let Some(session) = self
             .sessions
             .lock()
@@ -1101,7 +1098,8 @@ type ObservedPromptFuture<'a> = Pin<Box<dyn Future<Output = ObservedPromptResult
 /// response. Whatever it publishes is therefore ordered ahead of the agent's
 /// later updates.
 pub(super) type PromptSettledHook = Box<
-    dyn FnOnce(Option<&ottam_protocol::ConversationSessionSignal>, Option<HarnessTurnUsage>) + Send,
+    dyn FnOnce(Option<&ottam_protocol::ConversationSessionSignal>, Option<HarnessTurnUsage>)
+        + Send,
 >;
 
 pub(super) type CommandLoadSessionResponse = Option<Vec<SessionConfigOption>>;
@@ -1937,14 +1935,7 @@ async fn apply_model(
         .unwrap_or_default();
     let Ok(applied) = tokio::time::timeout(
         APPLY_MODE_TIMEOUT,
-        apply_live_model(
-            connection,
-            session_id,
-            selects,
-            model.as_deref(),
-            level.as_deref(),
-            switch,
-        ),
+        apply_live_model(connection, session_id, selects, model.as_deref(), level.as_deref(), switch),
     )
     .await
     else {

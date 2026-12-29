@@ -1285,11 +1285,7 @@ impl ChatService {
 mod confirmed_selection_tests {
     use super::ConfirmedSelection;
 
-    fn selection(
-        mode: Option<&str>,
-        model: Option<&str>,
-        level: Option<&str>,
-    ) -> ConfirmedSelection {
+    fn selection(mode: Option<&str>, model: Option<&str>, level: Option<&str>) -> ConfirmedSelection {
         ConfirmedSelection {
             mode_id: mode.map(str::to_string),
             model_id: model.map(str::to_string),

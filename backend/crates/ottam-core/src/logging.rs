@@ -163,8 +163,7 @@ fn resolve_log_dir() -> Result<PathBuf, String> {
     if let Some(configured) = non_empty_env("OTTAM_LOG_DIR") {
         return Ok(PathBuf::from(configured));
     }
-    let home =
-        crate::home::ottam_home().map_err(|_| crate::home::HomeUnset::MESSAGE.to_string())?;
+    let home = crate::home::ottam_home().map_err(|_| crate::home::HomeUnset::MESSAGE.to_string())?;
     Ok(home.join("logs"))
 }
 

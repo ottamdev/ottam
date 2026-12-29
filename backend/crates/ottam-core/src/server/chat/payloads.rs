@@ -107,8 +107,7 @@ pub(in crate::server::chat) fn is_file_change(
     if device || name.is_some_and(|name| name.starts_with("mcp__")) {
         return false;
     }
-    let label =
-        format!("{} {}", kind.unwrap_or_default(), title.unwrap_or_default()).to_lowercase();
+    let label = format!("{} {}", kind.unwrap_or_default(), title.unwrap_or_default()).to_lowercase();
     ["write", "edit", "patch"].iter().any(|s| label.contains(s))
         || ["oldText", "newText", "old_string", "new_string", "patch"]
             .iter()

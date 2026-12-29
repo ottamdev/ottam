@@ -89,9 +89,7 @@ impl AgentServer {
             Ok(root) => root,
             Err(error) => return core_error_response(request.id, -32000, error),
         };
-        if let Err(error) =
-            super::worktrees::refuse_managed_project_path(self.database.home(), &canonical_root)
-        {
+        if let Err(error) = super::worktrees::refuse_managed_project_path(self.database.home(), &canonical_root) {
             return core_error_response(request.id, -32000, error);
         }
         let display_name = Path::new(&canonical_root)
@@ -228,11 +226,7 @@ impl AgentServer {
             }
             Err(error) => {
                 tracing::warn!(error = %error, method, "git request failed to resolve source");
-                Err(core_error_response(
-                    request_id.clone(),
-                    -32000,
-                    error.into(),
-                ))
+                Err(core_error_response(request_id.clone(), -32000, error.into()))
             }
         }
     }
@@ -373,11 +367,7 @@ impl AgentServer {
         };
 
         let repo_path = match self
-            .resolve_git_source_root(
-                &request.id,
-                &params.project_source_id,
-                METHOD_GIT_DIFF_SNAPSHOT,
-            )
+            .resolve_git_source_root(&request.id, &params.project_source_id, METHOD_GIT_DIFF_SNAPSHOT)
             .await
         {
             Ok(path) => path,
@@ -726,15 +716,20 @@ impl AgentServer {
                     released_worktrees = released.len(),
                     "conversation deleted"
                 );
-                self.finish_worktree_release(origin, request.id, released, move |id, worktrees| {
-                    success_response(
-                        id,
-                        ConversationDeleteResult {
-                            worktrees,
-                            ..result
-                        },
-                    )
-                })
+                self.finish_worktree_release(
+                    origin,
+                    request.id,
+                    released,
+                    move |id, worktrees| {
+                        success_response(
+                            id,
+                            ConversationDeleteResult {
+                                worktrees,
+                                ..result
+                            },
+                        )
+                    },
+                )
             }
             Err(error) => Some(core_error_response(request.id, -32000, error)),
         }

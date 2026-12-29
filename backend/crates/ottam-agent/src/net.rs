@@ -506,10 +506,7 @@ mod tests {
 
         let error = client
             .download(
-                DownloadRequest::new(
-                    format!("http://{address}/artifact"),
-                    directory.path().join("a"),
-                ),
+                DownloadRequest::new(format!("http://{address}/artifact"), directory.path().join("a")),
                 &CancellationToken::new(),
                 |_| {},
             )

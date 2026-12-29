@@ -12,9 +12,9 @@
 use super::outbound::{ConnectionId, OutboundSink};
 use super::text::excerpt;
 use ottam_protocol::{
-    AttentionChangedParams, AttentionEntry, AttentionListResult, AttentionReason, AttentionState,
-    ConversationID, ConversationRunID, ConversationRunStatus, ProtocolNotification, WorkspaceID,
-    METHOD_ATTENTION_CHANGED,
+    AttentionChangedParams, AttentionEntry, AttentionListResult, AttentionReason,
+    AttentionState, ConversationID, ConversationRunID, ConversationRunStatus, ProtocolNotification,
+    WorkspaceID, METHOD_ATTENTION_CHANGED,
 };
 use ottam_storage::models::{ConversationId, ConversationRunId, RunStatus, WorkspaceId};
 use ottam_storage::repositories::ConversationRepository;
@@ -293,10 +293,7 @@ impl Attention {
                 Some(conversation) => {
                     state.focus.insert(origin, conversation.clone());
                     state.candidates.remove(conversation);
-                    state
-                        .unseen
-                        .get(conversation)
-                        .map(|ended| ended.run_id.clone())
+                    state.unseen.get(conversation).map(|ended| ended.run_id.clone())
                 }
                 None => {
                     state.focus.remove(&origin);
@@ -304,7 +301,10 @@ impl Attention {
                 }
             }
         };
-        tracing::debug!(focused = conversation.is_some(), "attention focus changed");
+        tracing::debug!(
+            focused = conversation.is_some(),
+            "attention focus changed"
+        );
         if let (Some(run), Some(conversation)) = (seen, conversation) {
             let this = self.this.clone();
             self.spawn(async move {
@@ -355,19 +355,15 @@ impl Attention {
             let mut state = self.state();
             state.next_id += 1;
             let id = state.next_id;
-            state
-                .asks
-                .entry(conversation.clone())
-                .or_default()
-                .push(Ask {
-                    id,
-                    workspace_id: info.workspace_id,
-                    run_id: info.run_id,
-                    reason: info.reason,
-                    detail: info.detail.as_deref().and_then(clip),
-                    title: None,
-                    deferred: false,
-                });
+            state.asks.entry(conversation.clone()).or_default().push(Ask {
+                id,
+                workspace_id: info.workspace_id,
+                run_id: info.run_id,
+                reason: info.reason,
+                detail: info.detail.as_deref().and_then(clip),
+                title: None,
+                deferred: false,
+            });
             id
         };
         let this = self.this.clone();
@@ -568,8 +564,7 @@ impl Attention {
                 .get(conversation)
                 .map(|ended| ended.run_id.clone())
         };
-        self.persist(&workspace, conversation, wanted.as_ref())
-            .await;
+        self.persist(&workspace, conversation, wanted.as_ref()).await;
     }
 
     /// The conversation is gone: nothing of it is shown again.

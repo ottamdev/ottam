@@ -123,14 +123,17 @@ pub(super) async fn handle_storage_request(
     request: ottam_protocol::ProtocolRequest<serde_json::Value>,
 ) -> serde_json::Value {
     use super::responses::{core_error_response, error_response, success_response};
-    let params: ottam_protocol::StorageUpdateParams = match serde_json::from_value(request.params) {
-        Ok(params) => params,
-        Err(error) => return error_response(request.id, -32602, error.to_string()),
-    };
+    let params: ottam_protocol::StorageUpdateParams =
+        match serde_json::from_value(request.params) {
+            Ok(params) => params,
+            Err(error) => return error_response(request.id, -32602, error.to_string()),
+        };
     let clear = request.method == ottam_protocol::METHOD_STORAGE_CLEAR_CACHE;
     let update = request.method == ottam_protocol::METHOD_STORAGE_UPDATE;
     let limit = if update { params.limit_gb } else { None };
-    if update && limit.is_none_or(|gb| gb == 0 || gb > i64::MAX as u64 / 1_000_000_000) {
+    if update
+        && limit.is_none_or(|gb| gb == 0 || gb > i64::MAX as u64 / 1_000_000_000)
+    {
         return error_response(
             request.id,
             -32602,

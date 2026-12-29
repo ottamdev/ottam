@@ -17,10 +17,7 @@ use ottam_storage::Database;
 
 const SEEDS_RETIRED: &str = "agentInstances.seedsRetired";
 
-pub(in crate::server) async fn retire_unused_seeds(
-    database: &Database,
-    bridge: &AgentRuntimeBridge,
-) {
+pub(in crate::server) async fn retire_unused_seeds(database: &Database, bridge: &AgentRuntimeBridge) {
     if let Err(error) = retire(database, bridge).await {
         // Unmarked, so the next launch tries again.
         tracing::warn!(%error, "retiring unused seeded agent instances failed");
@@ -42,10 +39,7 @@ async fn retire(
     let registry = bridge.registry();
     let catalog = bridge.model_catalog();
     let candidates = database
-        .run(
-            "agent.seeds.list",
-            super::instance_records::unreferenced_seeds,
-        )
+        .run("agent.seeds.list", super::instance_records::unreferenced_seeds)
         .await?;
     let mut undetermined = false;
     for seed in candidates {
