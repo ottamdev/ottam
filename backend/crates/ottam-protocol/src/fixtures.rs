@@ -3076,7 +3076,7 @@ pub fn computer_use_daemon_changed_request_fixture() -> ComputerUseDaemonChanged
         METHOD_COMPUTER_USE_DAEMON_CHANGED,
         ComputerUseDaemonChangedParams {
             socket: Some("/Users/example/.ottam/computer-use.sock".to_string()),
-            driver_version: Some("0.70.7".to_string()),
+            driver_version: Some("0.87.0".to_string()),
             failure: None,
             grants: Some(ComputerUseGrants {
                 accessibility: ComputerUseGrant::Granted,
@@ -3108,7 +3108,7 @@ pub fn computer_use_get_response_fixture() -> ComputerUseGetResponse {
             show_agent_cursor: true,
             daemon: ComputerUseDaemonStatus::Ready,
             failure: None,
-            driver_version: Some("0.70.7".to_string()),
+            driver_version: Some("0.87.0".to_string()),
             grants: ComputerUseGrants {
                 accessibility: ComputerUseGrant::Granted,
                 screen_recording: ComputerUseGrant::NotGranted,
@@ -3161,7 +3161,7 @@ pub fn computer_use_state_changed_notification_fixture() -> ComputerUseStateChan
             show_agent_cursor: false,
             daemon: ComputerUseDaemonStatus::Failed,
             failure: Some("the daemon exited with status 1".to_string()),
-            driver_version: Some("0.70.7".to_string()),
+            driver_version: Some("0.87.0".to_string()),
             grants: ComputerUseGrants {
                 accessibility: ComputerUseGrant::Granted,
                 screen_recording: ComputerUseGrant::Granted,
@@ -3216,7 +3216,7 @@ pub fn computer_use_set_app_rule_response_fixture() -> ComputerUseSetAppRuleResp
             show_agent_cursor: true,
             daemon: ComputerUseDaemonStatus::Ready,
             failure: None,
-            driver_version: Some("0.70.7".to_string()),
+            driver_version: Some("0.87.0".to_string()),
             grants: ComputerUseGrants {
                 accessibility: ComputerUseGrant::Granted,
                 screen_recording: ComputerUseGrant::Granted,

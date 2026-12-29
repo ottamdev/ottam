@@ -169,7 +169,7 @@ under a reserved name before it was reserved is never served and reports
 A call whose result shows the daemon lacks a macOS grant fails with that grant
 named first, and sends the app `computerUse.grantFailure`; the app re-checks
 its grants and restarts the daemon, since macOS caches TCC answers per process.
-The driver 0.70.7 often succeeds without a grant, leaving the AX error in a
+The driver can succeed without a grant, leaving the AX error in a
 snapshot's `degraded_reason` (in `run_steps`, the closing observation's), so
 core reads that field as well as a refusal's first text. It never reads other
 text or a tree, which carry what is on screen. A failed capture alone doesn't
@@ -197,13 +197,18 @@ app, whatever the harness's own permission mode
     to the pid of the result that returned it. Core forgets these ids on
     every new driver connection, because snapshot ids restart with the
     daemon.
-  - An app name maps to every running app the driver's own matching could
-    reach. It's refused when that's more than three apps, or when any match
-    has no app core can name.
+  - A browser tab command (`browser_cdp`) acts in the browser whose window
+    `get_browser_state` bound, under that browser's consent (decided
+    2026-12-28): consent to control a browser already covered navigating
+    and typing in it.
+  - A `launch_app` name maps to every installed app the driver's own
+    matching could reach, and is refused when that's more than three apps.
+    Actions take no app names: the driver acts only on a pid or an id it
+    minted.
   - The desktop (desktop scope, full-screen capture, clipboard) is a target
     of its own.
 - **Fail closed.** An unknown tool, a call naming nothing core can
-  attribute, and `run_script` and the driver's admin tools are refused,
+  attribute, and the driver's admin tools are refused,
   never relayed unasked.
 - **Order.** The installed Ottam and the app core runs in are never
   controlled, because an agent there could answer its own cards. Any other
@@ -230,13 +235,13 @@ app, whatever the harness's own permission mode
   (`computerUse.controlChanged`, `server/computer_use/control.rs`). A call
   counts from its admission until it ends, so one waiting on a card, or with
   no target, never counts.
-- The driver 0.70.7 drops MCP cancel notifications, and a `run_steps` batch
-  can run for a minute. So when a running call that acts on an app is
-  cancelled, core ends the driver's MCP process, which closes its session
-  with the daemon.
-- Every chat shares that process and the driver runs one request at a time,
-  so core sends it one at a time. Calls waiting their turn are decided again
-  and reach the next process.
+- A `run_steps` batch can run for a minute, and a cancelled call that acts
+  on an app must stop whatever the driver does with MCP's cancel
+  notification. So core ends the driver's MCP process, which closes its
+  session with the daemon.
+- Every chat shares that process, and ending it would end any call running
+  beside the cancelled one, so core sends it one call at a time. Calls
+  waiting their turn are decided again and reach the next process.
 
 ## Delegation
 

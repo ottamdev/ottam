@@ -20,10 +20,10 @@ fi
 # GitHub marks every cua-driver-rs-v* release a pre-release; a plain SemVer tag
 # is upstream's stable release (docs/architecture/README.md).
 ARTIFACT_REPO="trycua/cua"
-ARTIFACT_VERSION="0.70.7"
+ARTIFACT_VERSION="0.87.0"
 ARTIFACT_TAG="cua-driver-rs-v$ARTIFACT_VERSION"
 ARCHIVE_NAME="cua-driver-rs-$ARTIFACT_VERSION-darwin-universal-binary.tar.gz"
-ARTIFACT_SHA256="e9b27441c404d58f4dec17ed3781e96780ea690fcfd54d8967c4a3c21e0f4905"
+ARTIFACT_SHA256="e76bb4bda0a75246a23b89bf8145975d622545f9a0c79b6e00ef2eba7d34a24d"
 ENTITLEMENTS="$ROOT_DIR/app/Signing/cua-driver.entitlements"
 OUTPUT_DIR="$ROOT_DIR/app/Vendor/cua-driver"
 MARKER="$OUTPUT_DIR/.artifact_tag"

@@ -128,13 +128,13 @@ struct ComputerUseEndpointTests {
                 request.append(byte)
             }
             guard String(decoding: request, as: UTF8.self) == #"{"method":"metadata"}"# + "\n" else { return }
-            let reply = #"{"ok":true,"result":{"driver_version":"0.70.7","pid":42,"embedded":true,"host_bundle_id":"dev.ottam.Ottam","contract_version":"0.9.0"}}"# + "\n"
+            let reply = #"{"ok":true,"result":{"capability_version":"1","capture_ready":false,"capture_ready_reason":"direct_capture_consent_not_recorded","contract_version":"0.12.0","driver_version":"0.87.0","embedded":true,"host_bundle_id":"dev.ottam.Ottam","mcp_protocol_version":"2025-06-18","permissions_pending":false,"pid":42,"tools_list_schema_version":"1"}}"# + "\n"
             _ = reply.withCString { write(client, $0, strlen($0)) }
         }
         server.start()
         let metadata = try ComputerUseEndpoint.requestMetadata(path)
         #expect(metadata == ComputerUseDaemonMetadata(
-            driverVersion: "0.70.7", pid: 42, embedded: true, hostBundleID: "dev.ottam.Ottam"
+            driverVersion: "0.87.0", pid: 42, embedded: true, hostBundleID: "dev.ottam.Ottam"
         ))
     }
 
@@ -286,9 +286,9 @@ struct ComputerUseDaemonTests {
     func startsAndReports() async throws {
         let rig = Rig()
         await rig.daemon.setEnabled(true)
-        try await eventually { rig.daemon.state == .running(.init(socket: Rig.socket, pid: 1, driverVersion: "0.70.7")) }
+        try await eventually { rig.daemon.state == .running(.init(socket: Rig.socket, pid: 1, driverVersion: "0.87.0")) }
         try await eventually { await rig.reports.values == [nil, Rig.socket] }
-        #expect(await rig.reports.reports.last?.driverVersion == "0.70.7")
+        #expect(await rig.reports.reports.last?.driverVersion == "0.87.0")
         #expect(rig.host.prepared == [Rig.socket])
     }
 
@@ -503,7 +503,7 @@ struct ComputerUseDaemonTests {
         let reporter = ComputerUseDaemonReporter(retryDelay: .milliseconds(5)) { report in
             try await reports.record(report)
         }
-        reporter.setDaemon(socket: "/tmp/a.sock", driverVersion: "0.70.7", failure: nil)
+        reporter.setDaemon(socket: "/tmp/a.sock", driverVersion: "0.87.0", failure: nil)
         try await eventually { await reports.values == ["/tmp/a.sock"] }
         reporter.coreBecameReady()
         try await eventually { await reports.values == ["/tmp/a.sock", "/tmp/a.sock"] }
@@ -511,7 +511,7 @@ struct ComputerUseDaemonTests {
         reporter.setGrants(grants)
         try await eventually { await reports.reports.count == 3 }
         #expect(await reports.reports.last == ComputerUseDaemonChangedParams(
-            socket: "/tmp/a.sock", driverVersion: "0.70.7", grants: grants
+            socket: "/tmp/a.sock", driverVersion: "0.87.0", grants: grants
         ))
     }
 }
@@ -665,7 +665,7 @@ final class FakeHost: ComputerUseDaemonHost, @unchecked Sendable {
 
     func waitUntilReady(_ launch: ComputerUseDaemonLaunch, pid: Int32) async throws -> ComputerUseDaemonMetadata {
         if let readyError { throw readyError }
-        return ComputerUseDaemonMetadata(driverVersion: "0.70.7", pid: pid, embedded: true, hostBundleID: launch.hostBundleID)
+        return ComputerUseDaemonMetadata(driverVersion: "0.87.0", pid: pid, embedded: true, hostBundleID: launch.hostBundleID)
     }
 
     func removeEndpoint(_ path: String) {

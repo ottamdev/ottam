@@ -65,17 +65,6 @@ impl Lookup for Fake {
         self.learned.get(id)
     }
 
-    fn pids_for_app_name<'a>(&'a self, app: &'a str) -> BoxFuture<'a, Result<Vec<i64>, String>> {
-        let running = [(101, "Calculator", CALCULATOR), (102, "Notes", NOTES), (103, "TextEdit", TEXTEDIT), (104, "Google Chrome", CHROME), (900, "Quartz Sync", "")];
-        let wanted = app.to_lowercase();
-        let pids = running
-            .iter()
-            .filter(|(_, name, id)| name.to_lowercase().contains(&wanted) || id.eq_ignore_ascii_case(app))
-            .map(|(pid, ..)| *pid)
-            .collect();
-        Box::pin(async move { Ok(pids) })
-    }
-
     fn listed_apps(&self) -> BoxFuture<'_, Result<Vec<ListedApp>, String>> {
         Box::pin(async {
             Ok(vec![
@@ -128,11 +117,8 @@ async fn tools_that_never_ask_are_untargeted() {
     check(&[
         ("list_apps", json!({}), Want::Untargeted),
         ("list_windows", json!({"app": "Calculator"}), Want::Untargeted),
-        ("get_screen_size", json!({}), Want::Untargeted),
-        ("get_cursor_position", json!({}), Want::Untargeted),
-        ("move_cursor", json!({"x": 1, "y": 2, "target": {"kind": "window", "pid": 101, "window_id": 7001}}), Want::Untargeted),
-        ("set_agent_cursor_enabled", json!({"session": "s", "enabled": true}), Want::Untargeted),
-        ("get_guide", json!({"topic": "batching"}), Want::Untargeted),
+        ("set_agent_cursor", json!({"session": "s", "enabled": true}), Want::Untargeted),
+        ("check_permissions", json!({}), Want::Untargeted),
     ])
     .await;
 }
@@ -148,10 +134,12 @@ async fn direct_calls_resolve_their_pid_or_learned_ids() {
         // An explicit pid wins; the driver refuses another app's token.
         ("click", json!({"pid": 102, "element_token": "s0000002a:11"}), Want::Apps(&[NOTES])),
         ("type_text", json!({"element_token": "s0000002b:3", "text": "hi"}), Want::Apps(&[NOTES])),
-        ("zoom", json!({"window_id": 7001, "x1": 0, "y1": 0, "x2": 9, "y2": 9}), Want::Apps(&[CALCULATOR])),
+        // A window id alone: core learned it from Calculator's state.
+        ("hover", json!({"window_id": 7001, "x": 3, "y": 4}), Want::Apps(&[CALCULATOR])),
+        ("click", json!({"pid": 101, "window_id": 7001, "x": 1, "y": 1, "button": "right"}), Want::Apps(&[CALCULATOR])),
+        ("press_key", json!({"pid": 102, "window_id": 7002, "key": "g", "modifiers": ["cmd", "shift"]}), Want::Apps(&[NOTES])),
         ("set_value", json!({"pid": 103, "element_token": "4", "value": "x"}), Want::Apps(&[TEXTEDIT])),
         ("kill_app", json!({"pid": 102}), Want::Apps(&[NOTES])),
-        ("verify_state", json!({"pid": 101, "window_id": 7001, "expect": []}), Want::Apps(&[CALCULATOR])),
     ])
     .await;
 }
@@ -165,11 +153,14 @@ async fn calls_core_cannot_attribute_are_unresolved() {
         ("click", json!({"element_token": "11"}), Want::Unresolved),
         ("click", json!({"x": 10, "y": 20}), Want::Unresolved),
         ("press_key", json!({"key": "return"}), Want::Unresolved),
-        ("zoom", json!({"window_id": 9999, "x1": 0, "y1": 0, "x2": 9, "y2": 9}), Want::Unresolved),
+        ("hover", json!({"window_id": 9999, "x": 1, "y": 1}), Want::Unresolved),
         // A process that isn't an app.
         ("click", json!({"pid": 900, "x": 1, "y": 1}), Want::Unresolved),
+        // The driver no longer takes an app name on an action.
+        ("click", json!({"app": "Calculator", "x": 1, "y": 1}), Want::Unresolved),
         ("browser_prepare", json!({"allow_launch": true}), Want::Unresolved),
-        ("browser_click", json!({"target_id": "bt-unknown", "tab_id": "t", "ref": "r"}), Want::Unresolved),
+        ("browser_cdp", json!({"target_id": "bt-unknown", "tab_id": "t", "method": "Page.navigate"}), Want::Unresolved),
+        ("browser_cdp", json!({"tab_id": "t", "method": "Runtime.evaluate"}), Want::Unresolved),
         ("parse_visual_regions", json!({"capture_id": "unknown"}), Want::Unresolved),
     ])
     .await;
@@ -193,10 +184,13 @@ async fn the_desktop_is_a_target_of_its_own() {
 async fn browser_tools_follow_their_bound_browser() {
     check(&[
         ("get_browser_state", json!({"pid": 104, "window_id": 7004}), Want::Apps(&[CHROME])),
-        ("get_browser_state", json!({"session": "s", "target_id": "bt-1", "tab_id": "t"}), Want::Apps(&[CHROME])),
-        ("browser_navigate", json!({"target_id": "bt-1", "tab_id": "t", "url": "https://example.com"}), Want::Apps(&[CHROME])),
+        ("get_browser_state", json!({"pid": 104, "window_id": 7004, "refresh_target_id": "bt-1"}), Want::Apps(&[CHROME])),
+        (
+            "browser_cdp",
+            json!({"target_id": "bt-1", "tab_id": "t", "method": "Page.navigate", "params": {"url": "https://example.com"}}),
+            Want::Apps(&[CHROME]),
+        ),
         ("browser_prepare", json!({"pid": 104}), Want::Apps(&[CHROME])),
-        ("page", json!({"pid": 104, "window_id": 7004, "action": "get_text"}), Want::Apps(&[CHROME])),
     ])
     .await;
 }
@@ -222,34 +216,22 @@ async fn launch_app_names_resolve_like_the_driver() {
 #[tokio::test]
 async fn run_steps_names_every_app_its_steps_can_reach() {
     check(&[
-        // The driver's own example: a step names its app by name.
-        (
-            "run_steps",
-            json!({"steps": [
-                {"set_value": {"app": "Calculator", "role": "textfield", "name": "Email", "value": "a"}},
-                {"click": {"role": "button", "name": "Submit"}, "expect": [{"role": "button", "name": "Confirm"}]},
-            ], "observe": {}}),
-            Want::Apps(&[CALCULATOR]),
-        ),
-        // A default pid, a {tool, args} step on a token, and a check on another app.
+        // A default window, a {tool, args} step on another app's token, and a
+        // {tool, ...args} step naming a third app.
         (
             "run_steps",
             json!({"pid": 101, "window_id": 7001, "steps": [
                 {"tool": "click", "args": {"element_token": "s0000002b:4"}},
-                {"tool": "press_key", "key": "return", "expect": [{"app": "TextEdit", "text": "done"}]},
+                {"tool": "hover", "pid": 103, "x": 1, "y": 1},
             ]}),
             Want::Apps(&[CALCULATOR, NOTES, TEXTEDIT]),
         ),
-        ("run_steps", json!({"app": "com.apple.Notes", "steps": [{"click": {"role": "button", "name": "New"}}]}), Want::Apps(&[NOTES])),
+        // The {<tool>: args} shape.
+        ("run_steps", json!({"steps": [{"press_key": {"pid": 102, "window_id": 7002, "key": "return"}}]}), Want::Apps(&[NOTES])),
         ("run_steps", json!({"steps": [{"click": {"scope": "desktop", "x": 1, "y": 1}}, {"click": {"pid": 101, "x": 2, "y": 2}}]}), Want::AppsAndDesktop(&[CALCULATOR])),
-        // A substring reaches every running app it's in: each one is asked about.
-        ("run_steps", json!({"app": "e", "steps": [{"click": {"role": "button", "name": "OK"}}]}), Want::Apps(&[NOTES, TEXTEDIT, CHROME])),
-        // Nothing to attribute, a title alone, an unknown name.
-        ("run_steps", json!({"steps": [{"click": {"role": "button", "name": "OK"}}]}), Want::Unresolved),
-        ("run_steps", json!({"steps": [{"click": {"window": "Untitled", "role": "button", "name": "OK"}}]}), Want::Unresolved),
-        ("run_steps", json!({"app": "Xcode", "steps": [{"click": {"role": "button", "name": "OK"}}]}), Want::Unresolved),
-        // A match with no app behind it refuses the call, not just itself.
-        ("run_steps", json!({"app": "Quartz", "steps": [{"click": {"role": "button", "name": "OK"}}]}), Want::Unresolved),
+        // Nothing to attribute: the driver no longer takes an app name or a title.
+        ("run_steps", json!({"steps": [{"click": {"x": 1, "y": 1}}]}), Want::Unresolved),
+        ("run_steps", json!({"app": "Calculator", "steps": [{"click": {"x": 1, "y": 1}}]}), Want::Unresolved),
         ("run_steps", json!({"steps": [{"click": {"element_token": "s000000ff:1"}}]}), Want::Unresolved),
         ("run_steps", json!({}), Want::Unresolved),
         // The end-of-batch read names its own window.
@@ -263,15 +245,15 @@ async fn run_steps_names_every_app_its_steps_can_reach() {
 }
 
 #[tokio::test]
-async fn scripts_admin_tools_and_unknown_tools_are_refused() {
+async fn admin_tools_and_unknown_tools_are_refused() {
     check(&[
-        ("run_script", json!({"script": "return 1"}), Want::Unresolved),
-        ("set_config", json!({"fast_path": true}), Want::Unresolved),
+        ("set_config", json!({"image.format": "jpeg"}), Want::Unresolved),
         ("start_recording", json!({"output_dir": "/tmp/x"}), Want::Unresolved),
-        ("replay_trajectory", json!({"dir": "/tmp/x"}), Want::Unresolved),
-        ("install_extension", json!({"name": "perception"}), Want::Unresolved),
         ("check_for_update", json!({}), Want::Unresolved),
+        // Tools a later driver adds, or ones the driver dropped, are unknown.
         ("some_future_tool", json!({"pid": 101}), Want::Unresolved),
+        ("zoom", json!({"pid": 101, "window_id": 7001}), Want::Unresolved),
+        ("browser_navigate", json!({"target_id": "bt-1", "tab_id": "t", "url": "https://example.com"}), Want::Unresolved),
     ])
     .await;
 }
