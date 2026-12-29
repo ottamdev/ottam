@@ -176,9 +176,10 @@ on iOS and the iPhone build. Report what ran; never imply pending CI passed.
 `./scripts/install-git-hooks.sh` installs the pre-commit hook (whitespace, append-only
 migrations, secrets, plus the docs check when Markdown changes); fix failures
 rather than bypassing it.
-`scripts/prune-rust-target.sh` cleans `backend/target` past
-`OTTAM_RUST_TARGET_MAX_GB` (default 20; 0 disables), so expect an occasional
-cold build.
+`scripts/prune-rust-target.sh` keeps `backend/target` under
+`OTTAM_RUST_TARGET_MAX_GB` (default 20; 0 disables). It drops incremental data
+first, cleans fully only when that is not enough, and skips while another
+Cargo holds the target; rules in `docs/operations/rust-targets.md`.
 
 Performance experiments follow `docs/operations/performance/README.md`;
 transcript comparisons also follow

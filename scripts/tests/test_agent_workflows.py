@@ -1,4 +1,8 @@
 """Contract tests; fake toolchains keep routing and failure tests inexpensive."""
+import contextlib
+import errno
+import fcntl
+import io
 import os
 import importlib.util
 from pathlib import Path
@@ -7,6 +11,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 # Filtered runs build the fixture servers before testing; a fake cargo whose
@@ -22,7 +27,7 @@ class Workflows(unittest.TestCase):
         for directory in ("scripts/lib", ".githooks", "backend", "bin"):
             (self.root / directory).mkdir(parents=True)
         for name in ("test-app.sh", "test-rust-core.sh", "prune-rust-target.sh",
-                     "check-migrations.sh", "check-secrets.sh", "lib/check_secrets.py",
+                     "lib/prune_rust_target.py", "check-migrations.sh", "check-secrets.sh", "lib/check_secrets.py",
                      "install-git-hooks.sh", "lib/xcode-developer-dir.sh",
                      "lib/swift-test.sh"):
             shutil.copy2(ROOT / "scripts" / name, self.root / "scripts" / name)
@@ -561,6 +566,451 @@ class Workflows(unittest.TestCase):
         self.run_cmd("git", "commit", "-qm", "evil merge", "--no-verify")
         self.assertIn("side.txt:2: GitHub token",
                       self.run_cmd("scripts/check-secrets.sh", "HEAD~2", "HEAD", status=1))
+
+
+def load_pruner():
+    spec = importlib.util.spec_from_file_location(
+        "prune_rust_target", ROOT / "scripts/lib/prune_rust_target.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PRUNER = load_pruner()
+KIB = 1024
+UNIT = 128 * KIB
+LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+
+
+class RustTargetPruning(unittest.TestCase):
+    """A fake Cargo target: no cargo runs, the pruner only sees files."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="ottam-prune-")
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.target = self.temp / "target"
+        self.profile = self.target / "debug"
+        self.make_target(self.target)
+
+    def make_target(self, target, profile="debug"):
+        """One profile dir with a dependency and three incremental units."""
+        profile = target / profile
+        for name in (".fingerprint/dep-0123456789abcdef", "deps", "incremental"):
+            (profile / name).mkdir(parents=True)
+        for name in LOCKS:
+            (profile / name).touch()
+        (target / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        self.blob(profile / ".fingerprint/dep-0123456789abcdef/lib-dep", KIB)
+        self.blob(profile / "deps/libdep-0123456789abcdef.rlib", 64 * KIB)
+        # Incremental units, compiled oldest to newest.
+        for age, name in enumerate(("old", "middle", "new")):
+            self.unit(profile, name, 1000 * (age + 1))
+
+    def blob(self, path, size):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(os.urandom(size))
+
+    def unit(self, profile, name, mtime, size=UNIT):
+        unit = profile / "incremental" / f"{name}-1abc"
+        self.blob(unit / "s-session/query-cache.bin", size)
+        for path in (unit / "s-session/query-cache.bin", unit / "s-session", unit):
+            os.utime(path, (mtime, mtime))
+        return unit
+
+    def usage(self, target=None, omit=()):
+        dirs = PRUNER.Dirs()
+        try:
+            return PRUNER.Usage(dirs, dirs.open_target(str(target or self.target)), omit=omit)
+        finally:
+            dirs.close_all()
+
+    def used(self, target=None):
+        return self.usage(target).used
+
+    def prune(self, cap, status=0):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/lib/prune_rust_target.py"), str(self.target), str(cap)],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        self.assertEqual(result.returncode, status, result.stdout)
+        return result.stdout
+
+    def prune_here(self, cap):
+        """Prune in this process, so a test can patch the module; returns the notices."""
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            self.assertEqual(PRUNER.main(["prune_rust_target.py", str(self.target), str(cap)]), 0)
+        return output.getvalue()
+
+    def units(self, profile=None):
+        return sorted(path.name for path in ((profile or self.profile) / "incremental").iterdir())
+
+    def files(self, top):
+        return sorted(str(path.relative_to(top)) for path in top.rglob("*"))
+
+    @contextlib.contextmanager
+    def hold(self, path):
+        """Hold one lock the way a running Cargo does."""
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
+
+    def test_under_the_cap_nothing_changes(self):
+        self.assertEqual(self.prune(self.used()), "")
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_oldest_incremental_goes_first_down_to_the_watermark(self):
+        used = self.used()
+        # The watermark falls between removing one unit and removing two.
+        cap = int((used - 1.5 * UNIT) / PRUNER.LOW_WATERMARK)
+        self.assertLess(cap, used)
+        output = self.prune(cap)
+        self.assertIn("removed 2 incremental dirs", output)
+        self.assertEqual(self.units(), ["new-1abc"])
+        self.assertTrue((self.profile / "deps/libdep-0123456789abcdef.rlib").exists())
+        self.assertFalse((self.profile / PRUNER.TRASH).exists())
+        self.assertLessEqual(self.used(), cap * PRUNER.LOW_WATERMARK)
+
+    def test_a_full_clean_keeps_only_the_locks_when_incremental_is_not_enough(self):
+        output = self.prune(32 * KIB)
+        self.assertIn("next build is cold", output)
+        self.assertEqual(sorted(path.name for path in self.profile.iterdir()), sorted(LOCKS))
+        self.assertEqual(sorted(path.name for path in self.target.iterdir()), ["CACHEDIR.TAG", "debug"])
+
+    def test_a_hard_link_into_deps_frees_nothing_until_both_names_go(self):
+        # rustc hard-links incremental work products into deps/. Larger units
+        # keep the margins clear of dir sizes, which are 4 KiB each on ext4.
+        self.unit(self.profile, "old", 1000, 4 * UNIT)
+        self.unit(self.profile, "middle", 2000, 4 * UNIT)
+        shared = self.profile / "incremental/old-1abc/s-session/query-cache.bin"
+        os.link(shared, self.profile / "deps/dep-0123456789abcdef.object.o")
+        used = self.used()
+        # The watermark needs almost one large unit's bytes back. Counting the
+        # linked bytes as freed would stop after the oldest unit.
+        cap = int((used - 4 * UNIT + 4 * KIB) / PRUNER.LOW_WATERMARK)
+        self.assertLess(cap, used)
+        output = self.prune(cap)
+        self.assertIn("removed 2 incremental dirs", output)
+        self.assertEqual(self.units(), ["new-1abc"])
+        self.assertTrue((self.profile / "deps/dep-0123456789abcdef.object.o").exists())
+
+    def test_a_held_lock_skips_without_waiting(self):
+        for name in LOCKS:
+            with self.subTest(lock=name), self.hold(self.profile / name):
+                output = self.prune(32 * KIB)
+                self.assertIn(f"{name} is held by a running Cargo", output)
+                self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_missing_lock_file_skips(self):
+        (self.profile / ".cargo-artifact-lock").unlink()
+        output = self.prune(32 * KIB)
+        self.assertIn(".cargo-artifact-lock is missing", output)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_an_unfamiliar_layout_skips(self):
+        shutil.rmtree(self.profile)
+        self.blob(self.target / "unknown/data.bin", UNIT)
+        output = self.prune(32 * KIB)
+        self.assertIn("no Cargo profile dir found", output)
+        self.assertTrue((self.target / "unknown/data.bin").exists())
+
+    def test_every_profile_and_triple_dir_must_be_lockable(self):
+        triple = self.target / "aarch64-apple-darwin/debug"
+        (triple / ".fingerprint").mkdir(parents=True)
+        for name in LOCKS:
+            (triple / name).touch()
+        with self.hold(triple / ".cargo-build-lock"):
+            self.assertIn("is held by a running Cargo", self.prune(32 * KIB))
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_leftover_trash_under_a_held_lock_stays_and_says_why(self):
+        # What an interrupted prune leaves behind.
+        self.blob(self.profile / PRUNER.TRASH / "1-old-1abc/s-session/query-cache.bin", UNIT)
+        with self.hold(self.profile / ".cargo-build-lock"):
+            output = self.prune(self.used() * 2)
+        self.assertIn("left the trash of an earlier prune in place", output)
+        self.assertIn(".cargo-build-lock is held by a running Cargo", output)
+        self.assertTrue((self.profile / PRUNER.TRASH).exists())
+
+    def test_leftover_trash_is_emptied_first(self):
+        self.blob(self.profile / PRUNER.TRASH / "1-old-1abc/s-session/query-cache.bin", UNIT)
+        self.assertEqual(self.prune(self.used() * 2), "")
+        self.assertFalse((self.profile / PRUNER.TRASH).exists())
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_profile_that_appears_after_the_locks_is_never_touched(self):
+        release = self.target / "release"
+        real_lock = PRUNER.lock
+
+        def lock_then_start_a_release_build(dirs, profiles):
+            real_lock(dirs, profiles)
+            # A Cargo starting now locks release/, which this prune never saw.
+            self.make_target(self.target, "release")
+
+        with mock.patch.object(PRUNER, "lock", lock_then_start_a_release_build):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("next build is cold", output)
+        self.assertIn("left release in place", output)
+        self.assertEqual(sorted(path.name for path in self.profile.iterdir()), sorted(LOCKS))
+        self.assertEqual(self.units(release), ["middle-1abc", "new-1abc", "old-1abc"])
+        self.assertTrue((release / "deps/libdep-0123456789abcdef.rlib").exists())
+
+    def test_a_symlinked_incremental_dir_is_never_followed(self):
+        outside = self.temp / "another-checkout-cache"
+        shutil.move(str(self.profile / "incremental"), str(outside))
+        (self.profile / "incremental").symlink_to(outside)
+        before = self.files(outside)
+        # Trash holding a link into the same cache is unlinked, not emptied.
+        (self.profile / PRUNER.TRASH).mkdir()
+        (self.profile / PRUNER.TRASH / "1-link").symlink_to(outside)
+        output = self.prune(32 * KIB)
+        self.assertIn("skipped debug/incremental: debug/incremental is not a real directory", output)
+        self.assertEqual(self.files(outside), before)
+        self.assertFalse((self.profile / PRUNER.TRASH).exists())
+
+    def test_a_cross_device_rename_skips_without_failing_the_build(self):
+        error = OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+        with mock.patch.object(PRUNER.os, "rename", side_effect=error):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("pruning was skipped: EXDEV", output)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_lock_error_skips_without_failing_the_build(self):
+        error = OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+        with mock.patch.object(PRUNER.fcntl, "flock", side_effect=error):
+            output = self.prune_here(32 * KIB)
+        self.assertIn(".cargo-lock could not be locked", output)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def on_linux_mounts(self, table, mount_of=lambda status: 40):
+        """Run as on Linux with a stubbed mount table and per-dir mount IDs."""
+        mountinfo = self.temp / "mountinfo"
+        mountinfo.write_text(table)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(PRUNER, "PLATFORM", "linux"))
+        stack.enter_context(mock.patch.object(PRUNER, "MOUNTINFO", str(mountinfo)))
+        stack.enter_context(mock.patch.object(
+            PRUNER, "mount_id", lambda descriptor: mount_of(os.fstat(descriptor))))
+        return stack
+
+    LOCAL = "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n40 22 8:1 /home /home rw - ext4 /dev/sda1 rw\n"
+
+    def test_mount_ids_and_filesystems_are_read_from_proc(self):
+        fdinfo = self.temp / "fdinfo"
+        fdinfo.mkdir()
+        (fdinfo / "7").write_text("pos:\t0\nflags:\t02304000\nmnt_id:\t40\nino:\t12\n")
+        with mock.patch.object(PRUNER, "FDINFO", str(fdinfo)):
+            self.assertEqual(PRUNER.mount_id(7), 40)
+            self.assertIsNone(PRUNER.mount_id(8))
+        table = self.temp / "mountinfo"
+        table.write_text(self.LOCAL + "41 40 0:50 / /home/nfs rw - nfs4 server.example.invalid:/export rw\n")
+        self.assertEqual(PRUNER.filesystem_type(41, str(table)), "nfs4")
+        self.assertEqual(PRUNER.filesystem_type(40, str(table)), "ext4")
+        self.assertIsNone(PRUNER.filesystem_type(99, str(table)))
+        self.assertIsNone(PRUNER.filesystem_type(40, str(self.temp / "no-mountinfo")))
+
+    def test_nfs_targets_are_skipped_on_linux(self):
+        table = self.LOCAL.replace("40 22 8:1 /home /home rw - ext4 /dev/sda1",
+                                   "40 22 0:50 / /home rw - nfs4 server.example.invalid:/export")
+        with self.on_linux_mounts(table):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("it is on NFS, where Cargo takes no locks", output)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_an_unclassified_filesystem_is_skipped_on_linux(self):
+        for table in (self.LOCAL.replace("40 22", "41 22"), ""):
+            with self.subTest(table=table), self.on_linux_mounts(table):
+                output = self.prune_here(32 * KIB)
+                self.assertIn("could not be classified from the mount table", output)
+                self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_dir_on_another_mount_of_the_same_device_is_never_entered(self):
+        # A bind mount keeps st_dev; only the mount ID shows the boundary.
+        bound = os.stat(self.profile / "incremental").st_ino
+        with self.on_linux_mounts(self.LOCAL, lambda status: 41 if status.st_ino == bound else 40):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("skipped debug/incremental: debug/incremental is on another mount", output)
+        self.assertIn("left debug/incremental in place", output)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+        self.assertFalse((self.profile / "deps").exists())
+
+    def test_a_profile_nested_after_the_ambiguity_check_stays(self):
+        nested = self.profile / "aarch64-apple-darwin"
+        real_check = PRUNER.nested_profile
+
+        def check_then_start_a_cross_build(dirs, profile):
+            found = real_check(dirs, profile)
+            if profile.label == "debug" and not nested.exists():
+                self.make_target(nested, "debug")
+            return found
+
+        with mock.patch.object(PRUNER, "nested_profile", check_then_start_a_cross_build):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("next build is cold", output)
+        self.assertIn("left debug/aarch64-apple-darwin in place", output)
+        self.assertEqual(self.units(nested / "debug"), ["middle-1abc", "new-1abc", "old-1abc"])
+        self.assertTrue((nested / "debug/.cargo-build-lock").exists())
+        self.assertFalse((self.profile / "deps").exists())
+
+    def test_a_mount_below_a_full_clean_candidate_keeps_the_candidate(self):
+        external = self.profile / "deps/external"
+        self.blob(external / "shared.bin", KIB)
+        mounted = os.stat(external).st_ino
+        with self.on_linux_mounts(self.LOCAL, lambda status: 41 if status.st_ino == mounted else 40):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("left debug/deps in place: debug/deps/external is on another mount", output)
+        self.assertTrue((external / "shared.bin").exists())
+        self.assertTrue((self.profile / "deps/libdep-0123456789abcdef.rlib").exists())
+        self.assertFalse((self.profile / ".fingerprint").exists())
+
+    def test_a_mounted_trash_dir_is_never_entered(self):
+        trash = self.profile / PRUNER.TRASH
+        self.blob(trash / "1-old-1abc/s-session/query-cache.bin", KIB)
+        mounted = os.stat(trash).st_ino
+        with self.on_linux_mounts(self.LOCAL, lambda status: 41 if status.st_ino == mounted else 40):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("debug/.ottam-prune-trash is on another mount", output)
+        self.assertTrue((trash / "1-old-1abc/s-session/query-cache.bin").exists())
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_dir_replaced_after_listing_is_refused(self):
+        dirs = PRUNER.Dirs()
+        self.addCleanup(dirs.close_all)
+        target = dirs.open_target(str(self.target))
+        listed = os.stat(self.profile, follow_symlinks=False)
+        self.profile.rename(self.target / "debug-moved")
+        self.profile.mkdir()
+        with self.assertRaisesRegex(PRUNER.Skip, "debug changed while it was being opened"):
+            dirs.descend(target, "debug", "debug", listed)
+        self.assertEqual(dirs.open, [target])
+
+    def test_descriptors_close_when_discovery_fails(self):
+        def open_descriptors():
+            return len(os.listdir("/dev/fd"))
+
+        before = open_descriptors()
+        with mock.patch.object(PRUNER, "is_profile", side_effect=RuntimeError("listing failed")):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("failed and was skipped: RuntimeError('listing failed')", output)
+        self.assertEqual(open_descriptors(), before)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_fifo_lock_file_skips_without_blocking(self):
+        (self.profile / ".cargo-lock").unlink()
+        os.mkfifo(self.profile / ".cargo-lock")
+        output = self.prune(32 * KIB)
+        self.assertIn("debug/.cargo-lock is not a regular file", output)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_profile_holding_another_locked_profile_is_skipped(self):
+        # A custom profile named like a triple, holding a cross build's profile.
+        custom = self.target / "aarch64-apple-darwin"
+        self.make_target(self.target, custom.name)
+        self.make_target(custom, "debug")
+        before = self.files(custom)
+        with self.hold(custom / "debug/.cargo-build-lock"):
+            output = self.prune(32 * KIB)
+        self.assertIn("skipped aarch64-apple-darwin: it holds debug, another profile dir", output)
+        self.assertIn("next build is cold", output)
+        self.assertEqual(self.files(custom), before)
+        self.assertEqual(sorted(path.name for path in self.profile.iterdir()), sorted(LOCKS))
+
+    def test_legacy_top_level_trash_is_not_counted_and_goes_under_the_locks(self):
+        legacy = self.target / PRUNER.TRASH
+        self.blob(legacy / "1-old-1abc/s-session/query-cache.bin", 4 * UNIT)
+        cap = self.usage(omit=(PRUNER.TRASH,)).used + KIB
+        self.assertGreater(self.used(), cap)
+        with self.hold(self.profile / ".cargo-lock"):
+            output = self.prune(cap)
+        self.assertIn("left by an earlier version", output)
+        self.assertIn(".cargo-lock is held by a running Cargo", output)
+        self.assertTrue(legacy.exists())
+        self.assertEqual(self.prune(cap), "")
+        self.assertFalse(legacy.exists())
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_dirs_count_toward_the_size(self):
+        before = self.usage()
+        for index in range(64):
+            (self.profile / f"empty-{index}").mkdir()
+        after = self.usage()
+        self.assertEqual(len(after.size), len(before.size) + 64)
+        blocks = os.stat(self.profile / "empty-0").st_blocks * 512
+        self.assertEqual(after.used, before.used + 64 * blocks + self.growth(before, after))
+
+    def growth(self, before, after):
+        """Bytes the parent dir itself grew by while gaining entries."""
+        parent = os.stat(self.profile)
+        key = (parent.st_dev, parent.st_ino)
+        return after.size[key] - before.size[key]
+
+    def checkout(self, helper=None):
+        """A checkout holding the entry point; `helper` replaces the Python half."""
+        root = self.temp / "checkout"
+        (root / "scripts/lib").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts/prune-rust-target.sh", root / "scripts/prune-rust-target.sh")
+        lib = root / "scripts/lib/prune_rust_target.py"
+        if helper is None:
+            shutil.copy2(ROOT / "scripts/lib/prune_rust_target.py", lib)
+        else:
+            lib.write_text(helper)
+        return root
+
+    def run_entry(self, root, cap=None, target=None, args=(), status=0):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("OTTAM_RUST_TARGET_MAX_GB", "CARGO_TARGET_DIR")}
+        if cap is not None:
+            env["OTTAM_RUST_TARGET_MAX_GB"] = cap
+        if target is not None:
+            env["CARGO_TARGET_DIR"] = str(target)
+        result = subprocess.run([str(root / "scripts/prune-rust-target.sh"), *args], text=True, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        self.assertEqual(result.returncode, status, result.stdout)
+        return result.stdout
+
+    def gb_for(self, cap_bytes):
+        """A cap in GB that the entry point turns back into about `cap_bytes`."""
+        return f"{cap_bytes / (1 << 30):.9f}"
+
+    def test_the_entry_point_forwards_the_target_and_default_cap(self):
+        root = self.checkout('import sys\nprint("helper", *sys.argv[1:])\n')
+        self.assertEqual(self.run_entry(root, target=self.target).split(),
+                         ["helper", str(self.target), str(20 * (1 << 30))])
+        explicit = self.temp / "release-target"
+        explicit.mkdir()
+        self.assertEqual(self.run_entry(root, cap="1.5", target=self.target, args=[str(explicit)]).split(),
+                         ["helper", str(explicit), str(int(1.5 * (1 << 30)))])
+
+    def test_the_entry_point_never_fails_the_build_on_a_helper_failure(self):
+        root = self.checkout("import sys\nsys.exit(3)\n")
+        self.assertIn("failed (status 3); left it as it is", self.run_entry(root, target=self.target))
+
+    def test_the_entry_point_rejects_a_malformed_cap(self):
+        self.assertIn("must be a number of GB",
+                      self.run_entry(self.checkout(), cap="lots", target=self.target, status=64))
+
+    def test_a_zero_cap_touches_nothing(self):
+        self.blob(self.profile / PRUNER.TRASH / "1-old-1abc/s-session/query-cache.bin", UNIT)
+        before = self.files(self.target)
+        self.assertEqual(self.run_entry(self.checkout(), cap="0", target=self.target), "")
+        self.assertEqual(self.files(self.target), before)
+
+    def test_the_entry_point_prunes_the_named_target(self):
+        cap = self.gb_for((self.used() - 1.5 * UNIT) / PRUNER.LOW_WATERMARK)
+        self.assertIn("removed 2 incremental dirs", self.run_entry(self.checkout(), cap=cap, target=self.target))
+        self.assertEqual(self.units(), ["new-1abc"])
+
+    def test_without_a_target_the_checkout_s_backend_target_is_pruned(self):
+        root = self.checkout()
+        fallback = root / "backend/target"
+        self.make_target(fallback)
+        cap = self.gb_for((self.used(fallback) - 1.5 * UNIT) / PRUNER.LOW_WATERMARK)
+        self.assertIn("removed 2 incremental dirs", self.run_entry(root, cap=cap))
+        self.assertEqual(self.units(fallback / "debug"), ["new-1abc"])
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
 
 
 if __name__ == "__main__":

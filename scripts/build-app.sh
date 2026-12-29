@@ -188,12 +188,16 @@ case "$CONFIGURATION" in
 esac
 
 CARGO_TARGET_ROOT="$ROOT_DIR/backend/target"
+# The pruner gets the target Cargo is given; without --target-dir both resolve
+# CARGO_TARGET_DIR, then backend/target, the same way.
+PRUNE_TARGET_ARGUMENTS=()
 if [ -n "$RELEASE_VERSION" ]; then
   # Separate output dirs: these flags would otherwise invalidate the dev caches.
   SWIFT_BUILD_DIR="$ROOT_DIR/.build/swift-release"
   CARGO_TARGET_ROOT="$ROOT_DIR/.build/rust-release"
   SWIFT_EXTRA_ARGUMENTS=(-Xswiftc -file-prefix-map -Xswiftc "$ROOT_DIR=.")
   CARGO_EXTRA_ARGUMENTS=(--release --locked --target-dir "$CARGO_TARGET_ROOT")
+  PRUNE_TARGET_ARGUMENTS=("$CARGO_TARGET_ROOT")
   RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$ROOT_DIR=. --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
   export RUSTFLAGS
 fi
@@ -215,7 +219,8 @@ if [ "$SKIP_BUILD" = "0" ]; then
     -Xswiftc -warnings-as-errors \
     -c "$SWIFT_CONFIGURATION" \
     "${SWIFT_EXTRA_ARGUMENTS[@]+"${SWIFT_EXTRA_ARGUMENTS[@]}"}"
-  "$ROOT_DIR/scripts/prune-rust-target.sh"
+  "$ROOT_DIR/scripts/prune-rust-target.sh" \
+    "${PRUNE_TARGET_ARGUMENTS[@]+"${PRUNE_TARGET_ARGUMENTS[@]}"}"
   cargo build --manifest-path "$ROOT_DIR/backend/Cargo.toml" -p ottam-core \
     "${CARGO_EXTRA_ARGUMENTS[@]+"${CARGO_EXTRA_ARGUMENTS[@]}"}"
 fi
