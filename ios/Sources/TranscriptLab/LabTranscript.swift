@@ -76,6 +76,8 @@ final class LabTranscript {
     @ObservationIgnored var onChange: ((LabChange) -> Void)?
     /// Puts a row at the top of the screen, by the container's own means.
     @ObservationIgnored var show: ((LabBlockID) -> Void)?
+    /// The most a run of text's height was off, with `-lab-check-heights YES`.
+    @ObservationIgnored var wrongestHeight: Double = 0
     /// Selects all the last reply has, and says how much is selected.
     @ObservationIgnored var selectLastReply: (() -> Void)?
     @ObservationIgnored var selectedCharacters: (() -> Int)?

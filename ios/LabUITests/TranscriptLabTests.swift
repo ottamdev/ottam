@@ -347,17 +347,29 @@ final class RunSelectionTests: SelectionCase {
     }
 
     @MainActor func testSurvivesStreaming() {
-        open(["-lab-reply", "text", "-lab-speed", "150"], text: "run")
-        sleep(5)
-        scroll(120)
-        point(120, 260).press(forDuration: 0.8, thenDragTo: point(330, 420), withVelocity: .slow, thenHoldForDuration: 0.3)
-        sleep(1)
+        // Slow enough that the selected run is still the one that grows.
+        open(["-lab-reply", "text", "-lab-speed", "25"], text: "run")
+        sleep(6)
+        scroll(60)
+        let reply = app.textViews.matching(NSPredicate(format: "value BEGINSWITH 'Section 0'")).allElementsBoundByIndex.last
+        let top = reply?.frame.minY ?? 0
+        point(120, top + 60).press(
+            forDuration: 0.8, thenDragTo: point(300, top + 110), withVelocity: .slow, thenHoldForDuration: 0.3
+        )
         let text = chosen
+        let length = chosenRun
         photograph("run 2 while streaming")
         XCTAssertFalse(text.isEmpty)
         sleep(4)
         photograph("run 3 after more text")
         XCTAssertEqual(chosen, text, "changed while text arrived")
+        XCTAssertGreaterThan(chosenRun, length, "the selected run did not grow, so this proved nothing")
+    }
+
+    /// How long the text is that something is selected in.
+    @MainActor private var chosenRun: Int {
+        let run = app.textViews.allElementsBoundByIndex.first { !$0.label.isEmpty }
+        return (run?.value as? String)?.count ?? 0
     }
 }
 

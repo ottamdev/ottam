@@ -32,17 +32,36 @@ nonisolated enum LabContent: Equatable, Sendable {
     static func rows(of nodes: some Collection<MarkdownBlockNode>, merging: Bool) -> [LabContent] {
         var rows: [LabContent] = []
         var run: [MarkdownBlockNode] = []
-        for node in nodes {
-            let row = LabContent.markdown(node)
-            if merging, row.isPlainText {
-                run.append(node)
-                continue
-            }
+        var length = 0
+        func endRun() {
             if !run.isEmpty { rows.append(.run(run)) }
             run = []
-            rows.append(row)
+            length = 0
         }
-        return run.isEmpty ? rows : rows + [.run(run)]
+        for node in nodes {
+            let row = LabContent.markdown(node)
+            guard merging, row.isPlainText else {
+                endRun()
+                rows.append(row)
+                continue
+            }
+            if endsRun(of: length, before: node) { endRun() }
+            run.append(node)
+            length += node.inline.characters.count
+        }
+        endRun()
+        return rows
+    }
+
+    /// Every update costs as much as the run it changes is long, so a long one
+    /// ends at the next heading, or without one between two paragraphs. Looks
+    /// only at what came before, so a reply that grows keeps its runs.
+    private static func endsRun(of length: Int, before node: MarkdownBlockNode) -> Bool {
+        switch node.kind {
+        case .heading: length > 1_500
+        case .listItem: false
+        default: length > 3_000
+        }
     }
 
     var blockCount: Int { if case .run(let nodes) = self { nodes.count } else { 1 } }

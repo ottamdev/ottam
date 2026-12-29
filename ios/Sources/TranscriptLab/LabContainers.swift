@@ -274,7 +274,16 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
         let block = transcript.blocks[row]
         let height = cell.show(block, nodes, fades: transcript.isAnimated, width: view.bounds.width)
         if layout.setHeight(height, at: row) { layout.invalidateLayout() }
+        if checksHeights {
+            let fresh = LabRunTextView()
+            fresh.show(nodes, fades: false)
+            let right = fresh.height(at: view.bounds.width)
+            transcript.wrongestHeight = max(transcript.wrongestHeight, abs(height - right))
+        }
     }
+
+    /// Lays every update out a second time from nothing, so not for timing.
+    private let checksHeights = UserDefaults.standard.bool(forKey: "lab-check-heights")
 
     /// The width or the text size changed, so every known height is wrong.
     private func measureAgain() {

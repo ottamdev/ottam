@@ -65,6 +65,20 @@ private extension UITraitCollection {
     }
 }
 
+/// Taller than any text. A `UITextView` that does not scroll gives its container
+/// its own height, whatever `heightTracksTextView` says: all the text is laid
+/// out again whenever the view grows, without what does not fit yet. Zero also
+/// means no limit, but then every touch lands on the first line.
+private nonisolated final class LabRunContainer: NSTextContainer {
+    override var size: CGSize {
+        get { super.size }
+        set {
+            let new = CGSize(width: newValue.width, height: 10_000_000)
+            if new != super.size { super.size = new }
+        }
+    }
+}
+
 /// Draws one run and changes only the text that differs, so what is selected
 /// stays selected and UIKit lays out only the paragraphs that grew.
 final class LabRunTextView: UITextView {
@@ -80,10 +94,7 @@ final class LabRunTextView: UITextView {
         // Asking for `layoutManager` anywhere would turn TextKit 2 off.
         let content = NSTextContentStorage()
         let layout = NSTextLayoutManager()
-        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
-        // A container that follows the view is laid out again, all of it, each
-        // time the view grows by a line.
-        container.widthTracksTextView = false
+        let container = LabRunContainer(size: .zero)
         container.lineFragmentPadding = 0
         layout.textContainer = container
         content.addTextLayoutManager(layout)
@@ -123,6 +134,10 @@ final class LabRunTextView: UITextView {
         }
         nodes = new
         measured = nil
+        // The first paragraph's own gap is not drawn, and a heading keeps its
+        // larger one when it starts a row.
+        let top: CGFloat = if case .heading = new.first?.kind { 12 } else { 6 }
+        if textContainerInset.top != top { textContainerInset.top = top }
 
         let old = textStorage.attributedSubstring(from: NSRange(location: start, length: textStorage.length - start))
         var kept = ((old.string as NSString).commonPrefix(with: tail.string, options: .literal) as NSString).length
@@ -149,12 +164,18 @@ final class LabRunTextView: UITextView {
         // Places are guesses until all the text before them is laid out. What
         // did not change since is not laid out again.
         layout.ensureLayout(for: layout.documentRange)
-        let end = layout.usageBoundsForTextContainer.maxY
-        // Resizing the view throws its layout away, so it grows in big steps and
-        // the cell cuts it off.
+        // `usageBoundsForTextContainer` does not shrink when text goes, as when
+        // a paragraph turns out to be the start of a code block.
+        var end: CGFloat = 0
+        layout.enumerateTextLayoutFragments(
+            from: layout.documentRange.endLocation, options: [.reverse, .ensuresLayout, .ensuresExtraLineFragment]
+        ) { fragment in
+            end = fragment.layoutFragmentFrame.maxY
+            return false
+        }
         let height = traitCollection.roundedUp(end + textContainerInset.top + textContainerInset.bottom)
-        let room = CGSize(width: width, height: (height / 1_000).rounded(.up) * 1_000)
-        if frame.size != room { frame.size = room }
+        let size = CGSize(width: width, height: height)
+        if frame.size != size { frame.size = size }
         measured = (width, height)
         placeBars()
         return height
@@ -223,7 +244,6 @@ final class LabRunCell: UICollectionViewCell, UITextViewDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.clipsToBounds = true
         contentView.addSubview(textView)
     }
 

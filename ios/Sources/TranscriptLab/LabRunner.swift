@@ -187,6 +187,7 @@ final class LabRunner {
         report["modelMsPerCommit"] = 1_000 * streamer.modelSeconds / Double(max(1, streamer.commits))
         report["parseMsPerCommit"] = 1_000 * streamer.parseSeconds / Double(max(1, streamer.commits))
         report["replyMatchesFullParse"] = streamer.matchesFullParse
+        report["wrongestHeight"] = transcript.wrongestHeight
     }
 
     private func idle(_ transcript: LabTranscript) async {
