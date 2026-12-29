@@ -33,6 +33,9 @@ LOW_WATERMARK = 0.75
 # An earlier version kept it at the top of the target; that one is removed
 # only while every lock is held, and never counts toward the cap.
 TRASH = ".ottam-prune-trash"
+# The dirs Cargo keeps in a profile dir; a full clean moves only these and
+# the regular files beside them.
+CARGO_PROFILE_DIRS = ("deps", "build", ".fingerprint", "incremental", "examples")
 # Cargo's own small files at the top of a target; never worth a notice.
 CARGO_METADATA = ("CACHEDIR.TAG", ".rustc_info.json")
 # Linux mount identity. Cargo takes no locks on NFS there, so holding them
@@ -386,11 +389,24 @@ def evict_incremental(dirs: Dirs, profiles: list, usage: Usage, goal: int) -> in
     return removed
 
 
-def clean_fully(dirs: Dirs, target_fd: int, profiles: list) -> None:
-    """Empty each locked profile dir except its lock files.
+def check_tree(dirs: Dirs, parent_fd: int, name: str, label: str, seen) -> None:
+    """Refuse a dir holding a symlinked-in, replaced, or mounted dir anywhere below."""
+    child = dirs.descend(parent_fd, name, label, seen)
+    try:
+        for _ in walk(dirs, child, label, strict=True):
+            pass
+    finally:
+        dirs.close(child)
 
-    The lock files stay so a Cargo waiting on one, or starting next, locks
-    the same file this run holds. Nothing outside the locked dirs is touched.
+
+def clean_fully(dirs: Dirs, target_fd: int, profiles: list) -> None:
+    """Empty each locked profile dir of what Cargo keeps there.
+
+    Only the dirs in CARGO_PROFILE_DIRS, each checked all the way down, and
+    the regular files at the top move; the lock files stay, so a Cargo
+    waiting on one, or starting next, locks the same file this run holds.
+    Any other entry, such as a profile dir nested after the ambiguity check,
+    stays. Nothing outside the locked dirs is touched.
     """
     for profile in profiles:
         for name, status in list(entries(profile.fd)):
@@ -398,8 +414,10 @@ def clean_fully(dirs: Dirs, target_fd: int, profiles: list) -> None:
                 continue
             label = f"{profile.label}/{name}"
             try:
-                if stat.S_ISDIR(status.st_mode):
-                    dirs.close(dirs.descend(profile.fd, name, label, status))
+                if stat.S_ISDIR(status.st_mode) and name in CARGO_PROFILE_DIRS:
+                    check_tree(dirs, profile.fd, name, label, status)
+                elif not stat.S_ISREG(status.st_mode):
+                    raise Skip("not an entry Cargo keeps in a profile dir")
                 elif status.st_dev != dirs.device:
                     raise Skip(f"{label} is on another filesystem")
             except Skip as reason:

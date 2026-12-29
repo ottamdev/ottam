@@ -46,8 +46,12 @@ filesystem layouts with a notice rather than defending against them.
   date stay no-ops. Only the next edit of a workspace crate loses incremental
   reuse.
 - If the target is still over the cap, pruning empties the locked profile
-  dirs and the next build is cold. The profile dirs and their lock files
-  stay, so a waiting Cargo locks the same files.
+  dirs and the next build is cold. It moves only what Cargo keeps there:
+  `deps`, `build`, `.fingerprint`, `incremental` and `examples`, each
+  checked all the way down for a symlinked, replaced or mounted dir first,
+  and the regular files at the top. Any other entry, such as a profile dir
+  nested after the check, stays with a notice. The profile dirs and their
+  lock files stay, so a waiting Cargo locks the same files.
 - Removed entries are renamed into `.ottam-prune-trash` inside their own
   profile dir before deletion. An interrupted prune leaves only that dir,
   and the next locked run deletes it. A `.ottam-prune-trash` at the top of

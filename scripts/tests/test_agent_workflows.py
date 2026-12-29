@@ -834,6 +834,67 @@ class RustTargetPruning(unittest.TestCase):
         self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
         self.assertFalse((self.profile / "deps").exists())
 
+    def test_a_profile_nested_after_the_ambiguity_check_stays(self):
+        nested = self.profile / "aarch64-apple-darwin"
+        real_check = PRUNER.nested_profile
+
+        def check_then_start_a_cross_build(dirs, profile):
+            found = real_check(dirs, profile)
+            if profile.label == "debug" and not nested.exists():
+                self.make_target(nested, "debug")
+            return found
+
+        with mock.patch.object(PRUNER, "nested_profile", check_then_start_a_cross_build):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("next build is cold", output)
+        self.assertIn("left debug/aarch64-apple-darwin in place", output)
+        self.assertEqual(self.units(nested / "debug"), ["middle-1abc", "new-1abc", "old-1abc"])
+        self.assertTrue((nested / "debug/.cargo-build-lock").exists())
+        self.assertFalse((self.profile / "deps").exists())
+
+    def test_a_mount_below_a_full_clean_candidate_keeps_the_candidate(self):
+        external = self.profile / "deps/external"
+        self.blob(external / "shared.bin", KIB)
+        mounted = os.stat(external).st_ino
+        with self.on_linux_mounts(self.LOCAL, lambda status: 41 if status.st_ino == mounted else 40):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("left debug/deps in place: debug/deps/external is on another mount", output)
+        self.assertTrue((external / "shared.bin").exists())
+        self.assertTrue((self.profile / "deps/libdep-0123456789abcdef.rlib").exists())
+        self.assertFalse((self.profile / ".fingerprint").exists())
+
+    def test_a_mounted_trash_dir_is_never_entered(self):
+        trash = self.profile / PRUNER.TRASH
+        self.blob(trash / "1-old-1abc/s-session/query-cache.bin", KIB)
+        mounted = os.stat(trash).st_ino
+        with self.on_linux_mounts(self.LOCAL, lambda status: 41 if status.st_ino == mounted else 40):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("debug/.ottam-prune-trash is on another mount", output)
+        self.assertTrue((trash / "1-old-1abc/s-session/query-cache.bin").exists())
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_dir_replaced_after_listing_is_refused(self):
+        dirs = PRUNER.Dirs()
+        self.addCleanup(dirs.close_all)
+        target = dirs.open_target(str(self.target))
+        listed = os.stat(self.profile, follow_symlinks=False)
+        self.profile.rename(self.target / "debug-moved")
+        self.profile.mkdir()
+        with self.assertRaisesRegex(PRUNER.Skip, "debug changed while it was being opened"):
+            dirs.descend(target, "debug", "debug", listed)
+        self.assertEqual(dirs.open, [target])
+
+    def test_descriptors_close_when_discovery_fails(self):
+        def open_descriptors():
+            return len(os.listdir("/dev/fd"))
+
+        before = open_descriptors()
+        with mock.patch.object(PRUNER, "is_profile", side_effect=RuntimeError("listing failed")):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("failed and was skipped: RuntimeError('listing failed')", output)
+        self.assertEqual(open_descriptors(), before)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
     def test_a_fifo_lock_file_skips_without_blocking(self):
         (self.profile / ".cargo-lock").unlink()
         os.mkfifo(self.profile / ".cargo-lock")
