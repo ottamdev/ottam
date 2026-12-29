@@ -1,42 +1,41 @@
 #if DEBUG
-import SwiftUI
+import UIKit
 
-/// Below a reply that is still arriving: the Mac transcript's trailer card,
-/// SwiftUI around a logo that Core Animation moves.
-struct LabTrailer: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// Below a reply that is still arriving: the Mac transcript's trailer card.
+///
+/// It moves down every time the reply grows, so it is a plain view: a hosted
+/// SwiftUI one would run SwiftUI for each move.
+final class LabTrailerView: UIView {
+    private let spinner = LabThreadSpinnerView()
+    private let label = UILabel()
 
-    var body: some View {
-        HStack(spacing: 8) {
-            LabThreadSpinner(isAnimated: !reduceMotion)
-                .frame(width: 16, height: 16)
-            Text("Agent is working")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    init() {
+        super.init(frame: .zero)
+        label.text = "Agent is working"
+        label.font = .preferredFont(forTextStyle: .callout)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .secondaryLabel
+        addSubview(spinner)
+        addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    var height: CGFloat { max(16, label.intrinsicContentSize.height) + 20 }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        spinner.frame = CGRect(x: 16, y: (bounds.height - 16) / 2, width: 16, height: 16)
+        label.frame = CGRect(x: 40, y: 0, width: max(0, bounds.width - 56), height: bounds.height)
     }
 }
 
 /// The Ottam thread, drawing itself in and out. The Mac's `ThreadSpinner` has the
-/// same geometry and timing.
-private struct LabThreadSpinner: UIViewRepresentable {
-    let isAnimated: Bool
-
-    func makeUIView(context: Context) -> LabThreadSpinnerView { LabThreadSpinnerView() }
-
-    func updateUIView(_ view: LabThreadSpinnerView, context: Context) { view.isAnimated = isAnimated }
-}
-
+/// same geometry and timing. Core Animation runs it; the app does nothing.
 private final class LabThreadSpinnerView: UIView {
     override static var layerClass: AnyClass { CAShapeLayer.self }
     private var thread: CAShapeLayer { layer as! CAShapeLayer }
-
-    var isAnimated = true {
-        didSet { if isAnimated != oldValue { animate() } }
-    }
 
     init() {
         super.init(frame: .zero)
@@ -45,6 +44,9 @@ private final class LabThreadSpinnerView: UIView {
         thread.lineJoin = .round
         applyColor()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in self.applyColor() }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(animate), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil
+        )
     }
 
     @available(*, unavailable)
@@ -74,9 +76,9 @@ private final class LabThreadSpinnerView: UIView {
         animate()
     }
 
-    private func animate() {
+    @objc private func animate() {
         thread.removeAnimation(forKey: "thread")
-        guard isAnimated, window != nil else { return }
+        guard !UIAccessibility.isReduceMotionEnabled, window != nil else { return }
         let travel = 0.7, hold = 0.1, gap = 0.2
         let period = 2 * travel + hold + gap
         let ease = CAMediaTimingFunction(controlPoints: 0.65, 0, 0.35, 1)
@@ -93,6 +95,9 @@ private final class LabThreadSpinnerView: UIView {
         cycle.animations = [end, start]
         cycle.duration = period
         cycle.repeatCount = .infinity
+        // It plays for as long as the agent thinks, so it must not keep a 120 Hz
+        // display at full rate.
+        cycle.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         thread.add(cycle, forKey: "thread")
     }
 }

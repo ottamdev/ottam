@@ -105,9 +105,10 @@ def table(results: list[dict]) -> str:
         runs = [run for run in runs if not run.get("failure")]
         for phase in ("phase", "phase-up", "phase-down"):
             if any(phase in run for run in runs):
-                lines.append("  {:<10} hitch {} ms/s · worst frame {} ms · turn p50 {} p99 {} max {} ms · CPU {} %".format(
+                lines.append("  {:<10} hitch {} ms/s · worst frame {} ms · turn p99 {} max {} ms · {} of {} turns/s over 8.3 ms · CPU {} %".format(
                     phase, *(median(runs, phase, key) for key in (
-                        "hitchMsPerSecond", "worstFrameMs", "turnP50Ms", "turnP99Ms", "turnMaxMs", "cpuPercent"))))
+                        "hitchMsPerSecond", "worstFrameMs", "turnP99Ms", "turnMaxMs",
+                        "slowTurnsPerSecond", "turnsPerSecond", "cpuPercent"))))
         lines += [f"  {name}: {run[name]}" for run in runs for name in ("follow", "back", "hold") if name in run]
         if any("detachedMoved" in run for run in runs):
             lines.append(f"  scrolled away by {median(runs, 'detachedFromEnd')} pt, then moved {median(runs, 'detachedMoved')} pt")

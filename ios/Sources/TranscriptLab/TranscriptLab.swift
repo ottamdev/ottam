@@ -17,6 +17,7 @@ struct TranscriptLab: View {
                 Text("SwiftUI Text").tag(LabTextKind.swiftUI)
                 Text("UITextView").tag(LabTextKind.uiKit)
                 Text("Native").tag(LabTextKind.native)
+                Text("SwiftUI Text, selected across").tag(LabTextKind.drawn)
             }
             Picker("Reply", selection: $options.reply) {
                 Text("Everything").tag(LabFixture.Reply.mixed)

@@ -353,6 +353,19 @@ final class CollectionOlderPageNativeTests: TranscriptLabCase {
     @MainActor func testIdle() { readOlder("collection", text: "native", whileStreaming: false) }
 }
 
+final class CollectionDrawnTests: TranscriptLabCase {
+    @MainActor func testReading() { read("collection", text: "drawn") }
+}
+
+final class CollectionLargestDrawnTests: TranscriptLabCase {
+    @MainActor func testReading() { readAtLargestText("collection", text: "drawn") }
+}
+
+final class CollectionOlderPageDrawnTests: TranscriptLabCase {
+    @MainActor func testStreaming() { readOlder("collection", text: "drawn", whileStreaming: true) }
+    @MainActor func testIdle() { readOlder("collection", text: "drawn", whileStreaming: false) }
+}
+
 final class StackLargestTextTests: TranscriptLabCase {
     @MainActor func testReading() { readAtLargestText("stack", text: "swiftui") }
 }

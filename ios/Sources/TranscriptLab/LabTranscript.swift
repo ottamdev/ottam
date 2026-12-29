@@ -16,11 +16,23 @@ final class LabBlock: Identifiable {
     @ObservationIgnored fileprivate(set) var version = 0
     /// How tall the row is for the transcript's metrics, if it is a native one.
     @ObservationIgnored var height: CGFloat?
+    /// When text last arrived, and the text that was on screen before it.
+    @ObservationIgnored private var arrivedAt: CFTimeInterval = 0
+    @ObservationIgnored private var seen = ""
 
     init(_ data: LabRowData, height: CGFloat? = nil) {
         id = data.id
         content = data.content
         self.height = height
+    }
+
+    fileprivate func markArrival() { arrivedAt = CACurrentMediaTime() }
+
+    /// What is new in the text now on screen, once. Text that came while the row
+    /// was out of sight is not news.
+    func arrival(in text: NSString) -> NSRange? {
+        defer { seen = text as String }
+        return CACurrentMediaTime() - arrivedAt < 0.1 ? text.rangeAdded(to: seen) : nil
     }
 }
 
@@ -45,8 +57,19 @@ final class LabTranscript {
     @ObservationIgnored let isAnimated: Bool
     /// Whether a reply is streaming.
     var isRunning = false {
-        didSet { onChange?(.running) }
+        didSet {
+            onChange?(.running)
+            guard isAnimated else { return }
+            if isRunning { return arming.running = blocks.last?.id.turn }
+            // The last words are still fading in.
+            Task {
+                try? await Task.sleep(for: .seconds(0.3))
+                if !isRunning { arming.running = nil }
+            }
+        }
     }
+    /// Which turns' text says where it is on screen.
+    @ObservationIgnored let arming = LabArming()
     /// How far above the end of the content the last row ends.
     @ObservationIgnored var trailerHeight: CGFloat = 0
     @ObservationIgnored var onChange: ((LabChange) -> Void)?
@@ -70,7 +93,9 @@ final class LabTranscript {
     }
 
     func append(_ rows: [LabRowData]) {
-        blocks += rows.map { LabBlock($0) }
+        let added = rows.map { LabBlock($0) }
+        if isRunning { added.forEach { $0.markArrival() } }
+        blocks += added
         onChange?(.append(rows.count))
     }
 
@@ -84,6 +109,7 @@ final class LabTranscript {
         let block = blocks[row]
         let old = block.content
         guard old != content else { return }
+        if isRunning { block.markArrival() }
         block.content = content
         block.version += 1
         block.height = nil
@@ -111,15 +137,18 @@ final class LabStreamer {
     private let chunks: [String]
     private let turn: Int
     private let base: Int
-    private var parser = LabReplyParser()
+    private let parser = LabBackgroundParser()
+    private var isParsing = false
     private var delivered = 0
     private var started: CFTimeInterval = 0
     private var link: CADisplayLink?
     private var finished: CheckedContinuation<Void, Never>?
 
     private(set) var commits = 0
-    /// Time spent parsing and updating the model, which every renderer pays.
+    /// Time the main thread spent updating the model, which every renderer pays.
     private(set) var modelSeconds: CFTimeInterval = 0
+    /// Time spent parsing, off the main thread.
+    private(set) var parseSeconds: CFTimeInterval = 0
 
     static let interval: CFTimeInterval = 0.02
 
@@ -152,18 +181,25 @@ final class LabStreamer {
         await withCheckedContinuation { finished = $0 }
     }
 
+    /// Shows what was parsed since the last tick, then hands over what is due now.
     @objc private func tick() {
+        if let parsed = parser.take() {
+            isParsing = false
+            let begin = CACurrentMediaTime()
+            transcript.replaceTail(from: base + parsed.start, with: parsed.nodes.enumerated().map { offset, node in
+                LabRowData(id: .init(turn: turn, part: .reply, index: parsed.start + offset), content: .markdown(node))
+            })
+            commits += 1
+            modelSeconds += CACurrentMediaTime() - begin
+            parseSeconds += parsed.seconds
+        }
+        guard !isParsing else { return }
         let due = min(chunks.count, Int((CACurrentMediaTime() - started) / Self.interval) + 1)
-        guard due > delivered else { return }
-        let begin = CACurrentMediaTime()
-        let (start, nodes) = parser.append(chunks[delivered..<due].joined())
-        delivered = due
-        transcript.replaceTail(from: base + start, with: nodes.enumerated().map { offset, node in
-            LabRowData(id: .init(turn: turn, part: .reply, index: start + offset), content: .markdown(node))
-        })
-        commits += 1
-        modelSeconds += CACurrentMediaTime() - begin
-        if delivered == chunks.count {
+        if due > delivered {
+            isParsing = true
+            parser.submit(chunks[delivered..<due].joined())
+            delivered = due
+        } else if delivered == chunks.count {
             link?.invalidate()
             link = nil
             transcript.isRunning = false

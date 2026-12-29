@@ -11,6 +11,9 @@ enum LabTextKind: String, CaseIterable {
     /// A Core Text row with no SwiftUI in it, for plain text in the collection
     /// view. Code, tables, prompts and cards stay SwiftUI.
     case native
+    /// `Text` that says where SwiftUI drew it, which is what the fade and a
+    /// selection across the whole reply need. Collection view only.
+    case drawn
 }
 
 extension EnvironmentValues {
@@ -57,7 +60,7 @@ struct LabRow: View {
         case .tool(let tool):
             LabToolCard(tool: tool)
         case .markdown(let node):
-            LabMarkdownBlock(node: node)
+            LabMarkdownBlock(node: node, block: block)
         }
     }
 }
@@ -86,6 +89,7 @@ private struct LabToolCard: View {
 
 private struct LabMarkdownBlock: View {
     let node: MarkdownBlockNode
+    let block: LabBlock
 
     var body: some View {
         content
@@ -107,10 +111,11 @@ private struct LabMarkdownBlock: View {
                     .padding(12)
                     .background(.fill.quaternary, in: .rect(cornerRadius: 12))
             } else {
-                LabText(node.inline)
+                LabText(node.inline, of: block)
             }
         case .heading(let level):
-            LabText(node.inline, style: level < 3 ? .title3 : .headline, isBold: true)
+            LabText(node.inline, of: block, style: level < 3 ? .title3 : .headline, isBold: true)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.top, 8)
         case .codeBlock(_, let code):
             ScrollView(.horizontal) {
@@ -124,7 +129,7 @@ private struct LabMarkdownBlock: View {
                 Text(isContinuation ? "" : marker.text)
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 16, alignment: .trailing)
-                LabText(node.inline)
+                LabText(node.inline, of: block)
             }
             .padding(.leading, CGFloat(depth - 1) * 20)
         case .thematicBreak:
@@ -156,20 +161,25 @@ private struct LabMarkdownBlock: View {
 /// Selectable text, drawn by the view under test.
 struct LabText: View {
     let text: AttributedString
+    /// The row this is all the text of, if it is.
+    let block: LabBlock?
     var style: UIFont.TextStyle
     var isBold: Bool
     var isMonospaced: Bool
     var wraps: Bool
     @Environment(\.labTextKind) private var kind
+    @Environment(\.labArming) private var arming
 
     init(
         _ text: AttributedString,
+        of block: LabBlock? = nil,
         style: UIFont.TextStyle = .body,
         isBold: Bool = false,
         isMonospaced: Bool = false,
         wraps: Bool = true
     ) {
         self.text = text
+        self.block = block
         self.style = style
         self.isBold = isBold
         self.isMonospaced = isMonospaced
@@ -181,10 +191,27 @@ struct LabText: View {
         case .native where !wraps:
             // Code is selected with the reply around it, by `LabSelectionView`.
             swiftUIText
+        case .drawn where !wraps:
+            swiftUIText
+        case .drawn:
+            if let block { anchored(to: block) } else { swiftUIText.textSelection(.enabled) }
         case .swiftUI, .native:
             swiftUIText.textSelection(.enabled)
         case .uiKit:
             LabTextView(source: self)
+        }
+    }
+
+    /// Arming changes only what lies over the text, never the text itself.
+    private func anchored(to block: LabBlock) -> some View {
+        let isArmed = arming?.contains(block.id.turn) == true
+        return swiftUIText.overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+            if isArmed, let drawn = layouts.first {
+                GeometryReader { proxy in
+                    LabTextAnchor(block: block, text: text, layout: drawn.layout, origin: proxy[drawn.origin])
+                }
+                .accessibilityHidden(true)
+            }
         }
     }
 

@@ -165,6 +165,7 @@ final class LabRunner {
         report["phase"] = probe.end()
         report["commits"] = streamer.commits
         report["modelMsPerCommit"] = 1_000 * streamer.modelSeconds / Double(max(1, streamer.commits))
+        report["parseMsPerCommit"] = 1_000 * streamer.parseSeconds / Double(max(1, streamer.commits))
         report["replyMatchesFullParse"] = streamer.matchesFullParse
     }
 
@@ -213,14 +214,15 @@ final class LabRunner {
     // MARK: - Reading position
 
     private func follow(_ scroll: UIScrollView, _ transcript: LabTranscript, _ fixture: LabFixture) async {
-        let watcher = LabPlaceWatcher(scroll, transcript)
+        let watcher = LabPlaceWatcher(scroll, transcript, onlyLooks: true)
         await LabStreamer(fixture, into: transcript, seconds: 8).run()
         let gaps = watcher.endGaps
         let off = gaps.compactMap(\.self).sorted()
         report["follow"] = String(
-            format: "end off by %.0f pt typically, %.0f at worst; over 1 pt in %d of %d turns, last row missing in %d",
+            format: "end off by %.0f pt typically, %.0f at worst; over 1 pt in %d of %d turns, last row missing in %d, "
+                + "rows sliding in %d",
             off.isEmpty ? -1 : off[off.count / 2], off.last ?? -1,
-            off.count { $0 > 1 }, gaps.count, gaps.count { $0 == nil }
+            off.count { $0 > 1 }, gaps.count, gaps.count { $0 == nil }, watcher.slidingTurns
         )
     }
 

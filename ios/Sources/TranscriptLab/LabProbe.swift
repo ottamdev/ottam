@@ -67,6 +67,9 @@ final class LabProbe {
             "turnP95Ms": percentile(0.95),
             "turnP99Ms": percentile(0.99),
             "turnMaxMs": percentile(1),
+            // A percentile falls when more short turns come between the long ones; these do not.
+            "turnsPerSecond": Double(turns.count) / seconds,
+            "slowTurnsPerSecond": Double(turns.count { $0 > 1.0 / 120 }) / seconds,
             "mainBusyPercent": 100 * turns.reduce(0, +) / seconds,
             "rowBodies": Double(LabCounters.rowBodies - beganBodies),
         ]
@@ -121,8 +124,16 @@ final class LabPlaceWatcher {
     /// How far below or above its place the end was, after each turn that ended
     /// while following; nil when the last row was not laid out at all.
     @ObservationIgnored private(set) var endGaps: [CGFloat?] = []
+    /// Turns after which a row on screen was still sliding to its place. Its frame
+    /// is already right then, so only this shows it.
+    @ObservationIgnored private(set) var slidingTurns = 0
 
-    init(_ scroll: UIScrollView, _ transcript: LabTranscript) {
+    /// Laying out before looking also repairs what is late, so a run that asks
+    /// whether anything was drawn too early only looks.
+    @ObservationIgnored private let onlyLooks: Bool
+
+    init(_ scroll: UIScrollView, _ transcript: LabTranscript, onlyLooks: Bool = false) {
+        self.onlyLooks = onlyLooks
         self.scroll = scroll
         self.transcript = transcript
         let observer = CFRunLoopObserverCreateWithHandler(
@@ -136,9 +147,10 @@ final class LabPlaceWatcher {
 
     private func check() {
         guard let scroll else { return }
+        if LabRowTag.isSliding { slidingTurns += 1 }
         // A turn can end with layout still to come, which the next frame does
         // before it draws. What counts is what is drawn.
-        scroll.layoutIfNeeded()
+        if !onlyLooks { scroll.layoutIfNeeded() }
         if transcript.isPinned { return checkEnd(scroll) }
         if scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return reset("Scrolling") }
         guard let id else {
@@ -195,6 +207,16 @@ final class LabPlaceWatcher {
 }
 
 extension LabRowTag {
+    /// Whether a row on screen is drawn away from its place, on its way there.
+    static var isSliding: Bool {
+        onScreen.contains { row in
+            guard let cell = sequence(first: row.view, next: \.superview).first(where: { $0 is UICollectionViewCell }),
+                  let drawn = cell.layer.presentation()?.frame
+            else { return false }
+            return abs(drawn.minY - cell.layer.frame.minY) > 1 || abs(drawn.height - cell.layer.frame.height) > 1
+        }
+    }
+
     static func y(of id: LabBlockID) -> CGFloat? {
         view(for: id).map { $0.convert(CGPoint.zero, to: nil).y }
     }

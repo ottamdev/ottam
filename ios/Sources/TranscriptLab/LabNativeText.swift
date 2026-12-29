@@ -280,22 +280,9 @@ extension MarkdownBlockNode.ListMarker {
 }
 
 /// Draws one text row, fading in what has just arrived.
-///
-/// The text is drawn once, at full strength. A cover in the background's colour
-/// lies over the new part and fades away, so nothing is drawn for the fade and
-/// Core Animation runs it, whatever the main thread is doing. This needs a plain
-/// background, which a transcript has. The Mac transcript's numbers: 35% to 100%
-/// over 0.12 s, at most 4 pieces and 512 characters.
 final class LabNativeTextView: UIView {
-    private struct Cover {
-        let range: NSRange
-        let endsAt: CFTimeInterval
-        let layer: CALayer
-    }
-
-    private static let fadeSeconds: CFTimeInterval = 0.12
     private(set) var layout: LabNativeLayout?
-    private var covers: [Cover] = []
+    private let fade = LabArrivalFade()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -313,63 +300,14 @@ final class LabNativeTextView: UIView {
         let old = self.layout?.text.string ?? ""
         self.layout = layout
         setNeedsDisplay()
-        guard isFading || !covers.isEmpty else { return }
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        let now = CACurrentMediaTime()
-        uncover { $0.endsAt <= now }
-        // The last word may have moved to the next line since its fade began.
-        for cover in covers { place(cover) }
-        guard isFading, !UIAccessibility.isReduceMotionEnabled else { return }
-        let start = (layout.text.string as NSString).commonPrefix(with: old, options: .literal).utf16.count
-        guard start < layout.text.length else { return }
-        cover(NSRange(location: start, length: layout.text.length - start), until: now + Self.fadeSeconds)
-        while covers.count > 4 || (covers.count > 1 && covers.reduce(0) { $0 + $1.range.length } > 512) {
-            covers.removeFirst().layer.removeFromSuperlayer()
-        }
+        let text = layout.text.string as NSString
+        let arrived = isFading ? text.rangeAdded(to: old) : nil
+        fade.update(over: self, showing: arrived, layout.rects)
     }
 
     func clear() {
-        uncover { _ in true }
+        fade.clear()
         layout = nil
-    }
-
-    private func cover(_ range: NSRange, until end: CFTimeInterval) {
-        let cover = Cover(range: range, endsAt: end, layer: CALayer())
-        // Gone but for its animation, so one that nobody removes shows nothing.
-        cover.layer.opacity = 0
-        let animation = CABasicAnimation(keyPath: "opacity")
-        animation.fromValue = 0.65
-        animation.toValue = 0
-        animation.duration = Self.fadeSeconds
-        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        cover.layer.add(animation, forKey: "fade")
-        layer.addSublayer(cover.layer)
-        covers.append(cover)
-        place(cover)
-    }
-
-    private func place(_ cover: Cover) {
-        let rects = layout?.rects(for: cover.range) ?? []
-        let lines = cover.layer.sublayers ?? []
-        let color = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
-        for (index, rect) in rects.enumerated() {
-            let line = index < lines.count ? lines[index] : CALayer()
-            line.frame = rect
-            line.backgroundColor = color
-            if line.superlayer == nil { cover.layer.addSublayer(line) }
-        }
-        for line in lines.dropFirst(rects.count) { line.removeFromSuperlayer() }
-    }
-
-    private func uncover(_ isDone: (Cover) -> Bool) {
-        covers.removeAll { cover in
-            guard isDone(cover) else { return false }
-            cover.layer.removeFromSuperlayer()
-            return true
-        }
     }
 
     override func draw(_ rect: CGRect) {

@@ -2,6 +2,8 @@
 import Foundation
 import OttamMarkdownParser
 import OttamTranscriptFixtures
+import QuartzCore
+import Synchronization
 
 /// One row's identity: where it sits in the conversation, never its index in the
 /// whole transcript, so rows keep it when older turns load above them.
@@ -166,5 +168,53 @@ nonisolated struct LabReplyParser {
         }
         return boundary
     }
+}
+
+/// Parses a streaming reply on its own thread, one piece at a time.
+///
+/// It leaves the result to be fetched instead of calling back, so the main
+/// thread takes it at the start of a frame and wakes for nothing else.
+nonisolated final class LabBackgroundParser: Sendable {
+    /// The blocks that differ from the last result: they replace all from `start` on.
+    struct Result {
+        var start: Int
+        var nodes: [MarkdownBlockNode]
+        var seconds: CFTimeInterval
+    }
+
+    private struct State {
+        var parser = LabReplyParser()
+        var start = 0
+        var nodes: [MarkdownBlockNode] = []
+    }
+
+    private let queue = DispatchQueue(label: "lab.parser", qos: .userInteractive)
+    private let state = Mutex(State())
+    private let result = Mutex<Result?>(nil)
+
+    func submit(_ text: String) {
+        queue.async { [self] in
+            let parsed = state.withLock { state in
+                let began = CACurrentMediaTime()
+                let (start, nodes) = state.parser.append(text)
+                let same = zip(state.nodes.dropFirst(start - state.start), nodes).prefix { $0 == $1 }.count
+                (state.start, state.nodes) = (start, nodes)
+                return Result(
+                    start: start + same, nodes: Array(nodes.dropFirst(same)), seconds: CACurrentMediaTime() - began
+                )
+            }
+            result.withLock { $0 = parsed }
+        }
+    }
+
+    /// The result, once.
+    func take() -> Result? {
+        result.withLock { result in
+            defer { result = nil }
+            return result
+        }
+    }
+
+    var source: String { state.withLock(\.parser.source) }
 }
 #endif

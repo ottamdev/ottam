@@ -131,8 +131,10 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
     private lazy var registration = UICollectionView.CellRegistration<LabRowCell, LabBlock> {
         [unowned self] cell, _, block in
         let environment = environment
+        let arming = transcript.arming
         cell.contentConfiguration = UIHostingConfiguration {
             LabRow(block: block)
+                .environment(\.labArming, arming)
                 .environment(\.labTextKind, environment.labTextKind)
                 .environment(\.labTagsRows, environment.labTagsRows)
         }
@@ -253,6 +255,7 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
 
     /// The width or the text size changed, so every known height is wrong.
     private func measureAgain() {
+        if let view { measureTrailer(in: view) }
         guard let old = transcript.metrics, let view, view.bounds.width > 0 else { return }
         let metrics = LabNativeMetrics(width: view.bounds.width, traits: view.traitCollection)
         guard metrics != old else { return }
@@ -277,15 +280,16 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
 
     private func showTrailer(_ isShown: Bool, in view: EndFollowingCollectionView) {
         view.trailer?.removeFromSuperview()
-        view.trailer = isShown ? UIHostingConfiguration { LabTrailer() }.margins(.all, 0).makeContentView() : nil
-        layout.footer = view.trailer.map { trailer in
-            view.addSubview(trailer)
-            return trailer.systemLayoutSizeFitting(
-                CGSize(width: view.bounds.width, height: 0),
-                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
-            ).height
-        } ?? 0
-        transcript.trailerHeight = layout.footer
+        view.trailer = isShown ? LabTrailerView() : nil
+        if let trailer = view.trailer { view.addSubview(trailer) }
+        measureTrailer(in: view)
+    }
+
+    private func measureTrailer(in view: EndFollowingCollectionView) {
+        let height = view.trailer?.height ?? 0
+        guard layout.footer != height else { return }
+        layout.footer = height
+        transcript.trailerHeight = height
         layout.invalidateLayout()
     }
 
@@ -448,7 +452,7 @@ final class LabColumnLayout: UICollectionViewLayout {
 private final class EndFollowingCollectionView: UICollectionView {
     weak var transcript: LabTranscript?
     /// Sits below the last row.
-    var trailer: UIView?
+    var trailer: LabTrailerView?
     var selection: LabSelectionView?
     /// The width or the text size changed.
     var onResize: (() -> Void)?
@@ -463,7 +467,14 @@ private final class EndFollowingCollectionView: UICollectionView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// The collection view animates a cell that resizes itself, and the rows below
+    /// it. The new text is already drawn by then, so a streaming row would slide
+    /// into place at every new line, on top of the row above it.
     override func layoutSubviews() {
+        UIView.performWithoutAnimation { layOut() }
+    }
+
+    private func layOut() {
         if bounds.width != laidOutWidth {
             laidOutWidth = bounds.width
             onResize?()
@@ -481,7 +492,8 @@ private final class EndFollowingCollectionView: UICollectionView {
             holdPlace { super.layoutSubviews() }
         }
         if let trailer, let layout = collectionViewLayout as? LabColumnLayout {
-            trailer.frame = CGRect(x: 0, y: layout.rowsEnd, width: bounds.width, height: layout.footer)
+            let place = CGRect(x: 0, y: layout.rowsEnd, width: bounds.width, height: layout.footer)
+            if trailer.frame != place { trailer.frame = place }
         }
         selection?.refresh()
     }
