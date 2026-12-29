@@ -19,13 +19,17 @@ enum LabScenario: String, CaseIterable {
     /// Whether the reading row stays put when rows above it change. Valid for
     /// the collection view only: SwiftUI needs a real touch first.
     case hold
+    /// How smooth it is under a finger, for 15 seconds from the first touch.
+    case fling
 }
 
 struct LabOptions {
     var container = LabContainer.stack
     var text = LabTextKind.swiftUI
     var history = LabFixture.History.short
+    var reply = LabFixture.Reply.mixed
     var scenario = LabScenario.open
+    var isAnimated = true
     /// How much of the reply to stream when open, in seconds; all of it if nil.
     var seconds: Double?
 
@@ -36,7 +40,9 @@ struct LabOptions {
         var options = LabOptions(container: container)
         options.text = defaults.string(forKey: "lab-text").flatMap(LabTextKind.init) ?? options.text
         options.history = defaults.string(forKey: "lab-history").flatMap(LabFixture.History.init) ?? options.history
+        options.reply = defaults.string(forKey: "lab-reply").flatMap(LabFixture.Reply.init) ?? options.reply
         options.scenario = defaults.string(forKey: "lab-scenario").flatMap(LabScenario.init) ?? options.scenario
+        options.isAnimated = defaults.string(forKey: "lab-animations") != "off"
         options.seconds = defaults.object(forKey: "lab-seconds").map { _ in defaults.double(forKey: "lab-seconds") }
         return options
     }()
@@ -58,11 +64,15 @@ final class LabRunner {
         UIApplication.shared.isIdleTimerDisabled = true
         describeRun()
         recordMemory("launch")
-        let fixture = await LabFixture.load(options.history)
+        let fixture = await LabFixture.load(options.history, reply: options.reply)
         older = fixture.older
-        let transcript = LabTranscript(fixture.history)
-        report["rows"] = transcript.blocks.count
         recordMemory("model")
+        let measuringAt = CACurrentMediaTime()
+        let metrics = options.text == .native && options.container == .collection
+            ? Self.window.map { LabNativeMetrics(width: $0.bounds.width, traits: $0.traitCollection) } : nil
+        let transcript = await LabTranscript(fixture.history, metrics: metrics, isAnimated: options.isAnimated)
+        report["measureMs"] = 1_000 * (CACurrentMediaTime() - measuringAt)
+        report["rows"] = transcript.blocks.count
         let mountedAt = CACurrentMediaTime()
         self.transcript = transcript
         await frame()
@@ -94,6 +104,7 @@ final class LabRunner {
         case .follow: await follow(scroll, transcript, fixture)
         case .back: await scrollBack(scroll, transcript)
         case .hold: await hold(scroll, transcript)
+        case .fling: await fling(scroll)
         }
         await pause(1)
         recordMemory("end")
@@ -109,20 +120,21 @@ final class LabRunner {
         guard let transcript, let scroll = Self.scrollView, let id = place?.id,
               let row = transcript.blocks.firstIndex(where: { $0.id == id }) else { return }
         let top = scroll.convert(scroll.bounds, to: nil).minY + scroll.adjustedContentInset.top
-        let above = transcript.blocks[..<row].last { block in
+        let above = transcript.blocks[..<row].lastIndex { block in
             LabRowTag.view(for: block.id).map { $0.convert($0.bounds, to: nil).maxY <= top } ?? true
         }
         guard let above else { return }
         let output = (0..<12).map { "line \($0) of the finished command" }.joined(separator: "\n")
-        transcript.setContent(.tool(.init(title: "finished", output: output)), of: above)
+        transcript.setContent(.tool(.init(title: "finished", output: output)), at: above)
     }
 
     /// One page of five turns.
     func loadOlder() {
         let turns = Set(older.map(\.id.turn)).sorted().suffix(5)
         guard let first = turns.first else { return }
-        transcript?.prepend(older.filter { $0.id.turn >= first })
+        let page = older.filter { $0.id.turn >= first }
         older.removeAll { $0.id.turn >= first }
+        Task { await transcript?.prepend(page) }
     }
 
     func useLargestText() {
@@ -152,6 +164,14 @@ final class LabRunner {
             report["phase-\(name)"] = probe.end()
             report["distance-\(name)"] = Double(scroll.contentOffset.y - from)
         }
+    }
+
+    private func fling(_ scroll: UIScrollView) async {
+        while !scroll.isDragging { await frame() }
+        let probe = LabProbe()
+        probe.begin()
+        await pause(15)
+        report["phase"] = probe.end()
     }
 
     private func scan(_ scroll: UIScrollView, _ transcript: LabTranscript) async {
@@ -211,7 +231,8 @@ final class LabRunner {
         await pause(0.5)
         var seen: [String] = []
         let grows = (1...8).map { ("grow \($0)", growRowAbove) }
-        for (name, change) in grows + [("older", loadOlder), ("largest", useLargestText)] {
+        let pages = (1...4).map { ("older \($0)", loadOlder) }
+        for (name, change) in grows + pages {
             await move(scroll, by: -0.37 * scroll.bounds.height, perFrame: 60)
             watcher.restart()
             await pause(0.5)
@@ -219,6 +240,14 @@ final class LabRunner {
             await pause(1.5)
             seen.append("\(name): \(watcher.summary)")
         }
+        // Larger text pushes the rest of the screen down, so what should stay is
+        // the line at the top.
+        let row = LabRowTag.topRow(in: scroll)
+        useLargestText()
+        await pause(1.5)
+        scroll.layoutIfNeeded()
+        let moved = row.flatMap { row in LabRowTag.y(of: row.id).map { abs($0 - row.y) } }
+        seen.append("largest: " + (moved.map { String(format: "top row moved %.1f pt", $0) } ?? "Lost the row"))
         report["hold"] = seen.joined(separator: "; ")
     }
 
@@ -239,6 +268,9 @@ final class LabRunner {
         report["container"] = options.container.rawValue
         report["text"] = options.text.rawValue
         report["history"] = options.history.rawValue
+        report["animations"] = options.isAnimated ? "on" : "off"
+        report["reply"] = options.reply.rawValue
+        report["replyBytes"] = options.reply.markdown.utf8.count
         report["scenario"] = options.scenario.rawValue
         report["os"] = process.operatingSystemVersionString
         report["device"] = process.environment["SIMULATOR_MODEL_IDENTIFIER"].map { "simulator \($0)" } ?? Self.model

@@ -131,6 +131,193 @@ class TranscriptLabCase: XCTestCase {
     }
 }
 
+/// Selecting across a reply, in native rows. The app says where the handles are
+/// and what is selected.
+class SelectionCase: XCTestCase {
+    @MainActor lazy var app = XCUIApplication()
+    @MainActor private var view: XCUIElement { app.collectionViews["lab.list"] }
+
+    private struct Selection {
+        var from, to: CGPoint
+        var text: String
+    }
+
+    @MainActor private var selection: Selection? {
+        guard view.exists, let value = view.value as? String, let split = value.firstIndex(of: "\n") else { return nil }
+        let ends = value[..<split].split(separator: " ").compactMap { Double($0) }
+        guard ends.count == 4 else { return nil }
+        return Selection(
+            from: CGPoint(x: ends[0], y: ends[1]), to: CGPoint(x: ends[2], y: ends[3]),
+            text: String(value[value.index(after: split)...])
+        )
+    }
+
+    @MainActor
+    func open(_ arguments: [String]) {
+        continueAfterFailure = false
+        app.launchArguments = ["-lab-container", "collection", "-lab-text", "native"] + arguments
+        app.launch()
+        XCTAssertTrue(app.staticTexts["lab.place"].waitForExistence(timeout: 15))
+    }
+
+    @MainActor
+    func point(_ x: Double, _ y: Double) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    @MainActor
+    func scroll(_ distance: Double) {
+        point(200, 300).press(forDuration: 0.05, thenDragTo: point(200, 300 + distance))
+        sleep(1)
+    }
+
+    @MainActor
+    func hold(_ y: Double) -> String {
+        point(120, y).press(forDuration: 0.8)
+        XCTAssertNotNil(selection, "holding selected nothing")
+        XCTAssertFalse(selected.trimmingCharacters(in: .whitespaces).isEmpty, "holding selected a space")
+        return selected
+    }
+
+    /// Drags the end handle and says what is selected then.
+    @MainActor
+    func dragEnd(to y: Double, holding seconds: Double = 0) -> String {
+        guard let to = selection?.to else { return "" }
+        point(to.x, to.y + 8).press(
+            forDuration: 0.1, thenDragTo: point(330, y), withVelocity: .default, thenHoldForDuration: seconds
+        )
+        return selection?.text ?? ""
+    }
+
+    @MainActor var selected: String { selection?.text ?? "" }
+
+    @MainActor
+    func press(_ button: String) { app.buttons[button].tap() }
+
+    /// What the menu's Copy put on the pasteboard.
+    @MainActor
+    func copyFromMenu() -> String {
+        let copy = app.menuItems["Copy"].exists ? app.menuItems["Copy"] : app.buttons["Copy"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 3), "no Copy in the menu")
+        copy.tap()
+        return view.label
+    }
+
+    @MainActor
+    func shoot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print("LAB_SELECTED \(name) | \(selected.debugDescription.prefix(600))")
+    }
+
+    /// The text is there word for word and in reading order.
+    func assertOrdered(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+        let numbers = text.matches(of: /item (\d+) holds|Section (\d+):/).compactMap { $0.output.2.flatMap { Int($0) } }
+        XCTAssertEqual(numbers, numbers.sorted(), "sections out of order", file: file, line: line)
+    }
+}
+
+final class SelectionAcrossBlocksTests: SelectionCase {
+    @MainActor func testAcrossBlocks() {
+        open(["-lab-seconds", "2"])
+        sleep(3)
+        scroll(150)
+        let word = hold(260)
+        shoot("1 word")
+        XCTAssertFalse(word.contains(" "), "a hold selects one word, not \(word)")
+        let text = dragEnd(to: 640)
+        shoot("2 across blocks")
+        XCTAssertTrue(text.hasPrefix(word) || text.contains(word))
+        XCTAssertGreaterThanOrEqual(text.components(separatedBy: "\n\n").count, 3, "crossed fewer than 3 blocks")
+        assertOrdered(text)
+        XCTAssertEqual(copyFromMenu(), text)
+    }
+
+    /// A card in the middle of the reply is passed over.
+    @MainActor func testPastToolCard() {
+        open(["-lab-seconds", "2"])
+        sleep(3)
+        scroll(150)
+        press("Grow")
+        sleep(1)
+        scroll(330)
+        shoot("1 card on screen")
+        _ = hold(170)
+        let text = dragEnd(to: 660)
+        shoot("2 past the card")
+        XCTAssertFalse(text.contains("of the finished command"), "copied the card")
+        XCTAssertGreaterThanOrEqual(text.components(separatedBy: "\n\n").count, 2)
+        XCTAssertEqual(copyFromMenu(), text)
+    }
+}
+
+final class SelectionWhileStreamingTests: SelectionCase {
+    /// The words stay selected while text arrives, and out of sight.
+    @MainActor func testSurvives() {
+        open([])
+        sleep(2)
+        scroll(250)
+        _ = hold(300)
+        let text = dragEnd(to: 600)
+        shoot("1 while streaming")
+        sleep(3)
+        XCTAssertEqual(selected, text, "changed while text arrived")
+        shoot("2 after more text")
+        for _ in 0..<2 { app.swipeDown(velocity: .fast) }
+        sleep(1)
+        shoot("3 scrolled away")
+        XCTAssertEqual(selected, text, "changed out of sight")
+        app.buttons["Older"].tap()
+        sleep(1)
+        XCTAssertEqual(selected, text, "changed when an older page loaded")
+        for _ in 0..<2 { app.swipeUp(velocity: .fast) }
+        sleep(1)
+        shoot("4 back again")
+        XCTAssertEqual(selected, text)
+    }
+
+    /// Holding a handle at the bottom edge scrolls and keeps selecting.
+    @MainActor func testScrollsAtEdge() {
+        open(["-lab-seconds", "4"])
+        sleep(5)
+        for _ in 0..<2 { app.swipeDown(velocity: .fast) }
+        sleep(1)
+        let word = hold(300)
+        let text = dragEnd(to: 770, holding: 2)
+        shoot("1 after two seconds at the edge")
+        XCTAssertGreaterThan(text.count, 1_500, "did not scroll far, from \(word)")
+        assertOrdered(text)
+    }
+}
+
+final class SelectionLargestTextTests: SelectionCase {
+    /// The highlight moves to where the words are in the new size.
+    @MainActor func testTextSizeChanges() {
+        open(["-lab-seconds", "2"])
+        sleep(3)
+        _ = hold(180)
+        let text = dragEnd(to: 300)
+        press("Largest")
+        sleep(2)
+        shoot("3 changed to the largest text")
+        XCTAssertEqual(selected, text)
+    }
+
+    @MainActor func testAcrossBlocks() {
+        open(["-lab-seconds", "2", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        sleep(3)
+        scroll(300)
+        _ = hold(250)
+        shoot("1 word, largest text")
+        let text = dragEnd(to: 770, holding: 1.5)
+        shoot("2 across blocks, largest text")
+        XCTAssertGreaterThanOrEqual(text.components(separatedBy: "\n").count, 2)
+        assertOrdered(text)
+    }
+}
+
 // One class each, so Xcode runs them side by side on cloned simulators.
 final class StackSwiftUITextTests: TranscriptLabCase {
     @MainActor func testReading() { read("stack", text: "swiftui") }
@@ -150,6 +337,19 @@ final class StackTextViewTests: TranscriptLabCase {
 
 final class CollectionTextViewTests: TranscriptLabCase {
     @MainActor func testReading() { read("collection", text: "uikit") }
+}
+
+final class CollectionNativeTests: TranscriptLabCase {
+    @MainActor func testReading() { read("collection", text: "native") }
+}
+
+final class CollectionLargestNativeTests: TranscriptLabCase {
+    @MainActor func testReading() { readAtLargestText("collection", text: "native") }
+}
+
+final class CollectionOlderPageNativeTests: TranscriptLabCase {
+    @MainActor func testStreaming() { readOlder("collection", text: "native", whileStreaming: true) }
+    @MainActor func testIdle() { readOlder("collection", text: "native", whileStreaming: false) }
 }
 
 final class StackLargestTextTests: TranscriptLabCase {

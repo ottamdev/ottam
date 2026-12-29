@@ -132,6 +132,9 @@ final class LabPlaceWatcher {
 
     private func check() {
         guard let scroll else { return }
+        // A turn can end with layout still to come, which the next frame does
+        // before it draws. What counts is what is drawn.
+        scroll.layoutIfNeeded()
         if transcript.isPinned { return checkEnd(scroll) }
         if scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return reset("Scrolling") }
         guard let id else {
@@ -157,7 +160,8 @@ final class LabPlaceWatcher {
             show("Following")
         }
         guard let last = transcript.blocks.last?.id else { return }
-        let end = scroll.convert(scroll.bounds, to: nil).maxY - scroll.adjustedContentInset.bottom
+        let end = scroll.convert(scroll.bounds, to: nil).maxY
+            - scroll.adjustedContentInset.bottom - transcript.trailerHeight
         let off = LabRowTag.view(for: last).map { abs($0.convert($0.bounds, to: nil).maxY - end) }
         endGaps.append(off)
         guard let off else { return show("Following, end not shown") }
@@ -200,6 +204,13 @@ extension LabRowTag {
         // At the largest text one row can fill the screen.
         let row = whole ?? rows.first { $0.frame.minY <= screen.midY && $0.frame.maxY > screen.midY }
         return row.map { ($0.id, $0.frame.minY) }
+    }
+
+    /// The first row that starts below the top bar.
+    static func topRow(in scroll: UIScrollView) -> (id: LabBlockID, y: CGFloat)? {
+        let top = scroll.convert(scroll.bounds, to: nil).minY + scroll.adjustedContentInset.top
+        return onScreen.map { (id: $0.id, y: $0.view.convert(CGPoint.zero, to: nil).y) }
+            .filter { $0.y >= top }.min { $0.y < $1.y }
     }
 }
 

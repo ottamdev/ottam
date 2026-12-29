@@ -12,18 +12,26 @@ import UIKit
 final class LabBlock: Identifiable {
     let id: LabBlockID
     fileprivate(set) var content: LabContent
+    /// Counts the changes to `content`, so a view can tell whether it is behind.
+    @ObservationIgnored fileprivate(set) var version = 0
+    /// How tall the row is for the transcript's metrics, if it is a native one.
+    @ObservationIgnored var height: CGFloat?
 
-    init(_ data: LabRowData) {
+    init(_ data: LabRowData, height: CGFloat? = nil) {
         id = data.id
         content = data.content
+        self.height = height
     }
 }
 
-/// How the row list itself changed. Text growing inside a row is not one.
+/// What changed. SwiftUI rows see their own text change, so only views that
+/// draw rows themselves need `update`.
 enum LabChange {
+    case update(Int, from: LabContent)
     case append(Int)
     case prepend(Int)
     case removeLast(Int)
+    case running
 }
 
 @Observable
@@ -31,32 +39,58 @@ final class LabTranscript {
     private(set) var blocks: [LabBlock]
     /// Whether the view follows the end. The reader scrolling away clears it.
     var isPinned = true
+    /// What native rows are measured for; nil when every row is SwiftUI.
+    @ObservationIgnored var metrics: LabNativeMetrics?
+    /// Whether text fades in and a trailer shows that the agent is working.
+    @ObservationIgnored let isAnimated: Bool
+    /// Whether a reply is streaming.
+    fileprivate(set) var isRunning = false {
+        didSet { onChange?(.running) }
+    }
+    /// How far above the end of the content the last row ends.
+    @ObservationIgnored var trailerHeight: CGFloat = 0
     @ObservationIgnored var onChange: ((LabChange) -> Void)?
     /// Puts a row at the top of the screen, by the container's own means.
     @ObservationIgnored var show: ((LabBlockID) -> Void)?
 
-    init(_ rows: [LabRowData]) {
-        blocks = rows.map(LabBlock.init)
+    /// Opens with rows measured beforehand, off the main thread.
+    init(_ rows: [LabRowData], metrics: LabNativeMetrics? = nil, isAnimated: Bool = false) async {
+        self.metrics = metrics
+        self.isAnimated = isAnimated
+        blocks = await Self.measured(rows, metrics)
+    }
+
+    private static func measured(_ rows: [LabRowData], _ metrics: LabNativeMetrics?) async -> [LabBlock] {
+        guard let metrics else { return rows.map { LabBlock($0) } }
+        let heights = await metrics.heights(of: rows.map(\.content))
+        return zip(rows, heights).map { LabBlock($0, height: $1) }
     }
 
     func append(_ rows: [LabRowData]) {
-        blocks += rows.map(LabBlock.init)
+        blocks += rows.map { LabBlock($0) }
         onChange?(.append(rows.count))
     }
 
-    func prepend(_ rows: [LabRowData]) {
-        blocks.insert(contentsOf: rows.map(LabBlock.init), at: 0)
+    func prepend(_ rows: [LabRowData]) async {
+        let added = await Self.measured(rows, metrics)
+        blocks.insert(contentsOf: added, at: 0)
         onChange?(.prepend(rows.count))
     }
 
-    func setContent(_ content: LabContent, of block: LabBlock) {
-        if block.content != content { block.content = content }
+    func setContent(_ content: LabContent, at row: Int) {
+        let block = blocks[row]
+        let old = block.content
+        guard old != content else { return }
+        block.content = content
+        block.version += 1
+        block.height = nil
+        onChange?(.update(row, from: old))
     }
 
     /// Replaces the rows from `start` on, reusing the ones already there.
     func replaceTail(from start: Int, with rows: [LabRowData]) {
         let kept = min(rows.count, blocks.count - start)
-        for offset in 0..<kept { setContent(rows[offset].content, of: blocks[start + offset]) }
+        for offset in 0..<kept { setContent(rows[offset].content, at: start + offset) }
         let surplus = blocks.count - start - kept
         if surplus > 0 {
             blocks.removeLast(surplus)
@@ -103,6 +137,7 @@ final class LabStreamer {
 
     func start() {
         started = CACurrentMediaTime()
+        transcript.isRunning = true
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
         link.add(to: .main, forMode: .common)
@@ -128,6 +163,7 @@ final class LabStreamer {
         if delivered == chunks.count {
             link?.invalidate()
             link = nil
+            transcript.isRunning = false
             finished?.resume()
             finished = nil
         }

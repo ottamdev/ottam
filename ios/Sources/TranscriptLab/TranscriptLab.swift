@@ -16,7 +16,13 @@ struct TranscriptLab: View {
             Picker("Text", selection: $options.text) {
                 Text("SwiftUI Text").tag(LabTextKind.swiftUI)
                 Text("UITextView").tag(LabTextKind.uiKit)
+                Text("Native").tag(LabTextKind.native)
             }
+            Picker("Reply", selection: $options.reply) {
+                Text("Everything").tag(LabFixture.Reply.mixed)
+                Text("Text only").tag(LabFixture.Reply.text)
+            }
+            Toggle("Animations", isOn: $options.isAnimated)
             Picker("History", selection: $options.history) {
                 Text("40 turns, 250 KB").tag(LabFixture.History.short)
                 Text("500 turns, 4 MB").tag(LabFixture.History.long)

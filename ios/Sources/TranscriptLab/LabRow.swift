@@ -8,6 +8,9 @@ enum LabTextKind: String, CaseIterable {
     case swiftUI = "swiftui"
     /// A `UITextView` that does not scroll.
     case uiKit = "uikit"
+    /// A Core Text row with no SwiftUI in it, for plain text in the collection
+    /// view. Code, tables, prompts and cards stay SwiftUI.
+    case native
 }
 
 extension EnvironmentValues {
@@ -150,16 +153,6 @@ private struct LabMarkdownBlock: View {
     }
 }
 
-private extension MarkdownBlockNode.ListMarker {
-    var text: String {
-        switch self {
-        case .bullet: "•"
-        case .ordinal(let number): "\(number)."
-        case .task(let checked): checked ? "☑" : "☐"
-        }
-    }
-}
-
 /// Selectable text, drawn by the view under test.
 struct LabText: View {
     let text: AttributedString
@@ -185,14 +178,20 @@ struct LabText: View {
 
     var body: some View {
         switch kind {
-        case .swiftUI:
-            Text(text)
-                .font(font)
-                .fixedSize(horizontal: !wraps, vertical: true)
-                .textSelection(.enabled)
+        case .native where !wraps:
+            // Code is selected with the reply around it, by `LabSelectionView`.
+            swiftUIText
+        case .swiftUI, .native:
+            swiftUIText.textSelection(.enabled)
         case .uiKit:
             LabTextView(source: self)
         }
+    }
+
+    private var swiftUIText: some View {
+        Text(text)
+            .font(font)
+            .fixedSize(horizontal: !wraps, vertical: true)
     }
 
     private var font: Font {
@@ -249,26 +248,9 @@ private struct LabTextView: UIViewRepresentable {
     }
 
     private func styled(for traits: UITraitCollection) -> NSAttributedString {
-        let base = UIFont.preferredFont(forTextStyle: source.style, compatibleWith: traits)
-        let mono = UIFont.monospacedSystemFont(ofSize: base.pointSize, weight: .regular)
-        let result = NSMutableAttributedString()
-        for run in source.text.runs {
-            let intent = run.inlinePresentationIntent ?? []
-            var font = source.isMonospaced || intent.contains(.code) ? mono : base
-            var symbolic = font.fontDescriptor.symbolicTraits
-            if source.isBold || intent.contains(.stronglyEmphasized) { symbolic.insert(.traitBold) }
-            if intent.contains(.emphasized) { symbolic.insert(.traitItalic) }
-            if let descriptor = font.fontDescriptor.withSymbolicTraits(symbolic) {
-                font = UIFont(descriptor: descriptor, size: 0)
-            }
-            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label]
-            attributes[.link] = run.link
-            result.append(NSAttributedString(
-                string: String(source.text[run.range].characters),
-                attributes: attributes
-            ))
-        }
-        return result
+        LabFonts(traits.preferredContentSizeCategory).styled(
+            source.text, style: source.style, isBold: source.isBold, isMonospaced: source.isMonospaced
+        )
     }
 }
 
@@ -278,19 +260,28 @@ struct LabRowTag: UIViewRepresentable {
     let id: LabBlockID
 
     final class Tag: UIView {
-        var id: LabBlockID?
+        private(set) var id: LabBlockID?
+
+        func mark(_ id: LabBlockID) {
+            self.id = id
+            tags.add(self)
+        }
+
+        /// A cell waiting to be used again is still in the list, hidden.
+        fileprivate var isOnScreen: Bool {
+            window != nil && !sequence(first: self as UIView) { $0.superview }.contains { $0.isHidden }
+        }
     }
 
-    private struct Entry { weak var view: Tag? }
-    private static var tags: [LabBlockID: Entry] = [:]
+    /// All of them: a list can hold two cells for a row, one of them unused.
+    private static let tags = NSHashTable<Tag>.weakObjects()
 
     static func view(for id: LabBlockID) -> UIView? {
-        guard let view = tags[id]?.view, view.id == id, view.window != nil else { return nil }
-        return view
+        tags.allObjects.first { $0.id == id && $0.isOnScreen }
     }
 
     static var onScreen: [(id: LabBlockID, view: UIView)] {
-        tags.keys.compactMap { id in view(for: id).map { (id, $0) } }
+        tags.allObjects.compactMap { tag in tag.isOnScreen ? tag.id.map { ($0, tag) } : nil }
     }
 
     func makeUIView(context: Context) -> Tag {
@@ -300,8 +291,7 @@ struct LabRowTag: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Tag, context: Context) {
-        view.id = id
-        Self.tags[id] = Entry(view: view)
+        view.mark(id)
     }
 }
 #endif

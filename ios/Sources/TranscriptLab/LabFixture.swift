@@ -40,6 +40,35 @@ nonisolated struct LabFixture: Sendable {
         case long
     }
 
+    enum Reply: String, CaseIterable, Sendable {
+        /// Every kind of block the corpus has.
+        case mixed
+        /// Only what is drawn as plain text: no code, tables or images.
+        case text
+
+        var markdown: String {
+            switch self {
+            case .mixed: TranscriptFixtureCatalog.singleReply()
+            case .text: Self.textOnly
+            }
+        }
+
+        /// The same corpus without those sections, and as long as the mixed
+        /// reply, so both stream for the same time. No section holds a blank line.
+        private static let textOnly: String = {
+            let size = TranscriptFixtureCatalog.singleReplyBytes
+            let sections = MarkdownCorpus
+                .transcriptStreaming(minimumBytes: 4 * size, seed: TranscriptFixtureCatalog.streamingCorpusSeed)
+                .components(separatedBy: "\n\n")
+                .filter { section in !["```", "|", "!["].contains { section.hasPrefix($0) } }
+            var bytes = 0
+            return sections.prefix { section in
+                defer { bytes += section.utf8.count + 2 }
+                return bytes < size
+            }.joined(separator: "\n\n")
+        }()
+    }
+
     /// Turns not shown at first, for loading an older page above the reader.
     var older: [LabRowData]
     var history: [LabRowData]
@@ -50,7 +79,7 @@ nonisolated struct LabFixture: Sendable {
     static let olderTurns = 20
 
     @concurrent
-    static func load(_ history: History) async -> LabFixture {
+    static func load(_ history: History, reply: Reply) async -> LabFixture {
         let replies = switch history {
         case .short: TranscriptFixtureCatalog.streamingTurns()
         case .long: TranscriptFixtureCatalog.longHistoryReplies()
@@ -66,7 +95,7 @@ nonisolated struct LabFixture: Sendable {
         return LabFixture(
             older: turns.prefix(olderTurns).flatMap(\.self),
             history: turns.dropFirst(olderTurns).flatMap(\.self),
-            reply: TranscriptFixtureCatalog.singleReply(),
+            reply: reply.markdown,
             replyTurn: replies.count
         )
     }

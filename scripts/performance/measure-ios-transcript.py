@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import itertools
 import json
 import pathlib
 import statistics
 import subprocess
 import sys
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DERIVED = ROOT / ".build/ios-lab"
@@ -59,10 +61,18 @@ def paired_iphone() -> str:
 
 
 def launch(command: list[str], timeout: int) -> dict:
-    try:
-        output = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return {"failure": f"no result in {timeout} s"}
+    asked = False
+    while True:
+        try:
+            output = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return {"failure": f"no result in {timeout} s"}
+        if "BSErrorCodeDescription = Locked" not in output.stdout + output.stderr:
+            break
+        if not asked:
+            print("(waiting for the phone to be unlocked)", end=" ", flush=True)
+            asked = True
+        time.sleep(5)
     for line in output.stdout.splitlines():
         if "LAB_RESULT " in line:
             return json.loads(line.split("LAB_RESULT ", 1)[1])
@@ -86,9 +96,9 @@ def table(results: list[dict]) -> str:
     lines = []
     groups: dict[tuple, list[dict]] = {}
     for run in results:
-        groups.setdefault((run["scenario"], run["history"], run["container"], run["text"]), []).append(run)
-    for (scenario, history, container, text), runs in sorted(groups.items()):
-        lines.append(f"\n{scenario} · {history} history · {container} · {text} text · {len(runs)} run(s)")
+        groups.setdefault((run["scenario"], run["history"], run["reply"], run["container"], run["text"], run["animations"]), []).append(run)
+    for (scenario, history, reply, container, text, animations), runs in sorted(groups.items()):
+        lines.append(f"\n{scenario} · {history} history · {reply} reply · {container} · {text} text · animations {animations} · {len(runs)} run(s)")
         failures = [run["failure"] for run in runs if run.get("failure")]
         lines += [f"  FAILED: {failure}" for failure in failures]
         runs = [run for run in runs if not run.get("failure")]
@@ -117,6 +127,8 @@ def main() -> None:
     parser.add_argument("--containers", default="stack,collection", help="also: list")
     parser.add_argument("--texts", default="swiftui")
     parser.add_argument("--histories", default="long", help="short is 250 KB, long is 4 MB")
+    parser.add_argument("--replies", default="mixed", help="text leaves out code, tables and images")
+    parser.add_argument("--animations", default="on", help="the text fade and the trailer's logo: on, off or both, as on,off")
     parser.add_argument("--scenarios", default=",".join(SCENARIOS))
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--no-build", action="store_true", help="reuse the app from the last build")
@@ -154,22 +166,21 @@ def main() -> None:
     (out / "source.json").write_text(json.dumps(source, indent=2))
 
     results = []
+    variants = list(itertools.product(*(
+        getattr(options, name).split(",") for name in ("scenarios", "histories", "replies", "animations", "texts", "containers"))))
     for round_number in range(1, options.rounds + 1):
-        for scenario in options.scenarios.split(","):
-            for history in options.histories.split(","):
-                for text in options.texts.split(","):
-                    for container in options.containers.split(","):
-                        name = f"{round_number}-{scenario}-{history}-{container}-{text}"
-                        print(name, end=" ", flush=True)
-                        run = launch(start + [
-                            "-lab-container", container, "-lab-text", text,
-                            "-lab-history", history, "-lab-scenario", scenario,
-                        ], timeout=240)
-                        run.update(container=container, text=text, history=history, scenario=scenario,
-                                   round=round_number)
-                        (out / f"{name}.json").write_text(json.dumps(run, indent=2, sort_keys=True))
-                        results.append(run)
-                        print("failed" if run.get("failure") else "ok", flush=True)
+        for scenario, history, reply, animations, text, container in variants:
+            name = f"{round_number}-{scenario}-{history}-{reply}-{container}-{text}-{animations}"
+            print(name, end=" ", flush=True)
+            run = launch(start + [
+                "-lab-container", container, "-lab-text", text, "-lab-history", history,
+                "-lab-reply", reply, "-lab-animations", animations, "-lab-scenario", scenario,
+            ], timeout=240)
+            run.update(container=container, text=text, history=history, reply=reply, scenario=scenario,
+                       animations=animations, round=round_number)
+            (out / f"{name}.json").write_text(json.dumps(run, indent=2, sort_keys=True))
+            results.append(run)
+            print("failed" if run.get("failure") else "ok", flush=True)
     summary = table(results)
     (out / "summary.txt").write_text(summary + "\n")
     print(summary)
