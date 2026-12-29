@@ -55,6 +55,8 @@ class TranscriptLabCase: XCTestCase {
             app.buttons["Older"].tap()
             sleep(1)
             record("older \(page), \(whileStreaming ? "streaming" : "idle")")
+            // The other containers are known to lose it.
+            if container == "collection" { XCTAssertEqual(place.label, "Held within 0.0 pt", "older page \(page)") }
             drag(down: 0.25)
             sleep(1)
         }

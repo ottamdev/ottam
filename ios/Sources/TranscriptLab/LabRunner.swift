@@ -36,6 +36,7 @@ struct LabOptions {
     var reply = LabFixture.Reply.mixed
     var scenario = LabScenario.open
     var isAnimated = true
+    var speed = LabSpeed()
     /// How much of the reply to stream when open, in seconds; all of it if nil.
     var seconds: Double?
 
@@ -49,6 +50,8 @@ struct LabOptions {
         options.reply = defaults.string(forKey: "lab-reply").flatMap(LabFixture.Reply.init) ?? options.reply
         options.scenario = defaults.string(forKey: "lab-scenario").flatMap(LabScenario.init) ?? options.scenario
         options.isAnimated = defaults.string(forKey: "lab-animations") != "off"
+        if defaults.double(forKey: "lab-speed") > 0 { options.speed.tokensPerSecond = defaults.double(forKey: "lab-speed") }
+        options.speed.isUneven = defaults.string(forKey: "lab-arrival") == "uneven"
         options.seconds = defaults.object(forKey: "lab-seconds").map { _ in defaults.double(forKey: "lab-seconds") }
         return options
     }()
@@ -93,7 +96,9 @@ final class LabRunner {
         switch options.scenario {
         case .open:
             place = LabPlaceWatcher(scroll, transcript)
-            await LabStreamer(fixture, into: transcript, seconds: options.seconds).run()
+            let streamer = LabStreamer(fixture, into: transcript, at: options.speed, seconds: options.seconds)
+            await streamer.run()
+            precondition(streamer.endsAtLastRow, "Rows went missing from the reply")
         case .stream: await stream(fixture, transcript)
         case .detached, .selected:
             transcript.isPinned = false
@@ -158,11 +163,13 @@ final class LabRunner {
     // MARK: - Speed and memory
 
     private func stream(_ fixture: LabFixture, _ transcript: LabTranscript) async {
-        let streamer = LabStreamer(fixture, into: transcript)
+        let streamer = LabStreamer(fixture, into: transcript, at: options.speed, seconds: 20)
         let probe = LabProbe()
         probe.begin()
         await streamer.run()
         report["phase"] = probe.end()
+        report["tokens"] = streamer.tokenCount
+        report["characters"] = streamer.characters
         report["commits"] = streamer.commits
         report["modelMsPerCommit"] = 1_000 * streamer.modelSeconds / Double(max(1, streamer.commits))
         report["parseMsPerCommit"] = 1_000 * streamer.parseSeconds / Double(max(1, streamer.commits))
@@ -215,7 +222,7 @@ final class LabRunner {
 
     private func follow(_ scroll: UIScrollView, _ transcript: LabTranscript, _ fixture: LabFixture) async {
         let watcher = LabPlaceWatcher(scroll, transcript, onlyLooks: true)
-        await LabStreamer(fixture, into: transcript, seconds: 8).run()
+        await LabStreamer(fixture, into: transcript, at: options.speed, seconds: 8).run()
         let gaps = watcher.endGaps
         let off = gaps.compactMap(\.self).sorted()
         report["follow"] = String(

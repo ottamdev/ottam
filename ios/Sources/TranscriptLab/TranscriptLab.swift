@@ -23,6 +23,10 @@ struct TranscriptLab: View {
                 Text("Everything").tag(LabFixture.Reply.mixed)
                 Text("Text only").tag(LabFixture.Reply.text)
             }
+            Picker("Tokens per second", selection: $options.speed.tokensPerSecond) {
+                ForEach([50.0, 100, 150, 400, 800], id: \.self) { Text($0, format: .number) }
+            }
+            Toggle("Tokens arrive in handfuls", isOn: $options.speed.isUneven)
             Toggle("Animations", isOn: $options.isAnimated)
             Picker("History", selection: $options.history) {
                 Text("40 turns, 250 KB").tag(LabFixture.History.short)

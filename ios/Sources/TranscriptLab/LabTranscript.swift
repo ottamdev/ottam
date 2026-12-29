@@ -99,9 +99,13 @@ final class LabTranscript {
         onChange?(.append(rows.count))
     }
 
+    /// How many rows older pages have put above the ones there at the start.
+    @ObservationIgnored private(set) var prepended = 0
+
     func prepend(_ rows: [LabRowData]) async {
         let added = await Self.measured(rows, metrics)
         blocks.insert(contentsOf: added, at: 0)
+        prepended += rows.count
         onChange?(.prepend(rows.count))
     }
 
@@ -129,14 +133,59 @@ final class LabTranscript {
     }
 }
 
-/// Streams the fixture reply the way the Mac scenarios do: 64-byte chunks every
-/// 20 ms, published at most 30 times a second. Chunks are due by the clock, so a
-/// slow renderer gets larger commits instead of a slower stream.
+/// How a reply arrives.
+struct LabSpeed: Hashable {
+    /// A model writes 50 to 150, the fastest 300 to 400. The Mac scenarios stream
+    /// 64 bytes every 20 ms, which is about 800: a stress test.
+    var tokensPerSecond = 800.0
+    /// Whether tokens come a handful at a time, 30 to 170 ms apart: a guess at
+    /// what a network does, not measured. Otherwise each comes alone, evenly.
+    var isUneven = false
+
+    /// Cuts text about as a tokenizer does: a word with the space before it, in
+    /// pieces of at most six letters, or a run of one other character.
+    nonisolated static func tokens(of text: String) -> [String] {
+        var tokens: [String] = []
+        var token = ""
+        for character in text {
+            let isWord = character.isLetter || character.isNumber
+            let fits = switch token.last {
+            case nil: true
+            case let last? where isWord: last == " " || ((last.isLetter || last.isNumber) && token.count < 6)
+            case let last?: last == character
+            }
+            if !fits {
+                tokens.append(token)
+                token = ""
+            }
+            token.append(character)
+        }
+        return token.isEmpty ? tokens : tokens + [token]
+    }
+
+    /// When each of `count` tokens arrives, in seconds from the start.
+    func arrivals(_ count: Int) -> [CFTimeInterval] {
+        let even = (0..<count).map { Double($0) / tokensPerSecond }
+        guard isUneven else { return even }
+        var random = SeededRandom(state: 0x70CE)
+        var handful = 0.0
+        return even.map { due in
+            while handful < due { handful += 0.03 + 0.14 * Double(random.below(1_000)) / 1_000 }
+            return handful
+        }
+    }
+}
+
+/// Streams the fixture reply, published at most 30 times a second. Tokens are due
+/// by the clock, so a slow renderer gets larger commits instead of a slower stream.
 final class LabStreamer {
     private let transcript: LabTranscript
-    private let chunks: [String]
+    private let tokens: [String]
+    private let arrivals: [CFTimeInterval]
     private let turn: Int
-    private let base: Int
+    private let firstRow: Int
+    /// Where the reply starts now.
+    private var base: Int { firstRow + transcript.prepended }
     private let parser = LabBackgroundParser()
     private var isParsing = false
     private var delivered = 0
@@ -145,26 +194,34 @@ final class LabStreamer {
     private var finished: CheckedContinuation<Void, Never>?
 
     private(set) var commits = 0
+    var characters: Int { tokens.reduce(0) { $0 + $1.count } }
+    var tokenCount: Int { tokens.count }
     /// Time the main thread spent updating the model, which every renderer pays.
     private(set) var modelSeconds: CFTimeInterval = 0
     /// Time spent parsing, off the main thread.
     private(set) var parseSeconds: CFTimeInterval = 0
 
-    static let interval: CFTimeInterval = 0.02
-
-    init(_ fixture: LabFixture, into transcript: LabTranscript, seconds: Double? = nil) {
-        let all = StreamChunking.chunks(of: fixture.reply, fixedSize: 64)
-        chunks = seconds.map { Array(all.prefix(Int($0 / Self.interval))) } ?? all
+    /// Streams for `seconds`, or until the reply ends.
+    init(_ fixture: LabFixture, into transcript: LabTranscript, at speed: LabSpeed, seconds: Double? = nil) {
+        let all = LabSpeed.tokens(of: fixture.reply)
+        arrivals = Array(speed.arrivals(all.count).prefix { $0 <= seconds ?? .infinity })
+        tokens = Array(all.prefix(arrivals.count))
         turn = fixture.replyTurn
         self.transcript = transcript
         transcript.append(LabFixture.opening(turn: turn))
-        base = transcript.blocks.count
+        firstRow = transcript.blocks.count - transcript.prepended
     }
 
     /// The reply parsed in pieces must equal the reply parsed whole.
     var matchesFullParse: Bool {
         let whole = MarkdownBlockTreeParser.nodes(from: parser.source).map(LabContent.markdown)
         return whole == transcript.blocks[base...].map(\.content)
+    }
+
+    /// Whether the last row is the reply's last one, whatever went in above.
+    var endsAtLastRow: Bool {
+        let rows = MarkdownBlockTreeParser.nodes(from: parser.source).count
+        return transcript.blocks.last?.id == .init(turn: turn, part: .reply, index: rows - 1)
     }
 
     func start() {
@@ -194,12 +251,13 @@ final class LabStreamer {
             parseSeconds += parsed.seconds
         }
         guard !isParsing else { return }
-        let due = min(chunks.count, Int((CACurrentMediaTime() - started) / Self.interval) + 1)
+        let elapsed = CACurrentMediaTime() - started
+        let due = tokens[delivered...].indices.first { arrivals[$0] > elapsed } ?? tokens.count
         if due > delivered {
             isParsing = true
-            parser.submit(chunks[delivered..<due].joined())
+            parser.submit(tokens[delivered..<due].joined())
             delivered = due
-        } else if delivered == chunks.count {
+        } else if delivered == tokens.count {
             link?.invalidate()
             link = nil
             transcript.isRunning = false
