@@ -10,8 +10,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// The codex pin from `registry.rs`. Spelled out rather than imported: these
-/// tests assert what lands on disk, so a pin bump should fail loudly here.
+/// The codex pin from `backend/crates/ottam-agent/src/registry.rs`. Spelled
+/// out rather than imported: these tests assert what lands on disk, so a pin
+/// bump should fail loudly here.
 const CODEX_PACKAGE: &str = "@agentclientprotocol/codex-acp";
 const CODEX_VERSION: &str = "2.18.0";
 

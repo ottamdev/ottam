@@ -12,10 +12,11 @@ use crate::core_error::CoreError;
 use super::chat::ChatService;
 use ottam_protocol::{
     AgentAdapterInstallState, AgentAdapterPackage, AgentRuntimeStatus, AgentSignInEventParams,
-    AgentUpdateStatus, ConversationCancelRunResult, ConversationDeleteResult, ConversationID,
-    ConversationRunID, ConversationRunInputID, ConversationSetModeParams,
-    ConversationSetModeResult, ConversationStartRunParams, ConversationStartRunResult,
-    ConversationSteerRunParams, ConversationSteerRunResult, ConversationStopBackgroundTaskParams,
+    AgentUpdateStatus,
+    ConversationCancelRunResult, ConversationDeleteResult, ConversationID, ConversationRunID,
+    ConversationRunInputID, ConversationSetModeParams, ConversationSetModeResult,
+    ConversationStartRunParams, ConversationStartRunResult, ConversationSteerRunParams,
+    ConversationSteerRunResult, ConversationStopBackgroundTaskParams,
     ConversationStopBackgroundTaskResult, ProjectID, ProtocolNotification, RequestID,
     RunInputStatus, WorkspaceID, METHOD_AGENT_SIGN_IN_EVENT,
 };
@@ -60,6 +61,12 @@ pub(super) struct AgentRuntimeBridge {
     services: AgentServices,
 }
 
+/// The model catalog Core runs on: persisted under `app_home`, with ACP's
+/// feature names kept where older builds read them.
+fn model_catalog(app_home: &std::path::Path) -> ModelCatalogService {
+    ModelCatalogService::load_default(Some(app_home), crate::agent::is_acp_feature_name)
+}
+
 impl AgentRuntimeBridge {
     /// `app_home` is the Ottam home Core resolved at startup, the database's.
     pub(super) fn new(
@@ -71,10 +78,7 @@ impl AgentRuntimeBridge {
             outbound,
             client_link,
             MAX_DEFERRED_AGENT_REQUESTS,
-            Arc::new(ModelCatalogService::load_default(
-                Some(app_home),
-                crate::agent::is_acp_feature_name,
-            )),
+            Arc::new(model_catalog(app_home)),
             Some(app_home.to_path_buf()),
         )
     }
@@ -553,9 +557,7 @@ impl AgentRuntimeBridge {
     }
 
     pub(super) async fn cancel_conversations_runs(&self, conversations: &[ConversationID]) {
-        self.conversation
-            .cancel_conversations_runs(conversations)
-            .await;
+        self.conversation.cancel_conversations_runs(conversations).await;
     }
 
     /// Whether a run of the conversation is under way.

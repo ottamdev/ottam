@@ -29,8 +29,9 @@ user-invocable: true
 
 ## Each adapter
 
-- **Pin and digests.** For binary pins, check digests against a fresh
-  download.
+- **Pin and digests.** Pins live in
+  `backend/crates/ottam-agent/src/registry.rs`. For binary pins, check
+  digests against a fresh download.
 - **Node floor.** Look at the adapter's dependencies too. An adapter that
   declares no engine floor can still need a newer Node through one of them.
 - **Fixture.** Re-record it with the repository's recorder, comparing
