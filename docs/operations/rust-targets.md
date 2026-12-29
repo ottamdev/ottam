@@ -12,23 +12,31 @@ a caller that passes `--target-dir` (release builds) passes that dir to the
 script too. It keeps the target under `OTTAM_RUST_TARGET_MAX_GB` (default
 20, decimals allowed, 0 disables pruning).
 
+Pruning assumes a target dir owned by the developer. It refuses unusual
+filesystem layouts with a notice rather than defending against them.
+
 ## Rules
 
 - Pruning never removes anything while a Cargo process may be using the
   target. It takes every Cargo lock file in each profile dir without
-  waiting. If one is held, or the expected lock files are missing, it skips
-  with a notice. Cargo's lock-file names are internal and have changed
-  between versions, so an unfamiliar layout means skip, never prune unlocked.
+  waiting. If one is held, missing, or not a regular file, it skips with a
+  notice. Cargo's lock-file names are internal and have changed between
+  versions, so an unfamiliar layout means skip, never prune unlocked.
   `cargo clean` takes no build lock and breaks a build running in the same
   target, so pruning does not call it.
 - It works only inside the profile dirs it found and locked, through
   descriptors opened before locking. A profile dir or any other entry that
-  appears later, or that it did not lock, is left in place with a notice.
-- It never follows a symlink and never enters another filesystem. A
-  symlinked or separately mounted dir is skipped with a notice, so cleanup
-  cannot reach another checkout's cache.
-- On Linux it skips NFS targets: Cargo takes no locks there, so holding them
-  proves nothing.
+  appears later, or that it did not lock, is left in place with a notice. A
+  locked profile dir that holds another dir with Cargo lock files, such as a
+  custom profile named like a target triple, is ambiguous and skipped.
+- It never follows a symlink and never leaves the target's filesystem or,
+  on Linux, its mount. Each dir it opens must still be the entry it listed,
+  checked by device and inode. A symlinked, replaced, or separately mounted
+  dir, the trash included, is skipped with a notice, so cleanup cannot reach
+  another checkout's cache.
+- On Linux it classifies the target's mount by ID in the mount table. It
+  skips NFS, where Cargo takes no locks, and any filesystem it cannot
+  classify.
 - Every skip prints its reason, including when a held lock keeps the trash
   of an earlier prune. A pruning problem never fails the calling build; only
   a malformed cap does.
@@ -42,7 +50,9 @@ script too. It keeps the target under `OTTAM_RUST_TARGET_MAX_GB` (default
   stay, so a waiting Cargo locks the same files.
 - Removed entries are renamed into `.ottam-prune-trash` inside their own
   profile dir before deletion. An interrupted prune leaves only that dir,
-  and the next locked run deletes it.
+  and the next locked run deletes it. A `.ottam-prune-trash` at the top of
+  the target, left by an earlier version, does not count toward the cap and
+  is removed only while every lock is held.
 - Size counts files and dirs, and each hard-linked file once, as `du` does.
   rustc hard-links incremental work products into `deps/`.
 

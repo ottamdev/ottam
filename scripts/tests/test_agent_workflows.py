@@ -618,12 +618,15 @@ class RustTargetPruning(unittest.TestCase):
             os.utime(path, (mtime, mtime))
         return unit
 
-    def used(self, target=None):
-        descriptor = os.open(target or self.target, os.O_RDONLY | os.O_DIRECTORY)
+    def usage(self, target=None, omit=()):
+        dirs = PRUNER.Dirs()
         try:
-            return PRUNER.Usage(descriptor, os.fstat(descriptor).st_dev).used
+            return PRUNER.Usage(dirs, dirs.open_target(str(target or self.target)), omit=omit)
         finally:
-            os.close(descriptor)
+            dirs.close_all()
+
+    def used(self, target=None):
+        return self.usage(target).used
 
     def prune(self, cap, status=0):
         result = subprocess.run(
@@ -739,8 +742,8 @@ class RustTargetPruning(unittest.TestCase):
         release = self.target / "release"
         real_lock = PRUNER.lock
 
-        def lock_then_start_a_release_build(profiles, held):
-            real_lock(profiles, held)
+        def lock_then_start_a_release_build(dirs, profiles):
+            real_lock(dirs, profiles)
             # A Cargo starting now locks release/, which this prune never saw.
             self.make_target(self.target, "release")
 
@@ -761,7 +764,7 @@ class RustTargetPruning(unittest.TestCase):
         (self.profile / PRUNER.TRASH).mkdir()
         (self.profile / PRUNER.TRASH / "1-link").symlink_to(outside)
         output = self.prune(32 * KIB)
-        self.assertIn("skipped debug/incremental: not a real directory", output)
+        self.assertIn("skipped debug/incremental: debug/incremental is not a real directory", output)
         self.assertEqual(self.files(outside), before)
         self.assertFalse((self.profile / PRUNER.TRASH).exists())
 
@@ -779,32 +782,106 @@ class RustTargetPruning(unittest.TestCase):
         self.assertIn(".cargo-lock could not be locked", output)
         self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
 
-    def test_nfs_targets_are_skipped_on_linux(self):
-        target = os.path.realpath(self.target)
+    def on_linux_mounts(self, table, mount_of=lambda status: 40):
+        """Run as on Linux with a stubbed mount table and per-dir mount IDs."""
         mountinfo = self.temp / "mountinfo"
-        nfs_parent = os.path.dirname(target).replace(" ", "\\040")
-        mountinfo.write_text(
-            "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"
-            f"40 22 0:50 / {nfs_parent} rw,relatime - nfs4 server.example.invalid:/export rw\n")
-        self.assertTrue(PRUNER.on_nfs(target, str(mountinfo)))
-        # An inner local mount wins over the NFS mount around it.
-        with mountinfo.open("a") as table:
-            table.write(f"41 40 8:2 / {target} rw,relatime - ext4 /dev/sdb1 rw\n")
-        self.assertFalse(PRUNER.on_nfs(target, str(mountinfo)))
-        self.assertFalse(PRUNER.on_nfs(target, str(self.temp / "no-mountinfo")))
-        mountinfo.write_text(f"40 22 0:50 / {nfs_parent} rw - nfs server.example.invalid:/export rw\n")
-        with mock.patch.object(PRUNER, "PLATFORM", "linux"), \
-                mock.patch.object(PRUNER, "MOUNTINFO", str(mountinfo)):
+        mountinfo.write_text(table)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(PRUNER, "PLATFORM", "linux"))
+        stack.enter_context(mock.patch.object(PRUNER, "MOUNTINFO", str(mountinfo)))
+        stack.enter_context(mock.patch.object(
+            PRUNER, "mount_id", lambda descriptor: mount_of(os.fstat(descriptor))))
+        return stack
+
+    LOCAL = "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n40 22 8:1 /home /home rw - ext4 /dev/sda1 rw\n"
+
+    def test_mount_ids_and_filesystems_are_read_from_proc(self):
+        fdinfo = self.temp / "fdinfo"
+        fdinfo.mkdir()
+        (fdinfo / "7").write_text("pos:\t0\nflags:\t02304000\nmnt_id:\t40\nino:\t12\n")
+        with mock.patch.object(PRUNER, "FDINFO", str(fdinfo)):
+            self.assertEqual(PRUNER.mount_id(7), 40)
+            self.assertIsNone(PRUNER.mount_id(8))
+        table = self.temp / "mountinfo"
+        table.write_text(self.LOCAL + "41 40 0:50 / /home/nfs rw - nfs4 server.example.invalid:/export rw\n")
+        self.assertEqual(PRUNER.filesystem_type(41, str(table)), "nfs4")
+        self.assertEqual(PRUNER.filesystem_type(40, str(table)), "ext4")
+        self.assertIsNone(PRUNER.filesystem_type(99, str(table)))
+        self.assertIsNone(PRUNER.filesystem_type(40, str(self.temp / "no-mountinfo")))
+
+    def test_nfs_targets_are_skipped_on_linux(self):
+        table = self.LOCAL.replace("40 22 8:1 /home /home rw - ext4 /dev/sda1",
+                                   "40 22 0:50 / /home rw - nfs4 server.example.invalid:/export")
+        with self.on_linux_mounts(table):
             output = self.prune_here(32 * KIB)
         self.assertIn("it is on NFS, where Cargo takes no locks", output)
         self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
 
+    def test_an_unclassified_filesystem_is_skipped_on_linux(self):
+        for table in (self.LOCAL.replace("40 22", "41 22"), ""):
+            with self.subTest(table=table), self.on_linux_mounts(table):
+                output = self.prune_here(32 * KIB)
+                self.assertIn("could not be classified from the mount table", output)
+                self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_dir_on_another_mount_of_the_same_device_is_never_entered(self):
+        # A bind mount keeps st_dev; only the mount ID shows the boundary.
+        bound = os.stat(self.profile / "incremental").st_ino
+        with self.on_linux_mounts(self.LOCAL, lambda status: 41 if status.st_ino == bound else 40):
+            output = self.prune_here(32 * KIB)
+        self.assertIn("skipped debug/incremental: debug/incremental is on another mount", output)
+        self.assertIn("left debug/incremental in place", output)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+        self.assertFalse((self.profile / "deps").exists())
+
+    def test_a_fifo_lock_file_skips_without_blocking(self):
+        (self.profile / ".cargo-lock").unlink()
+        os.mkfifo(self.profile / ".cargo-lock")
+        output = self.prune(32 * KIB)
+        self.assertIn("debug/.cargo-lock is not a regular file", output)
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
+    def test_a_profile_holding_another_locked_profile_is_skipped(self):
+        # A custom profile named like a triple, holding a cross build's profile.
+        custom = self.target / "aarch64-apple-darwin"
+        self.make_target(self.target, custom.name)
+        self.make_target(custom, "debug")
+        before = self.files(custom)
+        with self.hold(custom / "debug/.cargo-build-lock"):
+            output = self.prune(32 * KIB)
+        self.assertIn("skipped aarch64-apple-darwin: it holds debug, another profile dir", output)
+        self.assertIn("next build is cold", output)
+        self.assertEqual(self.files(custom), before)
+        self.assertEqual(sorted(path.name for path in self.profile.iterdir()), sorted(LOCKS))
+
+    def test_legacy_top_level_trash_is_not_counted_and_goes_under_the_locks(self):
+        legacy = self.target / PRUNER.TRASH
+        self.blob(legacy / "1-old-1abc/s-session/query-cache.bin", 4 * UNIT)
+        cap = self.usage(omit=(PRUNER.TRASH,)).used + KIB
+        self.assertGreater(self.used(), cap)
+        with self.hold(self.profile / ".cargo-lock"):
+            output = self.prune(cap)
+        self.assertIn("left by an earlier version", output)
+        self.assertIn(".cargo-lock is held by a running Cargo", output)
+        self.assertTrue(legacy.exists())
+        self.assertEqual(self.prune(cap), "")
+        self.assertFalse(legacy.exists())
+        self.assertEqual(self.units(), ["middle-1abc", "new-1abc", "old-1abc"])
+
     def test_dirs_count_toward_the_size(self):
-        dirs = self.used()
+        before = self.usage()
         for index in range(64):
             (self.profile / f"empty-{index}").mkdir()
-        if os.stat(self.profile / "empty-0").st_blocks:
-            self.assertGreater(self.used(), dirs)
+        after = self.usage()
+        self.assertEqual(len(after.size), len(before.size) + 64)
+        blocks = os.stat(self.profile / "empty-0").st_blocks * 512
+        self.assertEqual(after.used, before.used + 64 * blocks + self.growth(before, after))
+
+    def growth(self, before, after):
+        """Bytes the parent dir itself grew by while gaining entries."""
+        parent = os.stat(self.profile)
+        key = (parent.st_dev, parent.st_ino)
+        return after.size[key] - before.size[key]
 
     def checkout(self, helper=None):
         """A checkout holding the entry point; `helper` replaces the Python half."""
