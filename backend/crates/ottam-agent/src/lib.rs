@@ -42,7 +42,8 @@ pub use instances::{
     existing_setup, AgentInstance, AgentInstanceId, ExistingSetup, HarnessDefinition, HarnessId,
     HomeLayout, EXISTING_SETUP_HARNESSES,
 };
-pub use launch_env::{definition_unset_variables, launch_unset_variables, unset_variables};
+use launch_env::launch_unset_variables;
+pub use launch_env::{definition_unset_variables, unset_variables};
 pub use model_catalog::{
     pinned_adapter_package, CatalogChangeSink, ModelCatalogService, PersistedFeatureNames,
 };
@@ -51,14 +52,14 @@ pub use refresh_lock::{
     is_refreshing, wait_for_release, wait_for_release_within, CLAUDE_REFRESH_LOCK,
     MANAGED_REFRESH_WAIT,
 };
-pub use registry::{
-    built_in_definitions, AgentRegistry, ConversationAdapterLease, ReplayAdmission, RuntimeProbe,
-    ShutdownOperation, SystemRuntimeProbe, CLAUDE_AGENT_ID, OMP_AGENT_ID,
-};
 /// The in-process test engine Core's factory builds; only the test seams
 /// register it.
 #[cfg(test_seams)]
 pub use registry::TEST_NATIVE_AGENT_ID;
+pub use registry::{
+    built_in_definitions, AgentRegistry, ConversationAdapterLease, ReplayAdmission, RuntimeProbe,
+    ShutdownOperation, SystemRuntimeProbe, CLAUDE_AGENT_ID, OMP_AGENT_ID,
+};
 pub use runtime_install::{AcceptedInstall, RuntimeInstallEventSink, RuntimeInstallService};
 pub use setup_detection::{
     detect as detect_existing_setup, read_config, summary as existing_setup_summary, DetectedSetup,

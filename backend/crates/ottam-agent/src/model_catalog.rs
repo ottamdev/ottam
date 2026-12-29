@@ -267,7 +267,7 @@ impl ModelCatalogService {
 
     /// Which feature names this catalog writes to `agentAdvertises`. A
     /// catalog built without one keeps every name in `otherFeatures`.
-    pub fn with_persisted_feature_names(mut self, persisted_names: PersistedFeatureNames) -> Self {
+    fn with_persisted_feature_names(mut self, persisted_names: PersistedFeatureNames) -> Self {
         self.persisted_feature_names = persisted_names;
         self
     }

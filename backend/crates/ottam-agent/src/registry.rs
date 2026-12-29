@@ -29,20 +29,7 @@ pub const OMP_AGENT_ID: &str = "omp";
 pub(crate) const AGY_AGENT_ID: &str = "agy";
 /// A binary-lane agent that installs from `OTTAM_TEST_BINARY_AGENT_URL`,
 /// for exercising the download path without a real vendor binary.
-#[cfg(test_seams)]
 pub(crate) const TEST_BINARY_AGENT_ID: &str = "test.binary";
-
-/// Whether `agent_id` is the binary-lane test agent, which only the test
-/// seams register.
-#[cfg(test_seams)]
-fn is_test_binary_agent(agent_id: &AgentId) -> bool {
-    agent_id.0 == TEST_BINARY_AGENT_ID
-}
-
-#[cfg(not(test_seams))]
-fn is_test_binary_agent(_agent_id: &AgentId) -> bool {
-    false
-}
 /// Adapter versions are pinned rather than tracked with `@latest` so an
 /// upstream release cannot change what every user runs without an app release.
 /// Bump deliberately; `ModelCatalogService` re-probes when a pin moves. Each
@@ -1847,7 +1834,7 @@ impl AgentRegistry {
         // Product harnesses must never resolve a deleted seed via a template.
         if self.persistent_instances.load(Ordering::Acquire)
             && agent_id.0 != TEST_NATIVE_AGENT_ID
-            && !is_test_binary_agent(agent_id)
+            && agent_id.0 != TEST_BINARY_AGENT_ID
         {
             return Err(HarnessError::new(
                 HarnessErrorKind::AgentNotFound,

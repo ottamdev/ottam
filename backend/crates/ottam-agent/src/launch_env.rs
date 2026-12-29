@@ -73,6 +73,6 @@ pub fn definition_unset_variables(definition: &AgentDefinition) -> Vec<String> {
 
 /// What an adapter launch removes from core's environment, for another
 /// process started on the agent's behalf (the plan-usage probe).
-pub fn launch_unset_variables(definition: &AgentDefinition) -> Vec<String> {
+pub(crate) fn launch_unset_variables(definition: &AgentDefinition) -> Vec<String> {
     unset_variables(definition, std::env::vars())
 }
