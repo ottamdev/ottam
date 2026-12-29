@@ -16,17 +16,27 @@ struct TranscriptLab: View {
             Picker("Text", selection: $options.text) {
                 Text("SwiftUI Text").tag(LabTextKind.swiftUI)
                 Text("UITextView").tag(LabTextKind.uiKit)
+                Text("UITextView per run").tag(LabTextKind.run)
                 Text("Native").tag(LabTextKind.native)
                 Text("SwiftUI Text, selected across").tag(LabTextKind.drawn)
             }
             Picker("Reply", selection: $options.reply) {
                 Text("Everything").tag(LabFixture.Reply.mixed)
                 Text("Text only").tag(LabFixture.Reply.text)
+                Text("Long code block").tag(LabFixture.Reply.code)
             }
             Picker("Tokens per second", selection: $options.speed.tokensPerSecond) {
                 ForEach([50.0, 100, 150, 400, 800], id: \.self) { Text($0, format: .number) }
             }
             Toggle("Tokens arrive in handfuls", isOn: $options.speed.isUneven)
+            Picker("Update every", selection: $options.speed.secondsBetweenUpdates) {
+                Text("33 ms").tag(1.0 / 30)
+                Text("67 ms").tag(1.0 / 15)
+                Text("100 ms").tag(1.0 / 10)
+            }
+            Picker("Fade", selection: $options.fade) {
+                ForEach(LabFade.allCases, id: \.self) { Text($0.name).tag($0) }
+            }
             Toggle("Animations", isOn: $options.isAnimated)
             Picker("History", selection: $options.history) {
                 Text("40 turns, 250 KB").tag(LabFixture.History.short)

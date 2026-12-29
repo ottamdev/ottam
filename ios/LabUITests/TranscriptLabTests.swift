@@ -155,9 +155,9 @@ class SelectionCase: XCTestCase {
     }
 
     @MainActor
-    func open(_ arguments: [String]) {
+    func open(_ arguments: [String], text: String = "native") {
         continueAfterFailure = false
-        app.launchArguments = ["-lab-container", "collection", "-lab-text", "native"] + arguments
+        app.launchArguments = ["-lab-container", "collection", "-lab-text", text] + arguments
         app.launch()
         XCTAssertTrue(app.staticTexts["lab.place"].waitForExistence(timeout: 15))
     }
@@ -319,6 +319,59 @@ final class SelectionLargestTextTests: SelectionCase {
         XCTAssertGreaterThanOrEqual(text.components(separatedBy: "\n").count, 2)
         assertOrdered(text)
     }
+}
+
+/// UIKit's own selection, in one text view per run of text. In the lab a view's
+/// label is what is selected in it.
+final class RunSelectionTests: SelectionCase {
+    @MainActor private var chosen: String {
+        app.textViews.allElementsBoundByIndex.map(\.label).first { !$0.isEmpty } ?? ""
+    }
+
+    @MainActor
+    private func photograph(_ name: String) {
+        shoot(name)
+        print("LAB_SELECTED \(name) | \(chosen.debugDescription.prefix(600))")
+    }
+
+    @MainActor func testAcrossBlocks() {
+        open(["-lab-seconds", "2", "-lab-reply", "text"], text: "run")
+        sleep(3)
+        scroll(150)
+        point(120, 260).press(forDuration: 0.8, thenDragTo: point(330, 560), withVelocity: .slow, thenHoldForDuration: 0.3)
+        sleep(1)
+        photograph("run 1 across blocks")
+        XCTAssertGreaterThanOrEqual(chosen.components(separatedBy: "\n").count, 3, "crossed fewer than 3 blocks")
+        assertOrdered(chosen)
+        XCTAssertTrue(app.menuItems["Copy"].exists || app.buttons["Copy"].exists, "no Copy in the menu")
+    }
+
+    @MainActor func testSurvivesStreaming() {
+        open(["-lab-reply", "text", "-lab-speed", "150"], text: "run")
+        sleep(5)
+        scroll(120)
+        point(120, 260).press(forDuration: 0.8, thenDragTo: point(330, 420), withVelocity: .slow, thenHoldForDuration: 0.3)
+        sleep(1)
+        let text = chosen
+        photograph("run 2 while streaming")
+        XCTAssertFalse(text.isEmpty)
+        sleep(4)
+        photograph("run 3 after more text")
+        XCTAssertEqual(chosen, text, "changed while text arrived")
+    }
+}
+
+final class CollectionRunTests: TranscriptLabCase {
+    @MainActor func testReading() { read("collection", text: "run") }
+}
+
+final class CollectionLargestRunTests: TranscriptLabCase {
+    @MainActor func testReading() { readAtLargestText("collection", text: "run") }
+}
+
+final class CollectionOlderPageRunTests: TranscriptLabCase {
+    @MainActor func testStreaming() { readOlder("collection", text: "run", whileStreaming: true) }
+    @MainActor func testIdle() { readOlder("collection", text: "run", whileStreaming: false) }
 }
 
 // One class each, so Xcode runs them side by side on cloned simulators.

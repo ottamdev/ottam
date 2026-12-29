@@ -37,6 +37,9 @@ struct LabOptions {
     var scenario = LabScenario.open
     var isAnimated = true
     var speed = LabSpeed()
+    var fade = LabFade.today
+    /// Whether text blocks that follow each other are one row.
+    var merges: Bool { text == .run && container == .collection }
     /// How much of the reply to stream when open, in seconds; all of it if nil.
     var seconds: Double?
 
@@ -52,6 +55,11 @@ struct LabOptions {
         options.isAnimated = defaults.string(forKey: "lab-animations") != "off"
         if defaults.double(forKey: "lab-speed") > 0 { options.speed.tokensPerSecond = defaults.double(forKey: "lab-speed") }
         options.speed.isUneven = defaults.string(forKey: "lab-arrival") == "uneven"
+        options.speed.head = defaults.integer(forKey: "lab-head")
+        if defaults.double(forKey: "lab-pace") > 0 {
+            options.speed.secondsBetweenUpdates = defaults.double(forKey: "lab-pace") / 1_000
+        }
+        options.fade = defaults.string(forKey: "lab-fade").flatMap(LabFade.init) ?? options.fade
         options.seconds = defaults.object(forKey: "lab-seconds").map { _ in defaults.double(forKey: "lab-seconds") }
         return options
     }()
@@ -72,8 +80,9 @@ final class LabRunner {
     func run() async {
         UIApplication.shared.isIdleTimerDisabled = true
         describeRun()
+        LabFade.current = options.fade
         recordMemory("launch")
-        let fixture = await LabFixture.load(options.history, reply: options.reply)
+        let fixture = await LabFixture.load(options.history, reply: options.reply, merging: options.merges)
         older = fixture.older
         recordMemory("model")
         let measuringAt = CACurrentMediaTime()
@@ -96,7 +105,9 @@ final class LabRunner {
         switch options.scenario {
         case .open:
             place = LabPlaceWatcher(scroll, transcript)
-            let streamer = LabStreamer(fixture, into: transcript, at: options.speed, seconds: options.seconds)
+            let streamer = LabStreamer(
+                fixture, into: transcript, at: options.speed, merging: options.merges, seconds: options.seconds
+            )
             await streamer.run()
             precondition(streamer.endsAtLastRow, "Rows went missing from the reply")
         case .stream: await stream(fixture, transcript)
@@ -163,10 +174,12 @@ final class LabRunner {
     // MARK: - Speed and memory
 
     private func stream(_ fixture: LabFixture, _ transcript: LabTranscript) async {
-        let streamer = LabStreamer(fixture, into: transcript, at: options.speed, seconds: 20)
+        let streamer = LabStreamer(fixture, into: transcript, at: options.speed, merging: options.merges, seconds: 20)
         let probe = LabProbe()
+        streamer.start()
+        if options.speed.head > 0 { await pause(1) }
         probe.begin()
-        await streamer.run()
+        await streamer.finish()
         report["phase"] = probe.end()
         report["tokens"] = streamer.tokenCount
         report["characters"] = streamer.characters
@@ -222,7 +235,7 @@ final class LabRunner {
 
     private func follow(_ scroll: UIScrollView, _ transcript: LabTranscript, _ fixture: LabFixture) async {
         let watcher = LabPlaceWatcher(scroll, transcript, onlyLooks: true)
-        await LabStreamer(fixture, into: transcript, at: options.speed, seconds: 8).run()
+        await LabStreamer(fixture, into: transcript, at: options.speed, merging: options.merges, seconds: 8).run()
         let gaps = watcher.endGaps
         let off = gaps.compactMap(\.self).sorted()
         report["follow"] = String(
@@ -303,6 +316,9 @@ final class LabRunner {
         report["history"] = options.history.rawValue
         report["animations"] = options.isAnimated ? "on" : "off"
         report["reply"] = options.reply.rawValue
+        report["paceMs"] = 1_000 * options.speed.secondsBetweenUpdates
+        report["head"] = options.speed.head
+        report["fade"] = options.fade.rawValue
         report["replyBytes"] = options.reply.markdown.utf8.count
         report["scenario"] = options.scenario.rawValue
         report["os"] = process.operatingSystemVersionString

@@ -25,6 +25,27 @@ nonisolated enum LabContent: Equatable, Sendable {
     case prompt(String)
     case tool(LabTool)
     case markdown(MarkdownBlockNode)
+    /// Text blocks that follow each other, drawn as one row.
+    case run([MarkdownBlockNode])
+
+    /// One row for each block, or with `merging` one for each run of text.
+    static func rows(of nodes: some Collection<MarkdownBlockNode>, merging: Bool) -> [LabContent] {
+        var rows: [LabContent] = []
+        var run: [MarkdownBlockNode] = []
+        for node in nodes {
+            let row = LabContent.markdown(node)
+            if merging, row.isPlainText {
+                run.append(node)
+                continue
+            }
+            if !run.isEmpty { rows.append(.run(run)) }
+            run = []
+            rows.append(row)
+        }
+        return run.isEmpty ? rows : rows + [.run(run)]
+    }
+
+    var blockCount: Int { if case .run(let nodes) = self { nodes.count } else { 1 } }
 }
 
 nonisolated struct LabRowData: Sendable {
@@ -47,11 +68,16 @@ nonisolated struct LabFixture: Sendable {
         case mixed
         /// Only what is drawn as plain text: no code, tables or images.
         case text
+        /// A code block of 400 lines.
+        case code
 
         var markdown: String {
             switch self {
             case .mixed: TranscriptFixtureCatalog.singleReply()
             case .text: Self.textOnly
+            case .code: "Here is the file:\n\n```swift\n" + (1...400).map { line in
+                "    let value\(line) = compute(\(line * 37 % 911), for: request) // step \(line)"
+            }.joined(separator: "\n") + "\n```\n"
             }
         }
 
@@ -81,14 +107,14 @@ nonisolated struct LabFixture: Sendable {
     static let olderTurns = 20
 
     @concurrent
-    static func load(_ history: History, reply: Reply) async -> LabFixture {
+    static func load(_ history: History, reply: Reply, merging: Bool) async -> LabFixture {
         let replies = switch history {
         case .short: TranscriptFixtureCatalog.streamingTurns()
         case .long: TranscriptFixtureCatalog.longHistoryReplies()
         }
         let turns = await withTaskGroup(of: (Int, [LabRowData]).self) { group in
             for (turn, reply) in replies.enumerated() {
-                group.addTask { (turn, rows(turn: turn, reply: reply)) }
+                group.addTask { (turn, rows(turn: turn, reply: reply, merging: merging)) }
             }
             var turns = [[LabRowData]](repeating: [], count: replies.count)
             for await (turn, rows) in group { turns[turn] = rows }
@@ -124,9 +150,10 @@ nonisolated struct LabFixture: Sendable {
         ]
     }
 
-    private static func rows(turn: Int, reply: String) -> [LabRowData] {
-        opening(turn: turn) + MarkdownBlockTreeParser.nodes(from: reply).enumerated().map { index, node in
-            LabRowData(id: .init(turn: turn, part: .reply, index: index), content: .markdown(node))
+    private static func rows(turn: Int, reply: String, merging: Bool) -> [LabRowData] {
+        let content = LabContent.rows(of: MarkdownBlockTreeParser.nodes(from: reply), merging: merging)
+        return opening(turn: turn) + content.enumerated().map { index, content in
+            LabRowData(id: .init(turn: turn, part: .reply, index: index), content: content)
         }
     }
 }

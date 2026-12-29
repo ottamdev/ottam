@@ -27,12 +27,13 @@ final class LabBlock: Identifiable {
     }
 
     fileprivate func markArrival() { arrivedAt = CACurrentMediaTime() }
+    var hasJustArrived: Bool { CACurrentMediaTime() - arrivedAt < 0.1 }
 
     /// What is new in the text now on screen, once. Text that came while the row
     /// was out of sight is not news.
     func arrival(in text: NSString) -> NSRange? {
         defer { seen = text as String }
-        return CACurrentMediaTime() - arrivedAt < 0.1 ? text.rangeAdded(to: seen) : nil
+        return hasJustArrived ? text.rangeAdded(to: seen) : nil
     }
 }
 
@@ -141,6 +142,11 @@ struct LabSpeed: Hashable {
     /// Whether tokens come a handful at a time, 30 to 170 ms apart: a guess at
     /// what a network does, not measured. Otherwise each comes alone, evenly.
     var isUneven = false
+    /// The least time between two updates of the screen. Core sends text every
+    /// 33 ms, and so does the Mac app show it.
+    var secondsBetweenUpdates = 1.0 / 30
+    /// How many tokens are there from the start, for a reply already long.
+    var head = 0
 
     /// Cuts text about as a tokenizer does: a word with the space before it, in
     /// pieces of at most six letters, or a run of one other character.
@@ -165,7 +171,7 @@ struct LabSpeed: Hashable {
 
     /// When each of `count` tokens arrives, in seconds from the start.
     func arrivals(_ count: Int) -> [CFTimeInterval] {
-        let even = (0..<count).map { Double($0) / tokensPerSecond }
+        let even = (0..<count).map { Double(max(0, $0 - head)) / tokensPerSecond }
         guard isUneven else { return even }
         var random = SeededRandom(state: 0x70CE)
         var handful = 0.0
@@ -182,8 +188,14 @@ final class LabStreamer {
     private let transcript: LabTranscript
     private let tokens: [String]
     private let arrivals: [CFTimeInterval]
+    private let speed: LabSpeed
+    private let merging: Bool
     private let turn: Int
     private let firstRow: Int
+    /// The reply's blocks, and the first block of each row.
+    private var nodes: [MarkdownBlockNode] = []
+    private var firstNodes: [Int] = []
+    private var updatedAt: CFTimeInterval = 0
     /// Where the reply starts now.
     private var base: Int { firstRow + transcript.prepended }
     private let parser = LabBackgroundParser()
@@ -202,7 +214,11 @@ final class LabStreamer {
     private(set) var parseSeconds: CFTimeInterval = 0
 
     /// Streams for `seconds`, or until the reply ends.
-    init(_ fixture: LabFixture, into transcript: LabTranscript, at speed: LabSpeed, seconds: Double? = nil) {
+    init(
+        _ fixture: LabFixture, into transcript: LabTranscript, at speed: LabSpeed, merging: Bool, seconds: Double? = nil
+    ) {
+        self.speed = speed
+        self.merging = merging
         let all = LabSpeed.tokens(of: fixture.reply)
         arrivals = Array(speed.arrivals(all.count).prefix { $0 <= seconds ?? .infinity })
         tokens = Array(all.prefix(arrivals.count))
@@ -214,13 +230,13 @@ final class LabStreamer {
 
     /// The reply parsed in pieces must equal the reply parsed whole.
     var matchesFullParse: Bool {
-        let whole = MarkdownBlockTreeParser.nodes(from: parser.source).map(LabContent.markdown)
+        let whole = LabContent.rows(of: MarkdownBlockTreeParser.nodes(from: parser.source), merging: merging)
         return whole == transcript.blocks[base...].map(\.content)
     }
 
     /// Whether the last row is the reply's last one, whatever went in above.
     var endsAtLastRow: Bool {
-        let rows = MarkdownBlockTreeParser.nodes(from: parser.source).count
+        let rows = LabContent.rows(of: MarkdownBlockTreeParser.nodes(from: parser.source), merging: merging).count
         return transcript.blocks.last?.id == .init(turn: turn, part: .reply, index: rows - 1)
     }
 
@@ -238,20 +254,39 @@ final class LabStreamer {
         await withCheckedContinuation { finished = $0 }
     }
 
+    private func show(_ parsed: LabBackgroundParser.Result) {
+        nodes.replaceSubrange(parsed.start..., with: parsed.nodes)
+        // The row before may take the new text in.
+        var row = firstNodes.lastIndex { $0 <= parsed.start } ?? 0
+        if row > 0, firstNodes[row] == parsed.start { row -= 1 }
+        var node = row < firstNodes.count ? firstNodes[row] : 0
+        let rows = LabContent.rows(of: nodes[node...], merging: merging)
+        firstNodes.removeSubrange(row...)
+        for content in rows {
+            firstNodes.append(node)
+            node += content.blockCount
+        }
+        transcript.replaceTail(from: base + row, with: rows.enumerated().map { offset, content in
+            LabRowData(id: .init(turn: turn, part: .reply, index: row + offset), content: content)
+        })
+    }
+
     /// Shows what was parsed since the last tick, then hands over what is due now.
     @objc private func tick() {
         if let parsed = parser.take() {
             isParsing = false
             let begin = CACurrentMediaTime()
-            transcript.replaceTail(from: base + parsed.start, with: parsed.nodes.enumerated().map { offset, node in
-                LabRowData(id: .init(turn: turn, part: .reply, index: parsed.start + offset), content: .markdown(node))
-            })
+            show(parsed)
             commits += 1
             modelSeconds += CACurrentMediaTime() - begin
             parseSeconds += parsed.seconds
         }
         guard !isParsing else { return }
-        let elapsed = CACurrentMediaTime() - started
+        let now = CACurrentMediaTime()
+        // Ticks do not come at exact times.
+        guard now - updatedAt > speed.secondsBetweenUpdates - 0.01 else { return }
+        updatedAt = now
+        let elapsed = now - started
         let due = tokens[delivered...].indices.first { arrivals[$0] > elapsed } ?? tokens.count
         if due > delivered {
             isParsing = true

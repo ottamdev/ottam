@@ -8,6 +8,8 @@ enum LabTextKind: String, CaseIterable {
     case swiftUI = "swiftui"
     /// A `UITextView` that does not scroll.
     case uiKit = "uikit"
+    /// A `UITextView` for each run of text blocks. Collection view only.
+    case run
     /// A Core Text row with no SwiftUI in it, for plain text in the collection
     /// view. Code, tables, prompts and cards stay SwiftUI.
     case native
@@ -61,6 +63,8 @@ struct LabRow: View {
             LabToolCard(tool: tool)
         case .markdown(let node):
             LabMarkdownBlock(node: node, block: block)
+        case .run:
+            EmptyView()
         }
     }
 }
@@ -84,6 +88,43 @@ private struct LabToolCard: View {
         }
         .padding(12)
         .background(.fill.quaternary, in: .rect(cornerRadius: 12))
+    }
+}
+
+/// Code or a table: scrolls sideways, and is copied whole with its button.
+private struct LabCopyCard<Content: View>: View {
+    let title: String
+    let text: () -> String
+    @ViewBuilder let content: Content
+    @State private var copies = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(title).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = text()
+                    copies += 1
+                } label: {
+                    Label("Copy", systemImage: copies == 0 ? "square.on.square" : "checkmark")
+                        .labelStyle(.iconOnly)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 44, height: 36)
+                }
+                .foregroundStyle(.secondary)
+                .sensoryFeedback(.success, trigger: copies)
+            }
+            .font(.footnote)
+            .padding(.leading, 12)
+            ScrollView(.horizontal) { content.padding([.horizontal, .bottom], 12) }
+                .scrollIndicators(.hidden)
+        }
+        .background(.fill.quaternary, in: .rect(cornerRadius: 12))
+        .task(id: copies) {
+            guard copies > 0, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            copies = 0
+        }
     }
 }
 
@@ -117,13 +158,10 @@ private struct LabMarkdownBlock: View {
             LabText(node.inline, of: block, style: level < 3 ? .title3 : .headline, isBold: true)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, 8)
-        case .codeBlock(_, let code):
-            ScrollView(.horizontal) {
+        case .codeBlock(let language, let code):
+            LabCopyCard(title: language?.capitalized ?? "Code", text: { code }) {
                 LabText(AttributedString(code), style: .footnote, isMonospaced: true, wraps: false)
-                    .padding(12)
             }
-            .scrollIndicators(.hidden)
-            .background(.fill.quaternary, in: .rect(cornerRadius: 12))
         case .listItem(let depth, let marker, let isContinuation):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(isContinuation ? "" : marker.text)
@@ -135,7 +173,7 @@ private struct LabMarkdownBlock: View {
         case .thematicBreak:
             Divider()
         case .table(let header, let rows, _):
-            ScrollView(.horizontal) {
+            LabCopyCard(title: "Table", text: { Self.tabbed(header, rows) }) {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 8) {
                     if let header {
                         cells(header).bold()
@@ -143,11 +181,15 @@ private struct LabMarkdownBlock: View {
                     }
                     ForEach(rows.indices, id: \.self) { cells(rows[$0]) }
                 }
-                .padding(12)
             }
-            .scrollIndicators(.hidden)
-            .background(.fill.quaternary, in: .rect(cornerRadius: 12))
         }
+    }
+
+    /// Cells between tabs, which spreadsheets and notes paste as a table.
+    private static func tabbed(_ header: [AttributedString]?, _ rows: [[AttributedString]]) -> String {
+        ((header.map { [$0] } ?? []) + rows)
+            .map { $0.map { String($0.characters) }.joined(separator: "\t") }
+            .joined(separator: "\n")
     }
 
     private func cells(_ row: [AttributedString]) -> some View {
@@ -195,7 +237,9 @@ struct LabText: View {
             swiftUIText
         case .drawn:
             if let block { anchored(to: block) } else { swiftUIText.textSelection(.enabled) }
-        case .swiftUI, .native:
+        case .run where !wraps:
+            swiftUIText
+        case .swiftUI, .native, .run:
             swiftUIText.textSelection(.enabled)
         case .uiKit:
             LabTextView(source: self)

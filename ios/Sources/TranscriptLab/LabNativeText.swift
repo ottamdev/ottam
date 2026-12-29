@@ -55,7 +55,7 @@ nonisolated struct LabFonts: Equatable, Sendable {
         style: UIFont.TextStyle = .body,
         isBold: Bool = false,
         isMonospaced: Bool = false
-    ) -> NSAttributedString {
+    ) -> NSMutableAttributedString {
         let result = NSMutableAttributedString()
         for run in text.runs {
             let intent = run.inlinePresentationIntent ?? []
@@ -302,7 +302,7 @@ final class LabNativeTextView: UIView {
         setNeedsDisplay()
         let text = layout.text.string as NSString
         let arrived = isFading ? text.rangeAdded(to: old) : nil
-        fade.update(over: self, showing: arrived, layout.rects)
+        fade.update(over: self, showing: arrived, in: text, layout.rects)
     }
 
     func clear() {
