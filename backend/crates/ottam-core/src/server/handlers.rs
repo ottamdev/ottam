@@ -1471,7 +1471,7 @@ impl AgentServer {
             }
             Err(error) => {
                 tracing::warn!(error = %error, "terminal.open failed");
-                core_error_response(request.id, -32000, error)
+                core_error_response(request.id, -32000, CoreError::from(error))
             }
         }
     }
@@ -1483,7 +1483,7 @@ impl AgentServer {
         };
         match self
             .terminal_manager()
-            .and_then(|manager| manager.write(params))
+            .and_then(|manager| Ok(manager.write(params)?))
         {
             Ok(result) => success_response(request.id, result),
             Err(error) => core_error_response(request.id, -32000, error),
@@ -1499,7 +1499,7 @@ impl AgentServer {
             Err(response) => return response,
         };
         let result = match self.terminal_manager() {
-            Ok(manager) => manager.resize(params).await,
+            Ok(manager) => manager.resize(params).await.map_err(CoreError::from),
             Err(error) => Err(error),
         };
         match result {
@@ -1515,7 +1515,7 @@ impl AgentServer {
         };
         match self
             .terminal_manager_mut()
-            .and_then(|manager| manager.close(params))
+            .and_then(|manager| Ok(manager.close(params)?))
         {
             Ok(result) => success_response(request.id, result),
             Err(error) => core_error_response(request.id, -32000, error),
@@ -1529,7 +1529,7 @@ impl AgentServer {
         };
         match self
             .terminal_manager()
-            .and_then(|manager| manager.list(&params.workspace_id))
+            .and_then(|manager| Ok(manager.list(&params.workspace_id)?))
         {
             Ok(result) => success_response(request.id, result),
             Err(error) => core_error_response(request.id, -32000, error),
@@ -1545,7 +1545,7 @@ impl AgentServer {
             Err(response) => return response,
         };
         match self.terminal_manager_mut().and_then(|manager| {
-            manager.close_terminal_id(&params.workspace_id, &params.terminal_id)
+            Ok(manager.close_terminal_id(&params.workspace_id, &params.terminal_id)?)
         }) {
             Ok(()) => success_response(request.id, TerminalEmptyResult {}),
             Err(error) => core_error_response(request.id, -32000, error),
@@ -1562,11 +1562,11 @@ impl AgentServer {
                 Err(response) => return response,
             };
         match self.terminal_manager().and_then(|manager| {
-            manager.update_metadata(
+            Ok(manager.update_metadata(
                 &params.workspace_id,
                 &params.terminal_id,
                 params.title.as_deref(),
-            )
+            )?)
         }) {
             Ok(result) => success_response(request.id, result),
             Err(error) => core_error_response(request.id, -32000, error),
@@ -1588,7 +1588,7 @@ impl AgentServer {
             .unwrap_or(DEFAULT_REPLAY_BYTES)
             .min(MAX_REPLAY_BYTES);
         match self.terminal_manager().and_then(|manager| {
-            manager.replay(params.workspace_id.as_ref(), &params.terminal_id, max_bytes)
+            Ok(manager.replay(params.workspace_id.as_ref(), &params.terminal_id, max_bytes)?)
         }) {
             Ok(result) => success_response(request.id, result),
             Err(error) => core_error_response(request.id, -32000, error),

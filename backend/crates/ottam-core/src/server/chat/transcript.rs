@@ -3044,6 +3044,23 @@ mod tests {
         chat.record_transcript_update(&conversation, &run, text("in progress", None))
             .await
             .unwrap();
+        // Checkpoint the live item now. The coordinator's one-second
+        // checkpoint can still publish capture status at any point below, so
+        // only deltas that carry transcript content count as publications.
+        chat.transcript_coordinator.drain().await;
+        let mut published = move || {
+            std::iter::from_fn(|| notifications.try_recv().ok())
+                .map(|notification| notification.frame)
+                .filter(|frame| {
+                    let params = &frame["params"];
+                    params["items"].as_array().is_some_and(|v| !v.is_empty())
+                        || params["bodyAppends"]
+                            .as_array()
+                            .is_some_and(|v| !v.is_empty())
+                })
+                .collect::<Vec<_>>()
+        };
+        published();
         let before = page(&chat, &conversation).await;
         let events = chat
             .record_run_events(
@@ -3068,10 +3085,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(events.len(), 3, "lifecycle events still persist");
-        assert!(matches!(
-            notifications.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
+        assert!(published().is_empty(), "lifecycle events publish no items");
         assert_eq!(page(&chat, &conversation).await.items, before.items);
         assert_eq!(page(&chat, &conversation).await.sequence, before.sequence);
 
@@ -3081,10 +3095,9 @@ mod tests {
                 "requestID":"p", "title":"Run command", "outcomeLabel":"Allow once", "allowed":true
             }})),
         ]).await.unwrap();
-        let notification = notifications
-            .try_recv()
-            .expect("permission boundary is published")
-            .frame;
+        let published = published();
+        assert_eq!(published.len(), 1, "only the permission boundary");
+        let notification = &published[0];
         assert_eq!(
             notification["method"],
             NOTIFICATION_CONVERSATION_TRANSCRIPT_DELTA
@@ -3094,10 +3107,6 @@ mod tests {
             .unwrap()
             .iter()
             .any(|item| item["kind"] == "permission"));
-        assert!(matches!(
-            notifications.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
         assert_eq!(
             page(&chat, &conversation).await.sequence,
             before.sequence + 1

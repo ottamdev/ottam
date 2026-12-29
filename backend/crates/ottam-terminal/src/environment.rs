@@ -1,4 +1,4 @@
-use crate::core_error::CoreError;
+use crate::error::{TerminalError, TerminalErrorKind};
 use ottam_protocol::ProjectID;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,27 +7,23 @@ pub(super) fn resolve_cwd(
     requested_cwd: Option<&str>,
     root: &Path,
     project_id: Option<&ProjectID>,
-) -> Result<PathBuf, CoreError> {
+) -> Result<PathBuf, TerminalError> {
     let cwd = match requested_cwd {
         Some(cwd) if !cwd.trim().is_empty() => PathBuf::from(cwd),
         _ => root.to_path_buf(),
     };
     let canonical = canonicalize_directory(&cwd).map_err(|message| {
-        let error = CoreError::new("terminalCwdInvalid", message)
+        TerminalError::new(TerminalErrorKind::CwdInvalid, message)
             .with_path(cwd.to_string_lossy())
-            .recoverable(true);
-        attach_project(error, project_id)
+            .with_project_id(project_id)
     })?;
     if !canonical.starts_with(root) {
-        return Err(attach_project(
-            CoreError::new(
-                "terminalCwdOutsideWorkingRoot",
-                "terminal cwd must be inside its working root",
-            )
-            .with_path(canonical.to_string_lossy())
-            .recoverable(true),
-            project_id,
-        ));
+        return Err(TerminalError::new(
+            TerminalErrorKind::CwdOutsideWorkingRoot,
+            "terminal cwd must be inside its working root",
+        )
+        .with_path(canonical.to_string_lossy())
+        .with_project_id(project_id));
     }
     Ok(canonical)
 }
@@ -85,11 +81,4 @@ pub(super) fn terminal_terminfo() -> Option<String> {
     }
 
     None
-}
-
-pub(super) fn attach_project(error: CoreError, project_id: Option<&ProjectID>) -> CoreError {
-    match project_id {
-        Some(project_id) => error.with_project_id(project_id),
-        None => error,
-    }
 }

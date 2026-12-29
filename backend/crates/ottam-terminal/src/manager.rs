@@ -1,9 +1,12 @@
 use super::environment::{canonicalize_directory, default_shell, resolve_cwd};
+use super::error::{TerminalError, TerminalErrorKind};
+use super::events::{TerminalEventSender, TerminalEvents};
 use super::input::{EnqueueError, TERMINAL_INPUT_QUEUE_BYTES};
-use super::output_queue::TerminalEventSender;
-use super::pty::{terminal_not_found, TerminalRuntimeStatus, TerminalSession, TERMINAL_DRAIN_TIMEOUT};
+use super::pty::{
+    terminal_not_found, unknown_session, TerminalRuntimeStatus, TerminalSession,
+    TERMINAL_DRAIN_TIMEOUT,
+};
 use super::{TerminalIdentity, TerminalSpawnSpec, TerminalSpawner, TerminalWorkspaceIdentity};
-use crate::core_error::CoreError;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use ottam_protocol::{
@@ -28,11 +31,13 @@ pub struct TerminalManager {
 }
 
 impl TerminalManager {
-    pub fn new(events: TerminalEventSender, handle: Handle) -> Self {
+    /// `events` receives every session's output and exit, from the session's
+    /// read loop; see [`TerminalEvents`] for what that requires of it.
+    pub fn new(events: Arc<dyn TerminalEvents>, handle: Handle) -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             next_session_number: Arc::new(AtomicU64::new(1)),
-            events,
+            events: TerminalEventSender::new(events),
             handle,
             tasks: TaskTracker::new(),
         }
@@ -43,11 +48,10 @@ impl TerminalManager {
         params: TerminalOpenParams,
         working_root: WorkingRootSummary,
         root: &Path,
-    ) -> Result<TerminalSessionSummary, CoreError> {
+    ) -> Result<TerminalSessionSummary, TerminalError> {
         let root = canonicalize_directory(root).map_err(|message| {
-            CoreError::new("terminalCwdInvalid", message)
+            TerminalError::new(TerminalErrorKind::CwdInvalid, message)
                 .with_path(root.to_string_lossy())
-                .recoverable(true)
         })?;
         let cwd = resolve_cwd(
             params.cwd.as_deref(),
@@ -76,18 +80,18 @@ impl TerminalManager {
 
     /// Start a PTY session from an already-resolved spec.
     ///
-    /// `terminal.open` is one caller; core's own flows are the other, and they
-    /// need a specific program rather than the user's shell. Everything the
-    /// wire protocol does not carry lives in [`TerminalSpawnSpec`].
-    pub(crate) async fn spawn_session(
+    /// `terminal.open` is one caller; the owner's own flows are the other, and
+    /// they need a specific program rather than the user's shell. Everything
+    /// the wire protocol does not carry lives in [`TerminalSpawnSpec`].
+    pub async fn spawn_session(
         &self,
         spec: TerminalSpawnSpec,
-    ) -> Result<TerminalIdentity, CoreError> {
+    ) -> Result<TerminalIdentity, TerminalError> {
         self.spawner().spawn_session(spec).await
     }
 
     /// A detachable handle onto this manager's session registry.
-    pub(crate) fn spawner(&self) -> TerminalSpawner {
+    pub fn spawner(&self) -> TerminalSpawner {
         TerminalSpawner::from_shared(
             Arc::clone(&self.sessions),
             Arc::clone(&self.next_session_number),
@@ -104,50 +108,45 @@ impl TerminalManager {
         Arc::clone(&self.sessions)
     }
 
-    pub fn write(&self, params: TerminalWriteParams) -> Result<TerminalEmptyResult, CoreError> {
+    pub fn write(&self, params: TerminalWriteParams) -> Result<TerminalEmptyResult, TerminalError> {
         let bytes = STANDARD
             .decode(params.data_base64.as_bytes())
             .map_err(|error| {
-                CoreError::new(
-                    "terminalWriteInvalid",
+                TerminalError::new(
+                    TerminalErrorKind::WriteInvalid,
                     format!("invalid terminal write dataBase64: {error}"),
                 )
-                .recoverable(true)
             })?;
         let session = self.session(&params.session_id)?;
         // Queue and return: the session's writer drains into the PTY as it
         // becomes writable, so a program that stops reading stdin stalls only
         // its own input, not the dispatcher. Success means accepted, in order.
         let mut input = session.input.lock().map_err(|_| {
-            CoreError::new("terminalWriteFailed", "terminal writer lock is poisoned")
-                .recoverable(true)
-        })?;
-        let input = input.as_mut().ok_or_else(|| {
-            CoreError::new(
-                "unknownTerminalSession",
-                format!("unknown terminal sessionID: {}", params.session_id.0),
+            TerminalError::new(
+                TerminalErrorKind::WriteFailed,
+                "terminal writer lock is poisoned",
             )
-            .recoverable(true)
         })?;
+        let input = input
+            .as_mut()
+            .ok_or_else(|| unknown_session(&params.session_id))?;
         let write_failed = |detail: String| {
-            CoreError::new(
-                "terminalWriteFailed",
+            TerminalError::new(
+                TerminalErrorKind::WriteFailed,
                 format!("failed to write terminal input: {detail}"),
             )
-            .recoverable(true)
         };
         let writer = input
             .writer(&session.cancel, &self.tasks, &self.handle)
             .map_err(|error| write_failed(error.to_string()))?;
         writer.enqueue(bytes).map_err(|error| match error {
-            EnqueueError::Busy => CoreError::new(
-                "terminalInputBusy",
+            EnqueueError::Busy => TerminalError::new(
+                TerminalErrorKind::InputBusy,
                 format!(
                     "terminal input queue is full ({TERMINAL_INPUT_QUEUE_BYTES} bytes); \
                      the program is not reading its input"
                 ),
-            )
-            .recoverable(true),
+            ),
             EnqueueError::Closed => write_failed("the terminal input writer stopped".to_string()),
         })?;
         Ok(TerminalEmptyResult {})
@@ -156,7 +155,7 @@ impl TerminalManager {
     pub async fn resize(
         &self,
         params: TerminalResizeParams,
-    ) -> Result<TerminalEmptyResult, CoreError> {
+    ) -> Result<TerminalEmptyResult, TerminalError> {
         let session = self.session(&params.session_id)?;
         let size = PtySize {
             rows: params.rows.max(1),
@@ -166,22 +165,19 @@ impl TerminalManager {
         };
         {
             let master = session.master.lock().map_err(|_| {
-                CoreError::new("terminalResizeFailed", "terminal PTY lock is poisoned")
-                    .recoverable(true)
-            })?;
-            let master = master.as_ref().ok_or_else(|| {
-                CoreError::new(
-                    "unknownTerminalSession",
-                    format!("unknown terminal sessionID: {}", params.session_id.0),
+                TerminalError::new(
+                    TerminalErrorKind::ResizeFailed,
+                    "terminal PTY lock is poisoned",
                 )
-                .recoverable(true)
             })?;
+            let master = master
+                .as_ref()
+                .ok_or_else(|| unknown_session(&params.session_id))?;
             master.resize(size).map_err(|error| {
-                CoreError::new(
-                    "terminalResizeFailed",
+                TerminalError::new(
+                    TerminalErrorKind::ResizeFailed,
                     format!("failed to resize terminal: {error}"),
                 )
-                .recoverable(true)
             })?;
         }
         if let Ok(mut identity) = session.identity.lock() {
@@ -191,22 +187,21 @@ impl TerminalManager {
         Ok(TerminalEmptyResult {})
     }
 
-    pub fn close(&mut self, params: TerminalCloseParams) -> Result<TerminalEmptyResult, CoreError> {
+    pub fn close(
+        &mut self,
+        params: TerminalCloseParams,
+    ) -> Result<TerminalEmptyResult, TerminalError> {
         let session = self
             .sessions
             .lock()
             .map_err(|_| {
-                CoreError::new("terminalCloseFailed", "terminal registry lock is poisoned")
-                    .recoverable(true)
+                TerminalError::new(
+                    TerminalErrorKind::CloseFailed,
+                    "terminal registry lock is poisoned",
+                )
             })?
             .remove(&params.session_id)
-            .ok_or_else(|| {
-                CoreError::new(
-                    "unknownTerminalSession",
-                    format!("unknown terminal sessionID: {}", params.session_id.0),
-                )
-                .recoverable(true)
-            })?;
+            .ok_or_else(|| unknown_session(&params.session_id))?;
         // Kill first: the child dies, its slave closes, the master EOFs, and the
         // read task drains to EOF before reaping. `cancel` is only the bounded
         // fallback for a wedged grandchild that holds the PTY open.
@@ -218,13 +213,15 @@ impl TerminalManager {
         &mut self,
         workspace_id: &WorkspaceID,
         terminal_id: &TerminalID,
-    ) -> Result<(), CoreError> {
+    ) -> Result<(), TerminalError> {
         let session = self
             .sessions
             .lock()
             .map_err(|_| {
-                CoreError::new("terminalCloseFailed", "terminal registry lock is poisoned")
-                    .recoverable(true)
+                TerminalError::new(
+                    TerminalErrorKind::CloseFailed,
+                    "terminal registry lock is poisoned",
+                )
             })?
             .iter()
             .find(|(_, session)| {
@@ -242,14 +239,16 @@ impl TerminalManager {
         Ok(())
     }
 
-    pub fn list(&self, workspace_id: &WorkspaceID) -> Result<TerminalListResult, CoreError> {
+    pub fn list(&self, workspace_id: &WorkspaceID) -> Result<TerminalListResult, TerminalError> {
         let sessions = self.sessions.lock().map_err(|_| {
-            CoreError::new("terminalListFailed", "terminal registry lock is poisoned")
-                .recoverable(true)
+            TerminalError::new(
+                TerminalErrorKind::ListFailed,
+                "terminal registry lock is poisoned",
+            )
         })?;
         let mut terminals = sessions
             .values()
-            // Hidden sessions belong to a flow core is driving, not to the
+            // Hidden sessions belong to a flow the owner is driving, not to the
             // user's terminal list; showing one would offer a tab whose input
             // nobody owns.
             .filter_map(|session| {
@@ -271,7 +270,7 @@ impl TerminalManager {
         workspace_id: &WorkspaceID,
         terminal_id: &TerminalID,
         title: Option<&str>,
-    ) -> Result<TerminalEmptyResult, CoreError> {
+    ) -> Result<TerminalEmptyResult, TerminalError> {
         let session = self
             .session_for_terminal_id(Some(workspace_id), terminal_id)?
             .ok_or_else(|| terminal_not_found(terminal_id))?;
@@ -279,8 +278,10 @@ impl TerminalManager {
             return Ok(TerminalEmptyResult {});
         };
         *session.title.lock().map_err(|_| {
-            CoreError::new("terminalUpdateFailed", "terminal title lock is poisoned")
-                .recoverable(true)
+            TerminalError::new(
+                TerminalErrorKind::UpdateFailed,
+                "terminal title lock is poisoned",
+            )
         })? = title.to_string();
         Ok(TerminalEmptyResult {})
     }
@@ -293,7 +294,7 @@ impl TerminalManager {
         workspace_id: Option<&WorkspaceID>,
         terminal_id: &TerminalID,
         max_bytes: u64,
-    ) -> Result<TerminalReplayResult, CoreError> {
+    ) -> Result<TerminalReplayResult, TerminalError> {
         let session = self
             .session_for_terminal_id(workspace_id, terminal_id)?
             .ok_or_else(|| terminal_not_found(terminal_id))?;
@@ -301,11 +302,10 @@ impl TerminalManager {
             .scrollback
             .lock()
             .map_err(|_| {
-                CoreError::new(
-                    "terminalReplayFailed",
+                TerminalError::new(
+                    TerminalErrorKind::ReplayFailed,
                     "terminal scrollback lock is poisoned",
                 )
-                .recoverable(true)
             })?
             .replay(terminal_id.clone(), max_bytes);
         result
@@ -355,9 +355,14 @@ impl TerminalManager {
     }
 
     /// Tear down every terminal on server shutdown: kill + cancel each session,
-    /// close the event sender (so trailing `terminal.exited` notifications are
-    /// suppressed, matching the previous synchronous shutdown), then wait —
-    /// bounded — for the read tasks to finish their EOF-driven reap.
+    /// close the event sender, then wait — bounded — for the read tasks to
+    /// finish their EOF-driven reap. Closing the sender is the cutoff: an exit
+    /// offered after it is suppressed, and the owner releases its transport
+    /// through [`TerminalEvents::shutdown`]. Sessions are signalled before the
+    /// cutoff, so a child that exits at once may still report its exit first,
+    /// and an exit already handed to the owner can still flush. A read task
+    /// whose child ignores the hangup outlives the wait; it holds the events
+    /// but no longer the transport.
     pub async fn close_all(&mut self) {
         let session_ids = self
             .sessions
@@ -377,37 +382,36 @@ impl TerminalManager {
         }
     }
 
-    fn session(&self, session_id: &TerminalSessionID) -> Result<Arc<TerminalSession>, CoreError> {
+    /// Every read and input task the manager started; once `close_all` has
+    /// closed it, `wait` resolves when the last one finishes.
+    #[cfg(test)]
+    pub(crate) fn read_tasks(&self) -> TaskTracker {
+        self.tasks.clone()
+    }
+
+    fn session(
+        &self,
+        session_id: &TerminalSessionID,
+    ) -> Result<Arc<TerminalSession>, TerminalError> {
         let session = self
             .sessions
             .lock()
             .map_err(|_| {
-                CoreError::new(
-                    "terminalRegistryFailed",
+                TerminalError::new(
+                    TerminalErrorKind::RegistryFailed,
                     "terminal registry lock is poisoned",
                 )
-                .recoverable(true)
             })?
             .get(session_id)
             .cloned()
-            .ok_or_else(|| {
-                CoreError::new(
-                    "unknownTerminalSession",
-                    format!("unknown terminal sessionID: {}", session_id.0),
-                )
-                .recoverable(true)
-            })?;
+            .ok_or_else(|| unknown_session(session_id))?;
         let running = session
             .status
             .lock()
             .map(|status| *status == TerminalRuntimeStatus::Running)
             .unwrap_or(false);
         if !running {
-            return Err(CoreError::new(
-                "unknownTerminalSession",
-                format!("unknown terminal sessionID: {}", session_id.0),
-            )
-            .recoverable(true));
+            return Err(unknown_session(session_id));
         }
         Ok(session)
     }
@@ -418,16 +422,15 @@ impl TerminalManager {
         &self,
         workspace_id: Option<&WorkspaceID>,
         terminal_id: &TerminalID,
-    ) -> Result<Option<Arc<TerminalSession>>, CoreError> {
+    ) -> Result<Option<Arc<TerminalSession>>, TerminalError> {
         Ok(self
             .sessions
             .lock()
             .map_err(|_| {
-                CoreError::new(
-                    "terminalRegistryFailed",
+                TerminalError::new(
+                    TerminalErrorKind::RegistryFailed,
                     "terminal registry lock is poisoned",
                 )
-                .recoverable(true)
             })?
             .values()
             .find(|session| {

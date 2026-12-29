@@ -1,9 +1,6 @@
 use crate::storage::models::{ProjectSource, WorkspaceId};
 use crate::storage::repositories::ProjectRepository;
 use crate::storage::Database;
-use crate::terminal::{
-    terminal_output_queue_max_bytes, TerminalEventSender, TerminalManager, TerminalOutputQueue,
-};
 use ottam_protocol::{
     CoreInstanceID, ProjectID, ProjectSourceID, ProtocolNotification, ProtocolRequest, RequestID,
     METHOD_CONVERSATION_CANCEL_RUN, METHOD_CONVERSATION_CREATE,
@@ -24,6 +21,7 @@ use ottam_protocol::{
     METHOD_WORKSPACE_CREATE, METHOD_WORKSPACE_GET, METHOD_WORKSPACE_LIST, METHOD_WORKSPACE_OPEN,
     METHOD_WORKSPACE_REMOVE_PROJECT, METHOD_WORKSPACE_RESTORE, METHOD_WORKSPACE_UPDATE,
 };
+use ottam_terminal::{terminal_output_queue_max_bytes, TerminalManager, TerminalOutputQueue};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -48,6 +46,7 @@ mod request_params;
 mod responses;
 mod runtime_store;
 mod storage_cache;
+mod terminal_events;
 mod text;
 mod transport;
 mod workspaces;
@@ -62,8 +61,6 @@ use responses::{
 };
 use transport::{reader_task, writer_task, InboundMessage, PeerClosableOutput};
 
-#[cfg(test)]
-pub(crate) use outbound::test_sink;
 pub(crate) use outbound::OutboundSink;
 
 /// Bound on inbound lines buffered between the reader task and the dispatcher.
@@ -427,7 +424,10 @@ impl AgentServer {
         // operation should never spawn agent/npx probe subprocesses.
 
         let terminal_manager = TerminalManager::new(
-            TerminalEventSender::new(outbound.clone(), terminal_output.clone()),
+            std::sync::Arc::new(terminal_events::CoreTerminalEvents::new(
+                outbound.clone(),
+                terminal_output.clone(),
+            )),
             tokio::runtime::Handle::current(),
         );
         // The sign-in service outlives the request that starts it, so it holds a

@@ -1,18 +1,14 @@
-use super::environment::{attach_project, terminal_term, terminal_terminfo};
+use super::environment::{terminal_term, terminal_terminfo};
+use super::error::{TerminalError, TerminalErrorKind};
+use super::events::TerminalEventSender;
 use super::input::SessionInput;
-#[cfg(test)]
-use super::output_queue::TerminalOutputQueue;
-use super::output_queue::{TerminalEventSender, READ_BUFFER_BYTES};
-use super::scrollback::{
-    TerminalScrollback, COMPLETED_SCROLLBACK_MAX_BYTES, SCROLLBACK_MAX_BYTES,
-};
-use crate::core_error::CoreError;
+use super::output_queue::READ_BUFFER_BYTES;
+use super::scrollback::{TerminalScrollback, COMPLETED_SCROLLBACK_MAX_BYTES, SCROLLBACK_MAX_BYTES};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use ottam_protocol::{
     ProjectID, TerminalExitedParams, TerminalID, TerminalOutputDeltaParams, TerminalRecordSummary,
     TerminalSessionID, TerminalSessionSummary, WorkingRootSummary, WorkspaceID,
-    METHOD_TERMINAL_EXITED,
 };
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
@@ -33,14 +29,15 @@ use tokio_util::task::TaskTracker;
 pub(super) const TERMINAL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The slice of the terminal registry owner that starts and stops sessions,
-/// detached from the server that owns the registry behind `&mut self`.
+/// detached from the owner that holds the registry behind `&mut self`.
 ///
-/// Core's own flows spawn PTYs from background tasks — a sign-in that outlives
-/// the request that began it cannot borrow the server. Cloning this shares the
-/// same registry, so a session started through a spawner is an ordinary session:
-/// `terminal.write`, `replay`, `close` and shutdown reaping all find it.
+/// The owner's own flows spawn PTYs from background tasks — a sign-in that
+/// outlives the request that began it cannot borrow the owner. Cloning this
+/// shares the same registry, so a session started through a spawner is an
+/// ordinary session: `terminal.write`, `replay`, `close` and shutdown reaping
+/// all find it.
 #[derive(Clone)]
-pub(crate) struct TerminalSpawner {
+pub struct TerminalSpawner {
     sessions: Arc<Mutex<HashMap<TerminalSessionID, Arc<TerminalSession>>>>,
     next_session_number: Arc<AtomicU64>,
     events: TerminalEventSender,
@@ -65,10 +62,10 @@ enum TerminalStartupFailure {
 
 /// Everything needed to start a PTY session that the `terminal.open` request
 /// does not itself carry. `terminal.open` fills it with the user's shell and no
-/// arguments; core's own flows name a program.
-pub(crate) struct TerminalSpawnSpec {
+/// arguments; the owner's own flows name a program.
+pub struct TerminalSpawnSpec {
     /// Absent for a session that belongs to no workspace — a sign-in login,
-    /// which core drives and the user never lists.
+    /// which the owner drives and the user never lists.
     pub workspace: Option<TerminalWorkspaceIdentity>,
     /// Already resolved and canonicalized — `spawn_session` does not interpret it.
     pub cwd: PathBuf,
@@ -81,8 +78,8 @@ pub(crate) struct TerminalSpawnSpec {
     pub cols: u16,
     pub hidden: bool,
     /// Receives the child's exit status when the session is reaped. This is the
-    /// only exit signal available to core itself: `terminal.exited` goes to the
-    /// client, which by definition never asked for a hidden session.
+    /// only exit signal available to the owner itself: `terminal.exited` goes to
+    /// the client, which by definition never asked for a hidden session.
     pub exit_observer: Option<tokio::sync::oneshot::Sender<Option<i32>>>,
 }
 
@@ -90,7 +87,7 @@ pub(crate) struct TerminalSpawnSpec {
 /// together: a terminal that belongs to no workspace resolved no working root
 /// either, so neither can be present without the other.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TerminalWorkspaceIdentity {
+pub struct TerminalWorkspaceIdentity {
     pub workspace_id: WorkspaceID,
     pub working_root: WorkingRootSummary,
 }
@@ -102,7 +99,7 @@ pub(crate) struct TerminalWorkspaceIdentity {
 /// and so one is always in hand. That is what lets a workspace-less login
 /// terminal exist without weakening the type every ordinary terminal uses.
 #[derive(Debug, Clone)]
-pub(crate) struct TerminalIdentity {
+pub struct TerminalIdentity {
     pub session_id: TerminalSessionID,
     pub terminal_id: TerminalID,
     pub cwd: String,
@@ -340,7 +337,7 @@ impl PendingPtySession {
         self.session = Some(session);
     }
 
-    fn insert_session(&mut self) -> Result<(), CoreError> {
+    fn insert_session(&mut self) -> Result<(), TerminalError> {
         let session = Arc::clone(
             self.session
                 .as_ref()
@@ -349,8 +346,10 @@ impl PendingPtySession {
         self.sessions
             .lock()
             .map_err(|_| {
-                CoreError::new("terminalOpenFailed", "terminal registry lock is poisoned")
-                    .recoverable(true)
+                TerminalError::new(
+                    TerminalErrorKind::OpenFailed,
+                    "terminal registry lock is poisoned",
+                )
             })?
             .insert(self.session_id.clone(), session);
         self.registered = true;
@@ -452,7 +451,7 @@ impl TerminalSpawner {
         self.startup_failure == Some(failure)
     }
 
-    fn prepare_terminal_io(&self, pending: &mut PendingPtySession) -> Result<(), CoreError> {
+    fn prepare_terminal_io(&self, pending: &mut PendingPtySession) -> Result<(), TerminalError> {
         #[cfg(test)]
         if self.should_fail_startup(TerminalStartupFailure::MasterFd) {
             return Err(injected_terminal_startup_error(
@@ -466,11 +465,9 @@ impl TerminalSpawner {
         let master_fd = match pending.master_fd() {
             Some(master_fd) => master_fd,
             None => {
-                return Err(CoreError::new(
-                    "terminalOpenFailed",
+                return Err(open_failed(
                     "terminal PTY master file descriptor is unavailable",
-                )
-                .recoverable(true));
+                ));
             }
         };
         #[cfg(test)]
@@ -479,26 +476,22 @@ impl TerminalSpawner {
                 TerminalStartupFailure::ReaderDup,
             ));
         }
-        pending.set_read_fd(dup_nonblocking(master_fd).map_err(|error| {
-            CoreError::new(
-                "terminalOpenFailed",
-                format!("failed to attach terminal reader: {error}"),
-            )
-            .recoverable(true)
-        })?);
+        pending.set_read_fd(
+            dup_nonblocking(master_fd).map_err(|error| {
+                open_failed(format!("failed to attach terminal reader: {error}"))
+            })?,
+        );
         #[cfg(test)]
         if self.should_fail_startup(TerminalStartupFailure::WriterDup) {
             return Err(injected_terminal_startup_error(
                 TerminalStartupFailure::WriterDup,
             ));
         }
-        pending.set_write_fd(dup_nonblocking(master_fd).map_err(|error| {
-            CoreError::new(
-                "terminalOpenFailed",
-                format!("failed to attach terminal writer: {error}"),
-            )
-            .recoverable(true)
-        })?);
+        pending.set_write_fd(
+            dup_nonblocking(master_fd).map_err(|error| {
+                open_failed(format!("failed to attach terminal writer: {error}"))
+            })?,
+        );
         #[cfg(test)]
         if self.should_fail_startup(TerminalStartupFailure::ReactorRegistration) {
             return Err(injected_terminal_startup_error(
@@ -506,11 +499,9 @@ impl TerminalSpawner {
             ));
         }
         pending.register_reader().map_err(|error| {
-            CoreError::new(
-                "terminalOpenFailed",
-                format!("failed to register terminal reader with the reactor: {error}"),
-            )
-            .recoverable(true)
+            open_failed(format!(
+                "failed to register terminal reader with the reactor: {error}"
+            ))
         })?;
         Ok(())
     }
@@ -519,7 +510,7 @@ impl TerminalSpawner {
         &self,
         pending: &mut PendingPtySession,
         runtime: PreparedTerminalRuntime,
-    ) -> Result<(TerminalIdentity, Arc<TerminalSession>), CoreError> {
+    ) -> Result<(TerminalIdentity, Arc<TerminalSession>), TerminalError> {
         #[cfg(test)]
         if self.should_fail_startup(TerminalStartupFailure::WaiterThread) {
             return Err(injected_terminal_startup_error(
@@ -534,11 +525,9 @@ impl TerminalSpawner {
         // back to the async read loop over a oneshot.
         let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<Option<i32>>();
         if let Err(error) = pending.spawn_waiter(exit_tx) {
-            return Err(CoreError::new(
-                "terminalOpenFailed",
-                format!("failed to spawn terminal waiter thread: {error}"),
-            )
-            .recoverable(true));
+            return Err(open_failed(format!(
+                "failed to spawn terminal waiter thread: {error}"
+            )));
         }
 
         let PreparedTerminalRuntime {
@@ -578,13 +567,13 @@ impl TerminalSpawner {
 
     /// Start a PTY session from an already-resolved spec.
     ///
-    /// `terminal.open` is one caller; core's own flows are the other, and they
-    /// need a specific program rather than the user's shell. Everything the
-    /// wire protocol does not carry lives in [`TerminalSpawnSpec`].
-    pub(crate) async fn spawn_session(
+    /// `terminal.open` is one caller; the owner's own flows are the other, and
+    /// they need a specific program rather than the user's shell. Everything
+    /// the wire protocol does not carry lives in [`TerminalSpawnSpec`].
+    pub async fn spawn_session(
         &self,
         spec: TerminalSpawnSpec,
-    ) -> Result<TerminalIdentity, CoreError> {
+    ) -> Result<TerminalIdentity, TerminalError> {
         let TerminalSpawnSpec {
             workspace,
             cwd,
@@ -621,13 +610,7 @@ impl TerminalSpawner {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(|error| {
-                CoreError::new(
-                    "terminalOpenFailed",
-                    format!("failed to open terminal PTY: {error}"),
-                )
-                .recoverable(true)
-            })?;
+            .map_err(|error| open_failed(format!("failed to open terminal PTY: {error}")))?;
 
         let command = build_terminal_command(&shell, &args, &cwd, &extra_env);
 
@@ -637,13 +620,10 @@ impl TerminalSpawner {
                 TerminalStartupFailure::ChildSpawn,
             ));
         }
-        let child = pair.slave.spawn_command(command).map_err(|error| {
-            CoreError::new(
-                "terminalOpenFailed",
-                format!("failed to spawn terminal shell: {error}"),
-            )
-            .recoverable(true)
-        })?;
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|error| open_failed(format!("failed to spawn terminal shell: {error}")))?;
         let killer = child.clone_killer();
         let mut pending = PendingPtySession::new(
             Arc::clone(&self.sessions),
@@ -697,7 +677,7 @@ impl TerminalSpawner {
     /// or is waiting for someone to type — core cannot tell which from the bytes
     /// themselves, but it can tell that nothing is happening, which is what the
     /// sign-in reveal timer is built on.
-    pub(crate) fn output_bytes(&self, session_id: &TerminalSessionID) -> Option<u64> {
+    pub fn output_bytes(&self, session_id: &TerminalSessionID) -> Option<u64> {
         let sessions = self.sessions.lock().ok()?;
         let session = sessions.get(session_id)?;
         Some(session.last_byte_offset.load(Ordering::Relaxed))
@@ -707,7 +687,7 @@ impl TerminalSpawner {
     ///
     /// Idempotent — a session that already exited or was closed is simply
     /// absent, which is the normal case for a login the user completed.
-    pub(crate) fn close_session(&self, session_id: &TerminalSessionID) {
+    pub fn close_session(&self, session_id: &TerminalSessionID) {
         let session = match self.sessions.lock() {
             Ok(mut sessions) => sessions.remove(session_id),
             Err(_) => None,
@@ -719,12 +699,12 @@ impl TerminalSpawner {
 }
 
 #[cfg(test)]
-fn injected_terminal_startup_error(failure: TerminalStartupFailure) -> CoreError {
-    CoreError::new(
-        "terminalOpenFailed",
-        format!("injected terminal startup failure at {failure:?}"),
-    )
-    .recoverable(true)
+fn injected_terminal_startup_error(failure: TerminalStartupFailure) -> TerminalError {
+    open_failed(format!("injected terminal startup failure at {failure:?}"))
+}
+
+fn open_failed(message: impl Into<String>) -> TerminalError {
+    TerminalError::new(TerminalErrorKind::OpenFailed, message)
 }
 
 pub(super) struct TerminalSession {
@@ -788,34 +768,27 @@ impl TerminalSession {
     pub(super) fn record_summary(
         &self,
         workspace: &TerminalWorkspaceIdentity,
-    ) -> Result<TerminalRecordSummary, CoreError> {
+    ) -> Result<TerminalRecordSummary, TerminalError> {
+        let list_failed =
+            |message: &str| TerminalError::new(TerminalErrorKind::ListFailed, message);
         let identity = self
             .identity
             .lock()
-            .map_err(|_| {
-                CoreError::new("terminalListFailed", "terminal identity lock is poisoned")
-                    .recoverable(true)
-            })?
+            .map_err(|_| list_failed("terminal identity lock is poisoned"))?
             .clone();
         let title = self
             .title
             .lock()
-            .map_err(|_| {
-                CoreError::new("terminalListFailed", "terminal title lock is poisoned")
-                    .recoverable(true)
-            })?
+            .map_err(|_| list_failed("terminal title lock is poisoned"))?
             .clone();
-        let status = *self.status.lock().map_err(|_| {
-            CoreError::new("terminalListFailed", "terminal status lock is poisoned")
-                .recoverable(true)
-        })?;
-        let exit_status = *self.exit_status.lock().map_err(|_| {
-            CoreError::new(
-                "terminalListFailed",
-                "terminal exit status lock is poisoned",
-            )
-            .recoverable(true)
-        })?;
+        let status = *self
+            .status
+            .lock()
+            .map_err(|_| list_failed("terminal status lock is poisoned"))?;
+        let exit_status = *self
+            .exit_status
+            .lock()
+            .map_err(|_| list_failed("terminal exit status lock is poisoned"))?;
         Ok(TerminalRecordSummary {
             terminal_id: self.terminal_id.clone(),
             workspace_id: workspace.workspace_id.clone(),
@@ -963,29 +936,28 @@ fn process_terminal_chunk(context: &TerminalOutputContext, data: &[u8]) {
             "terminal scrollback lock is poisoned"
         );
     }
-    context
-        .events
-        .send_terminal_output_delta(TerminalOutputDeltaParams {
-            session_id: context.session_id.clone(),
-            terminal_id: Some(context.terminal_id.clone()),
-            workspace_id: context.workspace_id.clone(),
-            sequence,
-            byte_start: Some(byte_start),
-            byte_end: Some(byte_end),
-            data_base64: STANDARD.encode(data),
-            cap_reached: false,
-            replay: false,
-            delivery_state: None,
-            dropped_bytes: None,
-            dropped_chunks: None,
-            replay_suggested: false,
-        });
+    context.events.output(TerminalOutputDeltaParams {
+        session_id: context.session_id.clone(),
+        terminal_id: Some(context.terminal_id.clone()),
+        workspace_id: context.workspace_id.clone(),
+        sequence,
+        byte_start: Some(byte_start),
+        byte_end: Some(byte_end),
+        data_base64: STANDARD.encode(data),
+        cap_reached: false,
+        replay: false,
+        delivery_state: None,
+        dropped_bytes: None,
+        dropped_chunks: None,
+        replay_suggested: false,
+    });
 }
 
 /// Runs once after the read loop ends (EOF, child exit, or bounded-drain
 /// timeout): resolve the child's exit status, retain the completed session for
-/// replay until the client closes it, and emit `terminal.exited`. The exit notification is suppressed on shutdown
-/// because `close_all` has already closed the event sender by then.
+/// replay until the client closes it, and report the exit. The exit is
+/// suppressed on shutdown because `close_all` has already closed the event
+/// sender by then.
 async fn reap_terminal(
     exit_rx: tokio::sync::oneshot::Receiver<Option<i32>>,
     child_exit: Option<Option<i32>>,
@@ -1024,15 +996,12 @@ async fn reap_terminal(
     if let Some(observer) = context.exit_observer.take() {
         let _ = observer.send(exit_status);
     }
-    context.events.send_notification(
-        METHOD_TERMINAL_EXITED,
-        TerminalExitedParams {
-            session_id: context.session_id.clone(),
-            workspace_id: context.workspace_id,
-            terminal_id: context.terminal_id,
-            exit_status,
-        },
-    );
+    context.events.exited(TerminalExitedParams {
+        session_id: context.session_id.clone(),
+        workspace_id: context.workspace_id,
+        terminal_id: context.terminal_id,
+        exit_status,
+    });
 }
 
 fn enforce_completed_scrollback_budget(
@@ -1105,18 +1074,24 @@ fn dup_nonblocking(fd: RawFd) -> io::Result<OwnedFd> {
     Ok(owned)
 }
 
-pub(super) fn terminal_not_found(terminal_id: &TerminalID) -> CoreError {
-    CoreError::new(
-        "terminalNotFound",
+pub(super) fn terminal_not_found(terminal_id: &TerminalID) -> TerminalError {
+    TerminalError::new(
+        TerminalErrorKind::NotFound,
         format!("terminal not found: {}", terminal_id.0),
     )
-    .recoverable(true)
+}
+
+pub(super) fn unknown_session(session_id: &TerminalSessionID) -> TerminalError {
+    TerminalError::new(
+        TerminalErrorKind::UnknownSession,
+        format!("unknown terminal sessionID: {}", session_id.0),
+    )
 }
 
 fn validate_terminal_id(
     terminal_id: &str,
     project_id: Option<&ProjectID>,
-) -> Result<(), CoreError> {
+) -> Result<(), TerminalError> {
     let is_valid = !terminal_id.is_empty()
         && terminal_id.len() <= 128
         && terminal_id
@@ -1125,16 +1100,11 @@ fn validate_terminal_id(
     if is_valid {
         return Ok(());
     }
-    Err(attach_project(
-        CoreError::new(
-            "terminalIDInvalid",
-            format!(
-                "invalid terminalID {terminal_id:?}; expected ASCII letters, digits, '_' or '-'"
-            ),
-        )
-        .recoverable(true),
-        project_id,
-    ))
+    Err(TerminalError::new(
+        TerminalErrorKind::IdInvalid,
+        format!("invalid terminalID {terminal_id:?}; expected ASCII letters, digits, '_' or '-'"),
+    )
+    .with_project_id(project_id))
 }
 
 #[cfg(test)]
@@ -1312,9 +1282,8 @@ mod tests {
 
         for stage in stages {
             let root = tempfile::TempDir::new().expect("temp root");
-            let (outbound, mut outbound_rx) = crate::server::test_sink();
-            let events =
-                TerminalEventSender::new(outbound, TerminalOutputQueue::new(READ_BUFFER_BYTES));
+            let recorded = crate::test_support::RecordingEvents::new();
+            let events = TerminalEventSender::new(recorded.clone());
             let sessions = Arc::new(Mutex::new(HashMap::new()));
             let tasks = TaskTracker::new();
             let spawner = TerminalSpawner::from_shared(
@@ -1331,8 +1300,11 @@ mod tests {
                 .await
                 .expect_err("the configured startup stage must fail");
 
-            assert_eq!(error.kind, "terminalOpenFailed", "stage: {stage:?}");
-            assert!(error.recoverable, "stage: {stage:?}");
+            assert_eq!(
+                error.kind,
+                TerminalErrorKind::OpenFailed,
+                "stage: {stage:?}"
+            );
             assert!(
                 sessions.lock().expect("sessions lock").is_empty(),
                 "stage {stage:?} left a registered terminal"
@@ -1347,8 +1319,8 @@ mod tests {
                 "stage {stage:?} emitted an exit observation"
             );
             assert!(
-                outbound_rx.try_recv().is_err(),
-                "stage {stage:?} emitted a protocol notification"
+                recorded.events().is_empty(),
+                "stage {stage:?} emitted a terminal event"
             );
         }
     }

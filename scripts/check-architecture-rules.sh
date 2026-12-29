@@ -56,6 +56,11 @@ reject "bootstrap-owned run recovery SQL" 'UPDATE[[:space:]]+conversation_runs' 
 # runtime, ACP, MCP, or the wire protocol.
 reject "a storage dependency on Core, harnesses, or the protocol" \
   '^(ottam-|agent-client-protocol|rmcp)' backend/crates/ottam-storage/Cargo.toml
+# Terminals reach a client only through `TerminalEvents`: the crate never
+# depends on Core, storage, the agent runtime, ACP, or MCP.
+reject "a terminal dependency on Core, storage, harnesses, ACP, or MCP" \
+  '^(ottam-(core|storage|git|agent|test-)|agent-client-protocol|rmcp)' \
+  backend/crates/ottam-terminal/Cargo.toml
 # One Core process serves every window; only the app runtime builds its client.
 reject "Core client construction outside OttamAppRuntime" \
   'OttamCoreProcessClient[[:space:]]*\(' app/Sources/OttamApp \

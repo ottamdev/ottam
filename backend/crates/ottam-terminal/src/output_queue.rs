@@ -7,55 +7,15 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
-pub(super) const READ_BUFFER_BYTES: usize = 8 * 1024;
+pub(crate) const READ_BUFFER_BYTES: usize = 8 * 1024;
 const DEFAULT_OUTPUT_CAP_BYTES: usize = 1024 * 1024;
 const OUTPUT_NOTIFICATION_OVERHEAD_BYTES: usize = 512;
 
-#[derive(Clone)]
-pub struct TerminalEventSender {
-    outbound: Arc<Mutex<Option<crate::server::OutboundSink>>>,
-    terminal_output: TerminalOutputQueue,
-}
-
-impl TerminalEventSender {
-    pub(crate) fn new(
-        outbound: crate::server::OutboundSink,
-        terminal_output: TerminalOutputQueue,
-    ) -> Self {
-        Self {
-            outbound: Arc::new(Mutex::new(Some(outbound))),
-            terminal_output,
-        }
-    }
-
-    pub(super) fn send_notification<P: serde::Serialize>(&self, method: &str, params: P) {
-        match serde_json::to_value(ProtocolNotification::new(method, params)) {
-            Ok(value) => {
-                let Ok(outbound) = self.outbound.lock() else {
-                    tracing::warn!(method, "terminal notification sender lock is poisoned");
-                    return;
-                };
-                if let Some(outbound) = outbound.as_ref() {
-                    let _ = outbound.notify(value);
-                }
-            }
-            Err(error) => {
-                tracing::warn!(error = %error, method, "failed to encode terminal notification");
-            }
-        }
-    }
-
-    pub(super) fn send_terminal_output_delta(&self, params: TerminalOutputDeltaParams) {
-        self.terminal_output.push(params);
-    }
-
-    pub(super) fn close(&self) {
-        if let Ok(mut outbound) = self.outbound.lock() {
-            *outbound = None;
-        }
-    }
-}
-
+/// The live delivery queue: one client connection's bounded buffer of encoded
+/// `terminal.outputDelta` notifications. Pushing never blocks. Past the cap it
+/// drops the oldest whole notifications and marks the session's next one
+/// degraded, with the dropped counts and `replaySuggested`. The cap bounds
+/// delivery only; it neither stops nor slows the PTY.
 #[derive(Clone)]
 pub struct TerminalOutputQueue {
     inner: Arc<Mutex<TerminalOutputQueueState>>,

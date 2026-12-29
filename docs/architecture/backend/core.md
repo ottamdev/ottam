@@ -74,6 +74,12 @@ the removal marks delegation holds. Core runs every call off the dispatcher
 and translates `GitError` into the error kinds clients match on
 (`backend/crates/ottam-core/src/core_error.rs`).
 
+## Terminals
+
+PTY sessions, input, the live delivery queue, scrollback and replay live in
+the `ottam-terminal` library; ownership, delivery and retention rules are in
+`docs/architecture/terminal/README.md`.
+
 ## Review Diffs
 
 `git.diffSnapshot` compares one target (2026-12-01): `workingTree` against

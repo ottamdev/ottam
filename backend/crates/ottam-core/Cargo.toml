@@ -22,13 +22,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 ottam-git = { path = "../ottam-git" }
 ottam-protocol = { path = "../ottam-protocol" }
 ottam-storage = { path = "../ottam-storage" }
+ottam-terminal = { path = "../ottam-terminal" }
 diesel = { version = "=2.3.12", features = ["sqlite", "r2d2"] }
 futures = "0.3"
 getrandom = "0.2"
 hex = "0.4"
 libc = "0.2"
 libsqlite3-sys = { version = "=0.38.2", features = ["bundled"] }
-portable-pty = "0.9"
 # `default-tls` is native-tls, which on macOS is Security.framework: downloads
 # trust the system keychain, so corporate roots and user-installed certs work,
 # and the build stays plain `cargo` with no C/cmake step from a Rust crypto
