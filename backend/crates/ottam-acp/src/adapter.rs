@@ -1,7 +1,7 @@
 use super::actor::{
     AcpBackend, AdapterBackend, AdapterCommand, BackendContext, SharedState, COMMAND_CAPACITY,
 };
-use crate::agent::{
+use ottam_agent::{
     AdapterLifecycleState, AdapterStatus, AgentDefinition, Delivery, HarnessAdapter, HarnessError,
     HarnessErrorKind, HarnessFuture, HarnessPermissionBroker, HarnessPrompt, HarnessSessionId,
     HarnessSessionSummary, HarnessStopReason, HarnessUpdateReceiver, HarnessUpdateSender,
@@ -19,7 +19,7 @@ const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(50);
 
-pub(crate) struct AcpHarnessAdapter {
+pub struct AcpHarnessAdapter {
     definition: AgentDefinition,
     shared: Arc<SharedState>,
     backend: Arc<dyn AdapterBackend>,
@@ -72,7 +72,7 @@ impl Drop for SharedShutdownCancellation<'_> {
 }
 
 impl AcpHarnessAdapter {
-    pub(crate) fn with_generation_and_permission_broker(
+    pub fn with_generation_and_permission_broker(
         definition: AgentDefinition,
         generation: u64,
         permission_broker: Arc<dyn HarnessPermissionBroker>,
@@ -95,7 +95,7 @@ impl AcpHarnessAdapter {
             definition,
             generation,
             backend,
-            Arc::new(crate::agent::CancelPermissionBroker),
+            Arc::new(ottam_agent::CancelPermissionBroker),
         )
     }
 
@@ -345,8 +345,7 @@ impl AcpHarnessAdapter {
                 true
             };
             if should_abort {
-                super::super::wait_for_release(self.definition.refresh_lock_path().as_deref())
-                    .await;
+                ottam_agent::wait_for_release(self.definition.refresh_lock_path().as_deref()).await;
                 supervisor.abort();
                 let _ = supervisor.await;
             }
@@ -513,7 +512,7 @@ impl HarnessAdapter for AcpHarnessAdapter {
                 .supervisor
                 .as_ref()
                 .is_none_or(|task| task.is_finished());
-            if super::super::is_refreshing(self.definition.refresh_lock_path().as_deref())
+            if ottam_agent::is_refreshing(self.definition.refresh_lock_path().as_deref())
                 && !(self.shared.status().lifecycle == AdapterLifecycleState::Dead && finished)
             {
                 return Err(HarnessError::new(
@@ -526,10 +525,10 @@ impl HarnessAdapter for AcpHarnessAdapter {
             // home finish first. Bounded, unlike a shared home's fence: an
             // ownerless lock here must not stall Quit or a probe forever.
             if let Some(lock) = self.definition.managed_refresh_lock() {
-                if !super::super::wait_for_release_within(&lock, super::super::MANAGED_REFRESH_WAIT)
+                if !ottam_agent::wait_for_release_within(&lock, ottam_agent::MANAGED_REFRESH_WAIT)
                     .await
                 {
-                    tracing::warn!(target: "ottam_core::agent",
+                    tracing::warn!(target: "ottam_acp",
                         agent_id = %self.definition.agent_id,
                         "stopping an adapter whose home is still refreshing sign-in");
                 }

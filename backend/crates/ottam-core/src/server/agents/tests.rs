@@ -51,7 +51,7 @@ fn adapter_package_mirrors_the_definitions_pin() {
 /// client having the feature, and no agent entry is never guessed.
 #[test]
 fn compatibility_verdict_joins_agent_and_client_columns() {
-    use crate::agent::ClientSupport::{Partial, Supported, Unsupported};
+    use ottam_acp::ClientSupport::{Partial, Supported, Unsupported};
     use ottam_protocol::AgentFeatureVerdict::*;
     let cases = [
         (Some(true), Supported, Works),
@@ -170,7 +170,7 @@ fn model_providers_leave_out_keyless_providers() {
 /// from the catalog; a running one answers from its own `initialize`.
 #[test]
 fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
-    use crate::agent::AcpFeature;
+    use ottam_acp::AcpFeature;
     let definition = AgentDefinition {
         adapter: Some(crate::agent::AdapterPackage {
             name: "@agentclientprotocol/claude-agent-acp".to_string(),
@@ -1160,10 +1160,11 @@ impl HarnessAdapter for FakeConversationAdapter {
                         None,
                     ),
                 });
-                let fixtures: Vec<Value> =
-                    serde_json::from_str(include_str!("../../agent/fixtures/session-signals.json"))
-                        .unwrap();
-                let mut signal = crate::agent::metadata::session_signal(&fixtures[5]).unwrap();
+                let fixtures: Vec<Value> = serde_json::from_str(include_str!(
+                    "../../../../ottam-acp/fixtures/session-signals.json"
+                ))
+                .unwrap();
+                let mut signal = ottam_acp::metadata::session_signal(&fixtures[5]).unwrap();
                 signal.session_id = session_id.0;
                 return Err(HarnessError::new(
                     HarnessErrorKind::PromptExecution,

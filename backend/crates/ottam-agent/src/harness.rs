@@ -394,7 +394,7 @@ pub enum HarnessUpdateKind {
 }
 
 /// A prompt answer's token counts, as its legacy `usage` object gives them
-/// (decoded in `agent/acp/prompt.rs`). What they cover depends on the agent
+/// (decoded in `ottam-acp`'s `prompt.rs`). What they cover depends on the agent
 /// ([`AgentDefinition::turn_usage_scope`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessTurnUsage {
@@ -491,7 +491,7 @@ pub trait HarnessPermissionBroker: Send + Sync {
 pub type HarnessQuestionFuture<'a> =
     Pin<Box<dyn Future<Output = HarnessQuestionOutcome> + Send + 'a>>;
 
-/// An agent's form, normalized into questions (`agent/acp/elicitation.rs`).
+/// An agent's form, normalized into questions ([`crate::elicitation`]).
 #[derive(Debug, Clone)]
 pub struct HarnessQuestionRequest {
     pub agent_id: AgentId,

@@ -14,16 +14,6 @@ use super::session_config::{
 };
 use super::steering::{map_steer_error, steering_capability, SteerOutcome, SteerRequest};
 use super::subagent_sessions::SubagentSessions;
-use crate::agent::{
-    AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentModelOption, AgentModelSelects,
-    AgentSessionSelects, Delivery, FormSkip, HarnessAuthMethod, HarnessAuthState,
-    HarnessCapabilities, HarnessError, HarnessErrorKind, HarnessPermissionBroker,
-    HarnessPermissionOption, HarnessPermissionOptionKind, HarnessPermissionRequest, HarnessPrompt,
-    HarnessQuestionOutcome, HarnessQuestionRequest, HarnessSessionId, HarnessSessionState,
-    HarnessSessionSummary, HarnessStopReason, HarnessTurnUsage, HarnessUpdate, HarnessUpdateKind,
-    HarnessUpdateSender, McpServerEntry, ModelSwitch, SessionConfigRequest, SignInProof,
-    SteeringCapability,
-};
 use agent_client_protocol::v1::schema::{
     AuthenticateRequest, CancelNotification, CloseSessionRequest, ContentBlock,
     DeleteSessionRequest, HttpHeader, LoadSessionRequest, McpServer, McpServerHttp,
@@ -34,6 +24,16 @@ use agent_client_protocol::v1::{ConnectionTo, Dispatch};
 use agent_client_protocol::{Agent, Handled, UntypedMessage};
 use ottam_agent::diagnostics::{record_unhandled, shape};
 use ottam_agent::elicitation;
+use ottam_agent::{
+    AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentModelOption, AgentModelSelects,
+    AgentSessionSelects, Delivery, FormSkip, HarnessAuthMethod, HarnessAuthState,
+    HarnessCapabilities, HarnessError, HarnessErrorKind, HarnessPermissionBroker,
+    HarnessPermissionOption, HarnessPermissionOptionKind, HarnessPermissionRequest, HarnessPrompt,
+    HarnessQuestionOutcome, HarnessQuestionRequest, HarnessSessionId, HarnessSessionState,
+    HarnessSessionSummary, HarnessStopReason, HarnessTurnUsage, HarnessUpdate, HarnessUpdateKind,
+    HarnessUpdateSender, McpServerEntry, ModelSwitch, SessionConfigRequest, SignInProof,
+    SteeringCapability,
+};
 #[cfg(not(test))]
 use ottam_agent::OUT_OF_TURN_STOP_BUDGET;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -708,7 +708,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
     let question_broker = Arc::clone(&permission_broker);
     let question_shared = Arc::clone(&shared);
     let form_skip = definition.form_skip;
-    let omp = definition.harness_id() == crate::agent::OMP_AGENT_ID;
+    let omp = definition.harness_id() == ottam_agent::OMP_AGENT_ID;
     // Oh-My-Pi before 19 ran MCP tools as `xd://` device writes
     // (`xd_devices`); 19 runs them as shell commands, which pass unchanged.
     let devices = move |update| {
@@ -988,7 +988,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                     result = &mut initializing => break result,
                     command = command_rx.recv() => match command {
                         Some(AdapterCommand::Shutdown { mut reply }) => {
-                            while super::super::is_refreshing(refresh_lock_path.as_deref()) {
+                            while ottam_agent::is_refreshing(refresh_lock_path.as_deref()) {
                                 tokio::select! {
                                     _ = reply.closed() => continue 'initialize,
                                     _ = tokio::time::sleep(Duration::from_millis(100)) => {}
@@ -997,7 +997,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                             if reply.send(()).is_ok() { return Ok(()) }
                         }
                         None => {
-                            super::super::wait_for_release(refresh_lock_path.as_deref()).await;
+                            ottam_agent::wait_for_release(refresh_lock_path.as_deref()).await;
                             return Ok(())
                         }
                         Some(_) => {} // only Shutdown is admitted before Ready
@@ -1007,7 +1007,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
             let initialization = match initialization {
                 Ok(initialization) => initialization,
                 Err(error) => {
-                    super::super::wait_for_release(refresh_lock_path.as_deref()).await;
+                    ottam_agent::wait_for_release(refresh_lock_path.as_deref()).await;
                     send_ready(&connection_ready_tx, Err(map_acp_error(&error)));
                     return Err(error);
                 }
@@ -1048,7 +1048,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                 match connection_shared.set_ready(&ready) {
                     Ok(status) => break status,
                     Err(error) => {
-                        super::super::wait_for_release(refresh_lock_path.as_deref()).await;
+                        ottam_agent::wait_for_release(refresh_lock_path.as_deref()).await;
                         // Cancel may restore Starting while a refresh fences
                         // teardown. Reuse the initialization on this transport.
                         if connection_shared.status().lifecycle != AdapterLifecycleState::Starting {
@@ -1060,7 +1060,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
             };
             send_ready(&connection_ready_tx, Ok(status));
             let result = run_command_loop(&connection, &mut command_rx, &connection_shared, refresh_lock_path.as_deref()).await;
-            super::super::wait_for_release(refresh_lock_path.as_deref()).await;
+            ottam_agent::wait_for_release(refresh_lock_path.as_deref()).await;
             result.map_err(harness_to_acp_error)
         })
         .await;
@@ -1341,7 +1341,7 @@ impl AcpCommandConnection for ConnectionTo<Agent> {
                         .as_ref()
                         .is_none_or(|usage| usage.total_tokens > 0);
                     let observed = result.and_then(|response| {
-                        let mut signal = crate::agent::metadata::session_signal(
+                        let mut signal = crate::metadata::session_signal(
                             &serde_json::json!({"_meta": response.meta}),
                         );
                         if let Some(signal) = &mut signal {
@@ -2418,7 +2418,7 @@ pub(super) async fn run_command_loop(
                         extensions.stop_async_task(connection, session_id, async_task_id, reply);
                     }
                     AdapterCommand::Shutdown { mut reply } => {
-                        while super::super::is_refreshing(refresh_lock_path) {
+                        while ottam_agent::is_refreshing(refresh_lock_path) {
                             tokio::select! {
                                 _ = reply.closed() => continue 'commands,
                                 _ = tokio::time::sleep(Duration::from_millis(100)) => {}
@@ -2546,8 +2546,8 @@ mod prompt_observation_tests {
             (Some(4), StopReason::Cancelled),
             (None, StopReason::EndTurn),
         ] {
-            let signal = fixture
-                .map(|fixture| crate::agent::metadata::session_signal(&fixtures[fixture]).unwrap());
+            let signal =
+                fixture.map(|fixture| crate::metadata::session_signal(&fixtures[fixture]).unwrap());
             let (status_tx, _) = watch::channel(AdapterStatus::stopped());
             let updates_tx = HarnessUpdateSender::default();
             let mut updates = updates_tx.subscribe();

@@ -1,10 +1,10 @@
-use crate::agent::{
-    AgentModelOption, AgentModelSelects, AgentSelectOption, AgentSessionSelects, HarnessError,
-    HarnessErrorKind, HarnessSessionId, ModelSwitch, SessionConfigRequest,
-};
 use agent_client_protocol::v1::schema::{
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
     SessionConfigSelectOption, SessionConfigSelectOptions, SetSessionConfigOptionRequest,
+};
+use ottam_agent::{
+    AgentModelOption, AgentModelSelects, AgentSelectOption, AgentSessionSelects, HarnessError,
+    HarnessErrorKind, HarnessSessionId, ModelSwitch, SessionConfigRequest,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -355,7 +355,7 @@ async fn switch_model_then_level(
     let unlisted_on_restore = |select: &ConfigSelect, kind: &str, requested: &str| {
         let unlisted = switch.restored && !advertises(select, requested);
         if unlisted {
-            tracing::info!(target: "ottam_core::agent", session_id = %session_id.0, select = kind,
+            tracing::info!(target: "ottam_acp", session_id = %session_id.0, select = kind,
                 requested, restored = %select.current_value,
                 "restored session does not list the requested value; keeping the restored one");
         }
@@ -368,7 +368,7 @@ async fn switch_model_then_level(
     match (model, applied.selects.model.clone().as_ref()) {
         (None, _) => {}
         (Some(requested), None) => {
-            tracing::debug!(target: "ottam_core::agent", session_id = %session_id.0, requested,
+            tracing::debug!(target: "ottam_acp", session_id = %session_id.0, requested,
                 "agent advertised no model select; keeping the session's model");
         }
         (Some(requested), Some(select)) if unlisted_on_restore(select, "model", requested) => {
@@ -405,7 +405,7 @@ async fn switch_model_then_level(
     let Some(select) = applied.selects.thought_level.clone() else {
         // The app sends a level only to models that offer it; a switch to a
         // model without levels leaves nothing to set.
-        tracing::debug!(target: "ottam_core::agent", session_id = %session_id.0, requested,
+        tracing::debug!(target: "ottam_acp", session_id = %session_id.0, requested,
             "agent advertised no thought level select; keeping the session's level");
         return Ok(());
     };
@@ -448,7 +448,7 @@ async fn set_select_verified(
     reported: impl Fn(&SessionSelects) -> Option<&ConfigSelect>,
 ) -> Result<Vec<SessionConfigOption>, HarnessError> {
     let refused = |reason: &str| {
-        tracing::warn!(target: "ottam_core::agent", session_id = %session_id.0, select = kind,
+        tracing::warn!(target: "ottam_acp", session_id = %session_id.0, select = kind,
             requested, reason, "agent did not take a live session config change; refusing to prompt");
         HarnessError::new(
             HarnessErrorKind::SelectionUnavailable,
@@ -471,7 +471,7 @@ async fn set_select_verified(
         return Err(refused("acknowledged a different value"));
     }
     tracing::info!(
-        target: "ottam_core::agent",
+        target: "ottam_acp",
         session_id = %session_id.0,
         select = kind,
         requested,
@@ -586,7 +586,7 @@ async fn apply_config_select(
             .collect::<Vec<_>>()
     });
     tracing::debug!(
-        target: "ottam_core::agent",
+        target: "ottam_acp",
         session_id = %session_id.0,
         select = kind,
         advertised = ?advertised,
@@ -597,7 +597,7 @@ async fn apply_config_select(
     };
     let Some(select) = select else {
         tracing::warn!(
-            target: "ottam_core::agent",
+            target: "ottam_acp",
             session_id = %session_id.0,
             select = kind,
             requested,
@@ -610,7 +610,7 @@ async fn apply_config_select(
     }
     if !select.options.iter().any(|option| option.id == requested) {
         tracing::warn!(
-            target: "ottam_core::agent",
+            target: "ottam_acp",
             session_id = %session_id.0,
             select = kind,
             requested,
@@ -630,7 +630,7 @@ async fn apply_config_select(
     match connection.set_session_config(request).await {
         Ok(options) => {
             tracing::info!(
-                target: "ottam_core::agent",
+                target: "ottam_acp",
                 session_id = %session_id.0,
                 select = kind,
                 requested,
@@ -640,7 +640,7 @@ async fn apply_config_select(
         }
         Err(error) => {
             tracing::warn!(
-                target: "ottam_core::agent",
+                target: "ottam_acp",
                 session_id = %session_id.0,
                 select = kind,
                 requested,

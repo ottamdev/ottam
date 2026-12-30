@@ -27,7 +27,7 @@
 //! on its parent's session whose task is the child's title, and otherwise
 //! the oldest unmatched one. The agent's tool-call ids keep their `<child>:`
 //! prefix: two children number their calls alike.
-use crate::agent::{ChildSessionTags, HarnessSessionId, HarnessUpdateKind};
+use ottam_agent::{ChildSessionTags, HarnessSessionId, HarnessUpdateKind};
 use ottam_protocol::SubagentThreadState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

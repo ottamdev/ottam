@@ -64,7 +64,7 @@ pub(super) struct AgentRuntimeBridge {
 /// The model catalog Core runs on: persisted under `app_home`, with ACP's
 /// feature names kept where older builds read them.
 fn model_catalog(app_home: &std::path::Path) -> ModelCatalogService {
-    ModelCatalogService::load_default(Some(app_home), crate::agent::is_acp_feature_name)
+    ModelCatalogService::load_default(Some(app_home), ottam_acp::is_acp_feature_name)
 }
 
 impl AgentRuntimeBridge {

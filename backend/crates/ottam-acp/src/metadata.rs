@@ -14,7 +14,7 @@ fn text(value: Option<&Value>, limit: usize) -> Option<String> {
     Some(value.chars().filter(|c| !c.is_control()).collect())
 }
 
-pub(crate) fn has_unknown_extensions(value: &Value) -> bool {
+pub fn has_unknown_extensions(value: &Value) -> bool {
     let Some(meta) = value.get("_meta").and_then(Value::as_object) else {
         return false;
     };
@@ -61,7 +61,7 @@ pub(crate) fn has_unknown_extensions(value: &Value) -> bool {
             "terminal_output" | "terminal_output_delta" => &["terminal_id", "data"],
             "terminal_exit" => &["terminal_id", "exit_code", "signal"],
             // Core moves a tagged child's frames to its own session
-            // (`agent/acp/child_sessions.rs`).
+            // (`child_sessions.rs`).
             "opencode/child-session" => &["id", "parentID", "depth", "title"],
             _ => return true,
         };
@@ -85,14 +85,14 @@ const AUTONOMOUS_ORIGINS: &[&str] = &[
 /// Whether a `usage_update` ends a cycle the agent started on its own. Claude
 /// stamps each result's usage with `_meta["_claude/origin"]`; user turns carry
 /// other kinds (`human`, `channel`).
-pub(crate) fn autonomous_origin(value: &Value) -> bool {
+pub fn autonomous_origin(value: &Value) -> bool {
     value
         .pointer("/_meta/_claude~1origin/kind")
         .and_then(Value::as_str)
         .is_some_and(|kind| AUTONOMOUS_ORIGINS.contains(&kind))
 }
 
-pub(crate) fn transcript_metadata(value: &Value) -> TranscriptAdapterMetadata {
+pub fn transcript_metadata(value: &Value) -> TranscriptAdapterMetadata {
     let air = value
         .pointer("/_meta/jetbrains/air")
         .filter(|air| air.get("version").and_then(Value::as_u64) == Some(1));
@@ -109,7 +109,7 @@ pub(crate) fn transcript_metadata(value: &Value) -> TranscriptAdapterMetadata {
     }
 }
 
-pub(crate) fn session_signal(value: &Value) -> Option<ConversationSessionSignal> {
+pub fn session_signal(value: &Value) -> Option<ConversationSessionSignal> {
     let mut signal = ConversationSessionSignal {
         activity: text(value.pointer("/_meta/codex/threadStatus/type"), 64).filter(|kind| {
             matches!(
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn pinned_adapter_metadata_fixtures_are_owned_and_bounded() {
         let fixtures: Vec<Value> =
-            serde_json::from_str(include_str!("fixtures/session-signals.json")).unwrap();
+            serde_json::from_str(include_str!("../fixtures/session-signals.json")).unwrap();
         assert_eq!(
             transcript_metadata(&fixtures[0]).phase.as_deref(),
             Some("commentary")
@@ -279,11 +279,11 @@ mod tests {
     #[test]
     fn pinned_fixture_updates_have_no_unknown_extensions() {
         let fixtures = [
-            include_str!("fixtures/claude-agent-acp-0.119.2.json"),
-            include_str!("fixtures/codex-acp-2.18.0.json"),
-            include_str!("fixtures/omp-19.8.14.json"),
-            include_str!("fixtures/opencode-2.6.7.json"),
-            include_str!("fixtures/agy-acp-1.6.4.json"),
+            include_str!("../fixtures/claude-agent-acp-0.119.2.json"),
+            include_str!("../fixtures/codex-acp-2.18.0.json"),
+            include_str!("../fixtures/omp-19.8.14.json"),
+            include_str!("../fixtures/opencode-2.6.7.json"),
+            include_str!("../fixtures/agy-acp-1.6.4.json"),
         ];
         let mut checked = 0;
         for fixture in fixtures {

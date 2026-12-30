@@ -130,7 +130,7 @@ impl FollowUpActivity {
                     payload,
                 } => {
                     if update_kind == "usage_update"
-                        && crate::agent::metadata::autonomous_origin(payload)
+                        && ottam_acp::metadata::autonomous_origin(payload)
                     {
                         state.settled_at = Some(Instant::now());
                     } else {

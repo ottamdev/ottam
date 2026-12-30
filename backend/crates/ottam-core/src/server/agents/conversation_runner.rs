@@ -624,12 +624,12 @@ impl ConversationRunCoordinator {
             payload,
         } = &mut update
         {
-            if crate::agent::metadata::has_unknown_extensions(payload) {
+            if ottam_acp::metadata::has_unknown_extensions(payload) {
                 record_unhandled(&agent_id.0, "extension", || shape(&payload["_meta"]));
             }
             self.plan_usage.record_session_update(agent_id, payload);
-            if let Some(mut signal) = crate::agent::metadata::session_signal(payload) {
-                crate::agent::reword_refresh_lock_failure(&mut signal);
+            if let Some(mut signal) = ottam_acp::metadata::session_signal(payload) {
+                ottam_acp::reword_refresh_lock_failure(&mut signal);
                 signal.session_id = format!("{}:{}", agent_id.0, session_id.0);
                 if context.recorder.queue_signal(signal).await.is_err() {
                     tracing::warn!("Session signal recorder closed");

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Record a pinned adapter's ACP session as a fixture in
-backend/crates/ottam-core/src/agent/fixtures/.
+backend/crates/ottam-acp/fixtures/.
 
-Every pin bump re-records the fixtures that `agent/acp/tests.rs` and
-`agent/metadata.rs` replay, one agent at a time:
+Every pin bump re-records the fixtures that `ottam-acp`'s `tests.rs` and
+`metadata.rs` replay, one agent at a time:
 
     scripts/record-acp-fixture.py <agent> --compare <old fixture>
 
@@ -61,7 +61,7 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-FIXTURES = REPO / "backend/crates/ottam-core/src/agent/fixtures"
+FIXTURES = REPO / "backend/crates/ottam-acp/fixtures"
 
 WORKSPACE = "/work/repo"
 NODE = "/usr/local/bin/node"
@@ -226,7 +226,7 @@ def recording_inputs(home_root: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="ottam-fixture-inputs-") as directory:
         out = Path(directory) / "inputs.json"
         command = ["cargo", "test", "--quiet", "--manifest-path", str(REPO / "backend/Cargo.toml"),
-                   "-p", "ottam-core", "--lib", "write_fixture_recording_inputs", "--",
+                   "-p", "ottam-acp", "--lib", "write_fixture_recording_inputs", "--",
                    "--ignored"]
         env = {**os.environ, "OTTAM_FIXTURE_INPUTS_OUT": str(out),
                "OTTAM_FIXTURE_HOME_ROOT": str(home_root)}

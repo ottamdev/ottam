@@ -2,12 +2,12 @@
 //! above it see only [`crate::agent::AdapterFactory`]; this is the one place
 //! that names a concrete provider.
 
-use super::acp::AcpHarnessAdapter;
 #[cfg(test_seams)]
 use super::native_test::NativeTestAdapter;
 use crate::agent::{
     AdapterFactory, AdapterServices, AgentDefinition, AgentRegistry, HarnessAdapter,
 };
+use ottam_acp::AcpHarnessAdapter;
 use std::sync::Arc;
 
 /// Builds every built-in agent over ACP, plus the in-process test engine

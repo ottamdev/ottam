@@ -198,7 +198,7 @@ impl TranscriptAssembler<'_> {
                         .and_then(Value::as_str)
                         .map(str::to_owned);
                 }
-                let incoming = crate::agent::metadata::transcript_metadata(&payload);
+                let incoming = ottam_acp::metadata::transcript_metadata(&payload);
                 let mut metadata: StoredMetadata = decode(&row.adapter_metadata_json)?;
                 metadata.adapter.parent_tool_call_id = incoming
                     .parent_tool_call_id

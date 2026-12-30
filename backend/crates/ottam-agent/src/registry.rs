@@ -35,7 +35,7 @@ pub(crate) const TEST_BINARY_AGENT_ID: &str = "test.binary";
 /// Bump deliberately; `ModelCatalogService` re-probes when a pin moves. Each
 /// definition's `catalog_probe` rests on what that version stores for a bare
 /// `session/new`: recheck it with `scripts/check-probe-leftovers.py`. Each
-/// bump also re-records the agent's session in Core's `agent/fixtures/`
+/// bump also re-records the agent's session in `ottam-acp/fixtures/`
 /// with `scripts/record-acp-fixture.py`.
 const CODEX_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/codex-acp", "2.18.0");
 const CLAUDE_ACP_PACKAGE: (&str, &str) = ("@agentclientprotocol/claude-agent-acp", "0.119.2");
@@ -2997,7 +2997,7 @@ fn opencode_definition() -> AgentDefinition {
 /// oh-my-pi ships signed Bun-compiled executables as raw GitHub release
 /// assets; the digests are the release's own `SHA256SUMS.txt`. omp changes
 /// ACP behavior in patch releases, so a bump re-records
-/// Core's `agent/fixtures/omp-<version>.json` and goes through the roster
+/// `ottam-acp/fixtures/omp-<version>.json` and goes through the roster
 /// spec.
 const OMP_VERSION: &str = "19.8.14";
 const OMP_ARTIFACTS: [(&str, &str, &str); 2] = [
