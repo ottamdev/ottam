@@ -291,7 +291,7 @@ impl AgentRuntimeBridge {
 
     /// Give every session the run coordinator opens from now on the servers
     /// on for its workspace.
-    pub(super) fn install_mcp(&self, service: crate::mcp::McpService) {
+    pub(super) fn install_mcp(&self, service: ottam_mcp::McpService) {
         self.conversation.install_mcp(service);
     }
 
@@ -301,7 +301,7 @@ impl AgentRuntimeBridge {
     }
 
     /// What the proxy's `ottam` path answers with.
-    pub(super) fn ottam_tools(&self) -> Arc<dyn crate::orchestration::Orchestrator> {
+    pub(super) fn ottam_tools(&self) -> Arc<dyn ottam_orchestrator::Orchestrator> {
         self.conversation.ottam_tools()
     }
 
@@ -599,10 +599,10 @@ impl AgentRuntimeBridge {
     > {
         let children = match children {
             ottam_protocol::ConversationDeleteChildren::Keep => {
-                crate::orchestration::ChildrenOnDelete::Keep
+                ottam_orchestrator::ChildrenOnDelete::Keep
             }
             ottam_protocol::ConversationDeleteChildren::Delete => {
-                crate::orchestration::ChildrenOnDelete::Delete
+                ottam_orchestrator::ChildrenOnDelete::Delete
             }
         };
         self.conversation

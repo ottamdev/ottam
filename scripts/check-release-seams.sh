@@ -30,7 +30,8 @@ fi
 MACOS_DIR="$1/Contents/MacOS"
 
 SENTINELS=(
-  # ottam-core, ottam-agent and ottam-acp (`cfg(test_seams)`, see each build.rs)
+  # ottam-core, ottam-agent, ottam-acp and ottam-mcp (`cfg(test_seams)`, see
+  # each build.rs)
   OTTAM_TEST_NATIVE_STEER_ENGINE
   OTTAM_TEST_BINARY_AGENT_URL
   OTTAM_ADAPTER_INSTALLS

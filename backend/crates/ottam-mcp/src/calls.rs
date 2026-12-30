@@ -7,10 +7,10 @@
 //! with no call in flight at all (SEP-2260).
 
 use super::tokens::McpCaller;
-use ottam_agent::{HarnessPermissionBroker, HarnessQuestionOutcome, HarnessQuestionRequest};
-use ottam_protocol::{McpServerID, WorkspaceID};
 use futures::future::BoxFuture;
 use ottam_agent::elicitation;
+use ottam_agent::{HarnessPermissionBroker, HarnessQuestionOutcome, HarnessQuestionRequest};
+use ottam_protocol::{McpServerID, WorkspaceID};
 use rmcp::model::{ElicitRequestParams, ElicitResult, ElicitationAction};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -24,13 +24,13 @@ const CLAUDE_TOOL_USE_ID: &str = "claudecode/toolUseId";
 
 /// The chat a call came from, and how to withdraw what it asked.
 #[derive(Clone, Debug)]
-pub(crate) struct CallOrigin {
-    pub(crate) caller: McpCaller,
+pub struct CallOrigin {
+    pub caller: McpCaller,
     /// The agent's tool call, when the harness names it.
-    pub(crate) tool_call_id: Option<String>,
+    pub tool_call_id: Option<String>,
     /// Cancelled when the agent cancels the call or the call ends, so a
     /// question it asked is withdrawn once nothing waits on the answer.
-    pub(crate) cancelled: CancellationToken,
+    pub cancelled: CancellationToken,
 }
 
 impl CallOrigin {
@@ -202,8 +202,8 @@ pub(crate) fn declined() -> ElicitResult {
 #[cfg(test)]
 mod tests {
     use super::{CallOrigin, InFlightCalls};
+    use crate::tokens::McpCaller;
     use ottam_agent::{AgentId, HarnessSessionId};
-    use crate::mcp::tokens::McpCaller;
     use ottam_protocol::{ConversationID, WorkspaceID};
     use serde_json::{json, Value};
     use std::time::Duration;

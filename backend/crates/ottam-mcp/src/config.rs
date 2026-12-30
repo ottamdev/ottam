@@ -5,7 +5,7 @@
 
 use super::oauth::{OAuthCache, StoredOAuth};
 use super::secrets::SecretStore;
-use crate::core_error::CoreError;
+use crate::error::{McpError, McpErrorKind};
 use ottam_protocol::{
     McpConfigValue, McpServerConfig, McpServerID, McpServerState, McpServerStatus,
     McpServerSummary, McpServerTransport, WorkspaceID,
@@ -20,14 +20,14 @@ use std::sync::Arc;
 const MAX_NAME_LEN: usize = 64;
 
 #[derive(Clone)]
-pub(crate) struct McpServers {
+pub struct McpServers {
     database: Database,
     secrets: Arc<dyn SecretStore>,
     oauth: OAuthCache,
 }
 
 impl McpServers {
-    pub(crate) fn new(database: Database, secrets: Arc<dyn SecretStore>) -> Self {
+    pub fn new(database: Database, secrets: Arc<dyn SecretStore>) -> Self {
         Self {
             database,
             secrets,
@@ -40,7 +40,7 @@ impl McpServers {
         StoredOAuth::new(Arc::clone(&self.secrets), self.oauth.clone(), server_id)
     }
 
-    pub(crate) async fn list(&self) -> Result<Vec<McpServerSummary>, CoreError> {
+    pub(crate) async fn list(&self) -> Result<Vec<McpServerSummary>, McpError> {
         let (records, disabled) = self
             .database
             .run("mcp.list", |connection| {
@@ -66,7 +66,7 @@ impl McpServers {
             .collect()
     }
 
-    pub(crate) async fn add(&self, config: McpServerConfig) -> Result<McpServerSummary, CoreError> {
+    pub(crate) async fn add(&self, config: McpServerConfig) -> Result<McpServerSummary, McpError> {
         validate(&config)?;
         if let Some(value) = values_of(&config.transport)
             .1
@@ -105,7 +105,7 @@ impl McpServers {
         &self,
         server_id: &McpServerID,
         mut config: McpServerConfig,
-    ) -> Result<McpServerSummary, CoreError> {
+    ) -> Result<McpServerSummary, McpError> {
         let existing = self.require(server_id).await?;
         let previous = decode_transport(&existing.transport_json)?;
         keep_unchanged_secrets(&previous, &mut config.transport)?;
@@ -157,7 +157,7 @@ impl McpServers {
         )
     }
 
-    pub(crate) async fn remove(&self, server_id: &McpServerID) -> Result<(), CoreError> {
+    pub(crate) async fn remove(&self, server_id: &McpServerID) -> Result<(), McpError> {
         let existing = self.require(server_id).await?;
         let transport = decode_transport(&existing.transport_json)?;
         let id = existing.id.clone();
@@ -176,7 +176,7 @@ impl McpServers {
         server_id: &McpServerID,
         workspace_id: &WorkspaceID,
         enabled: bool,
-    ) -> Result<McpServerSummary, CoreError> {
+    ) -> Result<McpServerSummary, McpError> {
         let existing = self.require(server_id).await?;
         let (id, workspace) = (existing.id.clone(), workspace_id.0.clone());
         let now = chrono::Utc::now().timestamp_millis();
@@ -190,7 +190,7 @@ impl McpServers {
             .map_err(|error| match error.kind {
                 // The only foreign key the row can miss besides the server.
                 "storageConstraint" => {
-                    CoreError::new("workspaceNotFound", "No workspace has this id")
+                    McpError::new(McpErrorKind::WorkspaceNotFound, "No workspace has this id")
                 }
                 _ => error.into(),
             })?;
@@ -203,7 +203,7 @@ impl McpServers {
     pub(crate) async fn resolve(
         &self,
         server_id: &McpServerID,
-    ) -> Result<ResolvedServer, CoreError> {
+    ) -> Result<ResolvedServer, McpError> {
         let record = self.require(server_id).await?;
         let transport = decode_transport(&record.transport_json)?;
         let (section, values) = values_of(&transport);
@@ -220,14 +220,14 @@ impl McpServers {
                         value.value
                     };
                     let resolved = resolved.ok_or_else(|| {
-                        CoreError::new(
-                            "mcpSecretMissing",
+                        McpError::new(
+                            McpErrorKind::SecretMissing,
                             format!("{} has no stored value; enter it again", value.name),
                         )
                     })?;
                     Ok((value.name, resolved))
                 })
-                .collect::<Result<Vec<_>, CoreError>>()
+                .collect::<Result<Vec<_>, McpError>>()
         })
         .await?;
         let transport = match transport {
@@ -253,7 +253,7 @@ impl McpServers {
     pub(crate) async fn workspace_roots(
         &self,
         workspace_id: &WorkspaceID,
-    ) -> Result<Vec<PathBuf>, CoreError> {
+    ) -> Result<Vec<PathBuf>, McpError> {
         let workspace_id = WorkspaceId::try_from(workspace_id.0.as_str())?;
         let detail = self
             .database
@@ -272,7 +272,7 @@ impl McpServers {
 
     /// Whether the server runs as a local process, read without its secrets.
     #[cfg(test)]
-    pub(crate) async fn is_local(&self, server_id: &McpServerID) -> Result<bool, CoreError> {
+    pub(crate) async fn is_local(&self, server_id: &McpServerID) -> Result<bool, McpError> {
         let record = self.require(server_id).await?;
         Ok(matches!(
             decode_transport(&record.transport_json)?,
@@ -280,7 +280,7 @@ impl McpServers {
         ))
     }
 
-    async fn require(&self, server_id: &McpServerID) -> Result<McpServerRecord, CoreError> {
+    async fn require(&self, server_id: &McpServerID) -> Result<McpServerRecord, McpError> {
         let id = server_id.0.clone();
         self.database
             .run("mcp.get", move |connection| {
@@ -290,7 +290,7 @@ impl McpServers {
             .ok_or_else(not_found)
     }
 
-    async fn disabled_for(&self, server_id: &str) -> Result<Vec<WorkspaceID>, CoreError> {
+    async fn disabled_for(&self, server_id: &str) -> Result<Vec<WorkspaceID>, McpError> {
         let server_id = server_id.to_owned();
         let disabled = self
             .database
@@ -305,7 +305,7 @@ impl McpServers {
             .collect())
     }
 
-    async fn write_secrets(&self, values: BTreeMap<String, String>) -> Result<(), CoreError> {
+    async fn write_secrets(&self, values: BTreeMap<String, String>) -> Result<(), McpError> {
         if values.is_empty() {
             return Ok(());
         }
@@ -323,7 +323,7 @@ impl McpServers {
     async fn read_secrets(
         &self,
         accounts: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, Option<String>>, CoreError> {
+    ) -> Result<BTreeMap<String, Option<String>>, McpError> {
         if accounts.is_empty() {
             return Ok(BTreeMap::new());
         }
@@ -358,7 +358,7 @@ impl McpServers {
         })
         .await;
         if let Err(error) = restored {
-            tracing::warn!(kind = error.kind, "could not restore an MCP server secret");
+            tracing::warn!(kind = ?error.kind, "could not restore an MCP server secret");
         }
     }
 
@@ -376,7 +376,7 @@ impl McpServers {
         })
         .await;
         if let Err(error) = deleted {
-            tracing::warn!(kind = error.kind, "could not delete an MCP server secret");
+            tracing::warn!(kind = ?error.kind, "could not delete an MCP server secret");
         }
     }
 }
@@ -436,25 +436,28 @@ const RESERVED_HEADERS: &[&str] = &[
 ];
 
 async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, CoreError> + Send + 'static,
-) -> Result<T, CoreError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| CoreError::new("secretStoreUnavailable", "the secret store stopped"))?
+    work: impl FnOnce() -> Result<T, McpError> + Send + 'static,
+) -> Result<T, McpError> {
+    tokio::task::spawn_blocking(work).await.map_err(|_| {
+        McpError::new(
+            McpErrorKind::SecretStoreUnavailable,
+            "the secret store stopped",
+        )
+    })?
 }
 
-fn not_found() -> CoreError {
-    CoreError::new("mcpServerNotFound", "No MCP server has this id")
+fn not_found() -> McpError {
+    McpError::new(McpErrorKind::ServerNotFound, "No MCP server has this id")
 }
 
-fn invalid(message: impl Into<String>) -> CoreError {
-    CoreError::new("invalidMcpServer", message).recoverable(true)
+fn invalid(message: impl Into<String>) -> McpError {
+    McpError::new(McpErrorKind::InvalidServer, message).recoverable(true)
 }
 
 fn summary(
     record: McpServerRecord,
     disabled_workspace_ids: Vec<WorkspaceID>,
-) -> Result<McpServerSummary, CoreError> {
+) -> Result<McpServerSummary, McpError> {
     Ok(McpServerSummary {
         server_id: McpServerID(record.id),
         config: McpServerConfig {
@@ -470,10 +473,10 @@ fn summary(
     })
 }
 
-fn decode_transport(json: &str) -> Result<McpServerTransport, CoreError> {
+fn decode_transport(json: &str) -> Result<McpServerTransport, McpError> {
     serde_json::from_str(json).map_err(|_| {
-        CoreError::new(
-            "invalidStoredMcpServer",
+        McpError::new(
+            McpErrorKind::InvalidStoredServer,
             "a stored MCP server is unreadable",
         )
     })
@@ -526,7 +529,7 @@ fn secrets_to_write(server_id: &str, transport: &McpServerTransport) -> BTreeMap
 fn keep_unchanged_secrets(
     previous: &McpServerTransport,
     next: &mut McpServerTransport,
-) -> Result<(), CoreError> {
+) -> Result<(), McpError> {
     let (previous_section, previous_values) = values_of(previous);
     let next_section = values_of(next).0;
     let kept = previous_values
@@ -543,15 +546,19 @@ fn keep_unchanged_secrets(
 }
 
 /// The transport as stored: secret values left out.
-fn stored_transport_json(transport: &McpServerTransport) -> Result<String, CoreError> {
+fn stored_transport_json(transport: &McpServerTransport) -> Result<String, McpError> {
     let mut stored = transport.clone();
     for value in values_of_mut(&mut stored) {
         if value.secret {
             value.value = None;
         }
     }
-    serde_json::to_string(&stored)
-        .map_err(|_| CoreError::new("invalidMcpServer", "the server could not be stored"))
+    serde_json::to_string(&stored).map_err(|_| {
+        McpError::new(
+            McpErrorKind::InvalidServer,
+            "the server could not be stored",
+        )
+    })
 }
 
 /// Whether `name` is one of Ottam's own paths, in any case.
@@ -561,7 +568,7 @@ pub(super) fn is_reserved_name(name: &str) -> bool {
         .any(|reserved| name.eq_ignore_ascii_case(reserved))
 }
 
-pub(super) fn validate(config: &McpServerConfig) -> Result<(), CoreError> {
+pub(super) fn validate(config: &McpServerConfig) -> Result<(), McpError> {
     let name = &config.name;
     if name.is_empty()
         || name.len() > MAX_NAME_LEN
@@ -574,8 +581,8 @@ pub(super) fn validate(config: &McpServerConfig) -> Result<(), CoreError> {
         ));
     }
     if is_reserved_name(name) {
-        return Err(CoreError::new(
-            "mcpServerNameReserved",
+        return Err(McpError::new(
+            McpErrorKind::ServerNameReserved,
             format!(
                 "The name {} is Ottam's own; choose another",
                 name.to_ascii_lowercase()
@@ -611,7 +618,7 @@ fn validate_values(
     values: &[McpConfigValue],
     noun: &str,
     valid_name: impl Fn(&str) -> bool,
-) -> Result<(), CoreError> {
+) -> Result<(), McpError> {
     let mut seen = BTreeSet::new();
     for value in values {
         if value.name.is_empty() || !valid_name(&value.name) {

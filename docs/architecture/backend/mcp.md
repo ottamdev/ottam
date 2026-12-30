@@ -14,10 +14,33 @@ agent. Ottam's own tools ([Delegation](#delegation)) are served from the same
 proxy on its reserved `ottam` route, and the computer-use driver's on the
 reserved `computer` route ([Computer Use](#computer-use)).
 
-Code: `ottam-core/src/mcp/` (`McpService` keeps config, runtime and proxy
-paths in step); types in `ottam-protocol/src/mcp.rs`. Swift presents state and
+Code: the `ottam-mcp` library (`McpService` keeps config, runtime and proxy
+paths in step; file pointers written `mcp/…` are its `src/`); types in
+`ottam-protocol/src/mcp.rs`. Swift presents state and
 actions only. A proxy that cannot listen costs sessions their MCP servers and
 nothing else; at shutdown it stops after the agent bridge.
+
+## Ownership
+
+`ottam-mcp` owns tool transport and upstream connections (decided
+2026-12-29): the proxy and its routes, grants, tokens and slot leases,
+upstream slots, sign-in, secrets, import, and the `ottam` and `computer`
+routes' schemas and wording. It reads and writes only the MCP server rows
+and the workspace roots they need, through `ottam-storage`; Core opens the
+database. Core hands it everything else at startup: the database, the secret
+store, the Node toolchain, the notice sink, the `Orchestrator` and the
+computer-use gate. It never depends on Core, ACP or Diesel, and Core never
+names rmcp (`scripts/check-architecture-rules.sh` guards the manifests).
+
+- `McpCaller` is the crate's own view of who is calling. Core can read its
+  agent and session but not build one; only a live token does. The `ottam`
+  route turns it into the contract's `AgentCaller`, so no MCP type reaches
+  orchestration.
+- Core keeps what decides rather than carries: delegation, per-app consent
+  and the control display (`server/computer_use/`), and the switch and
+  daemon report behind the `computer` route.
+- Errors cross as `McpError`, and Core maps each kind to the one clients
+  match on (`backend/crates/ottam-core/src/core_error.rs`).
 
 ## Sessions, Entries and Tokens
 
@@ -259,8 +282,9 @@ An agent delegates work to another agent through Ottam's own MCP tools on the
 conversation linked to its parent.
 
 Delegation is decided by orchestration commands, not by a transport
-(`ottam-core/src/orchestration.rs`, decided 2026-12-19 so an agent's tool
-call and a user's action follow one set of rules). The `ottam` route
+(the `ottam-orchestrator` contract, decided 2026-12-19 so an agent's tool
+call and a user's action follow one set of rules; see
+[Orchestration](core.md#orchestration)). The `ottam` route
 validates the token, names the calling session, and words outcomes for the
 agent; the JSONL handlers for Continue, Send to Parent, Stop and delete map
 their requests the same way. Role, ownership, approval and turn checks belong

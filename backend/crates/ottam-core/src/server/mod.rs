@@ -188,10 +188,10 @@ pub struct AgentServer {
     /// one, and no new conversation or other removal takes it.
     removing_sources: HashSet<ProjectSourceID>,
     attachment_sweeps: AttachmentSweeps,
-    mcp_servers: crate::mcp::McpServers,
+    mcp_servers: ottam_mcp::McpServers,
     /// Servers, upstream connections, and proxy paths; set once `serve` has
     /// an outbound sink for their state notifications.
-    mcp: Option<crate::mcp::McpService>,
+    mcp: Option<ottam_mcp::McpService>,
     computer_use: computer_use::ComputerUse,
 }
 
@@ -253,9 +253,9 @@ impl AgentServer {
             core_instance_id: CoreInstanceID(uuid::Uuid::now_v7().to_string()),
             transcript_outbound: None,
             transcript_coordinator: chat::TranscriptCoordinator::new(database.clone()),
-            mcp_servers: crate::mcp::McpServers::new(
+            mcp_servers: ottam_mcp::McpServers::new(
                 database.clone(),
-                crate::mcp::default_secret_store(),
+                ottam_mcp::default_secret_store(),
             ),
             mcp: None,
             database,
@@ -342,13 +342,10 @@ impl AgentServer {
         self.computer_use.install(&self.database).await;
         // The runtime's state sink is an outbound clone; its shutdown lets
         // it go, so the router can exit.
-        self.mcp = Some(crate::mcp::McpService::new(
+        self.mcp = Some(ottam_mcp::McpService::new(
             self.mcp_servers.clone(),
-            crate::mcp::McpRuntime::new(
-                self.mcp_servers.clone(),
-                mcp::notice_sink(outbound.clone()),
-            ),
-            crate::mcp::redirect_port(),
+            mcp::notice_sink(outbound.clone()),
+            ottam_mcp::redirect_port(),
         ));
         // Delegation reaches any workspace's chats, built as requests build
         // theirs.
@@ -377,7 +374,7 @@ impl AgentServer {
         });
         // Like the attach socket, the proxy is optional: without it, sessions
         // are sent no MCP servers.
-        let mcp_proxy = match crate::mcp::McpProxy::start(crate::mcp::McpTokens::default()).await {
+        let mcp_proxy = match ottam_mcp::McpProxy::start(ottam_mcp::McpTokens::default()).await {
             Ok(proxy) => {
                 // Before any request is read, so no `mcp.*` change races it.
                 let service = self.mcp.as_ref().expect("MCP service installed");
@@ -385,7 +382,7 @@ impl AgentServer {
                     .attach_proxy(proxy.sessions(), bridge.question_broker())
                     .await
                 {
-                    tracing::warn!(kind = error.kind, "MCP servers could not be served");
+                    tracing::warn!(kind = ?error.kind, "MCP servers could not be served");
                 }
                 let registry = Arc::downgrade(&bridge.registry());
                 service.runtime().set_toolchain(Arc::new(move || {
@@ -394,7 +391,7 @@ impl AgentServer {
                         .map(|registry| registry.mcp_server_path())
                 }));
                 service.serve_ottam(bridge.ottam_tools());
-                if let Some(driver) = crate::mcp::bundled_driver() {
+                if let Some(driver) = ottam_mcp::bundled_driver() {
                     let gate = computer_use::ComputerUseGate::new(
                         self.computer_use.clone(),
                         self.database.clone(),

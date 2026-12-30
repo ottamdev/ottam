@@ -8,27 +8,70 @@
 //! follow one set of rules. Agent commands carry an [`AgentCaller`]; user
 //! commands carry none, because the user's authority is the app's.
 //!
-//! Nothing here names MCP or the JSONL protocol's requests, so the
-//! coordinator can move into its own crate.
+//! This crate is the contract alone: the coordinator that implements
+//! [`Orchestrator`] lives in Core. Nothing here names MCP or the JSONL
+//! protocol's requests. What only the user may do, such as continuing past
+//! the wake-up limit, is never a method of [`Orchestrator`], which agents'
+//! calls reach.
 
-use ottam_agent::{AgentId, HarnessSessionId};
 use futures::future::BoxFuture;
+use ottam_agent::{AgentId, HarnessSessionId};
 use ottam_protocol::{ConversationID, ConversationRunSummary, WorkspaceID};
 
 /// An agent session making a call, as its transport validated it.
+///
+/// Holding one is the authority to act as that conversation, so only an
+/// entry point that has validated the session builds one, through
+/// [`AgentCaller::for_validated_session`]; it never comes from a call's
+/// arguments. The fields are private, so no holder can turn it into another
+/// caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AgentCaller {
-    pub(crate) workspace_id: WorkspaceID,
-    pub(crate) conversation_id: ConversationID,
-    pub(crate) agent_id: AgentId,
+pub struct AgentCaller {
+    workspace_id: WorkspaceID,
+    conversation_id: ConversationID,
+    agent_id: AgentId,
+    session_id: Option<HarnessSessionId>,
+}
+
+impl AgentCaller {
+    /// The caller an entry point has just validated, as from a live session
+    /// token. Never build one from anything the agent sent in a call.
+    pub fn for_validated_session(
+        workspace_id: WorkspaceID,
+        conversation_id: ConversationID,
+        agent_id: AgentId,
+        session_id: Option<HarnessSessionId>,
+    ) -> Self {
+        Self {
+            workspace_id,
+            conversation_id,
+            agent_id,
+            session_id,
+        }
+    }
+
+    pub fn workspace_id(&self) -> &WorkspaceID {
+        &self.workspace_id
+    }
+
+    pub fn conversation_id(&self) -> &ConversationID {
+        &self.conversation_id
+    }
+
+    pub fn agent_id(&self) -> &AgentId {
+        &self.agent_id
+    }
+
     /// The calling session, which ties a call to the turn running on it.
     /// `None` when the transport cannot name it; the call then has no turn.
-    pub(crate) session_id: Option<HarnessSessionId>,
+    pub fn session_id(&self) -> Option<&HarnessSessionId> {
+        self.session_id.as_ref()
+    }
 }
 
 /// What a caller's conversation may do in a delegation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Role {
+pub enum Role {
     /// Not delegated: it may delegate and manage its children.
     Parent,
     /// A delegated child: it reports to its parent and delegates nothing.
@@ -37,16 +80,16 @@ pub(crate) enum Role {
 
 /// The agents a parent can delegate to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct DelegationTargets {
+pub struct DelegationTargets {
     /// The named agents' names.
-    pub(crate) named: Vec<String>,
+    pub named: Vec<String>,
     /// The installed agents, as `(id, display name)`.
-    pub(crate) installed: Vec<(String, String)>,
+    pub installed: Vec<(String, String)>,
 }
 
 /// Who runs a delegated task.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DelegateTarget {
+pub enum DelegateTarget {
     /// A named agent, which brings its own engine, model and mode.
     Named(String),
     /// An installed agent by id or name, or with no engine the caller's own,
@@ -70,45 +113,45 @@ impl Default for DelegateTarget {
 
 /// Hand a task to a new child conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Delegate {
-    pub(crate) target: DelegateTarget,
+pub struct Delegate {
+    pub target: DelegateTarget,
     /// Names the task in the parent and the sidebar; absent, the prompt's
     /// first line does.
-    pub(crate) title: Option<String>,
-    pub(crate) prompt: String,
+    pub title: Option<String>,
+    pub prompt: String,
     /// Whether the child works in a new worktree of its own rather than
     /// its parent's folder.
-    pub(crate) worktree: bool,
+    pub worktree: bool,
 }
 
 /// Read a page of a conversation's history.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ReadHistory {
+pub struct ReadHistory {
     /// Absent, a child's parent or the caller's own conversation.
-    pub(crate) conversation: Option<String>,
-    pub(crate) before: Option<u64>,
-    pub(crate) limit: Option<u64>,
+    pub conversation: Option<String>,
+    pub before: Option<u64>,
+    pub limit: Option<u64>,
 }
 
 /// Read one tool call's input and output from a conversation's history.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ReadToolCall {
+pub struct ReadToolCall {
     /// As in [`ReadHistory::conversation`].
-    pub(crate) conversation: Option<String>,
-    pub(crate) tool_call_id: String,
-    pub(crate) offset: Option<u64>,
+    pub conversation: Option<String>,
+    pub tool_call_id: String,
+    pub offset: Option<u64>,
 }
 
 /// A delegated child, as its parent names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ChildName {
-    pub(crate) name: String,
-    pub(crate) conversation_id: ConversationID,
+pub struct ChildName {
+    pub name: String,
+    pub conversation_id: ConversationID,
 }
 
 /// A child's state, as `list_children` and the status block name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChildState {
+pub enum ChildState {
     Working,
     WaitingOnPermission,
     Idle,
@@ -117,7 +160,7 @@ pub(crate) enum ChildState {
 }
 
 impl ChildState {
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Working => "working",
             Self::WaitingOnPermission => "waiting on a permission",
@@ -130,31 +173,31 @@ impl ChildState {
 
 /// One child in a parent's listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ChildListing {
-    pub(crate) child: ChildName,
-    pub(crate) state: ChildState,
+pub struct ChildListing {
+    pub child: ChildName,
+    pub state: ChildState,
     /// Where a child with a worktree of its own left its work: its branch,
     /// folder and what merging would leave out, or why it is unavailable.
-    pub(crate) worktree: Option<String>,
+    pub worktree: Option<String>,
     /// The start of its latest turn's final message, when it has one.
-    pub(crate) report_excerpt: Option<String>,
+    pub report_excerpt: Option<String>,
 }
 
 /// A child's own worktree, removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RemovedWorktree {
-    pub(crate) child: ChildName,
-    pub(crate) path: String,
-    pub(crate) branch: String,
+pub struct RemovedWorktree {
+    pub child: ChildName,
+    pub path: String,
+    pub branch: String,
     /// False when the branch had no commits of its own and was deleted.
-    pub(crate) branch_kept: bool,
+    pub branch_kept: bool,
     /// What Git said besides, if anything.
-    pub(crate) note: Option<String>,
+    pub note: Option<String>,
 }
 
 /// When a message reaches the conversation it was sent to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Delivery {
+pub enum Delivery {
     /// It was idle, and a run carrying the message has started.
     Now,
     /// It is working, and reads the message when its turn ends.
@@ -165,7 +208,7 @@ pub(crate) enum Delivery {
 
 /// What `stop_child` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChildStop {
+pub enum ChildStop {
     Stopped,
     /// It had no running turn.
     NotWorking(ChildState),
@@ -173,7 +216,7 @@ pub(crate) enum ChildStop {
 
 /// What happens to a deleted conversation's children.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChildrenOnDelete {
+pub enum ChildrenOnDelete {
     /// They stop working and become top-level conversations.
     Keep,
     Delete,
@@ -183,7 +226,7 @@ pub(crate) enum ChildrenOnDelete {
 /// changed nothing, except a [`RefusalKind::Failed`] one, which names what
 /// it left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RefusalKind {
+pub enum RefusalKind {
     /// Ottam cannot take the command now: it is starting or shutting down.
     Unavailable,
     /// A delegated child asked for a parent's command.
@@ -210,28 +253,28 @@ pub(crate) enum RefusalKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Refusal {
-    pub(crate) kind: RefusalKind,
+pub struct Refusal {
+    pub kind: RefusalKind,
     /// Says why, to the agent that called.
-    pub(crate) message: String,
+    pub message: String,
 }
 
 impl Refusal {
-    pub(crate) fn new(kind: RefusalKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: RefusalKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
         }
     }
 
-    pub(crate) fn child_cannot_delegate() -> Self {
+    pub fn child_cannot_delegate() -> Self {
         Self::new(
             RefusalKind::ChildCannotDelegate,
             "A delegated agent cannot delegate; report back to your parent instead",
         )
     }
 
-    pub(crate) fn not_delegated() -> Self {
+    pub fn not_delegated() -> Self {
         Self::new(
             RefusalKind::NotDelegated,
             "This conversation was not delegated, so it has no parent to message.",
@@ -240,8 +283,8 @@ impl Refusal {
 }
 
 /// The agent commands, decided by the coordinator. Every one returns at
-/// once and none waits on a child.
-pub(crate) trait Orchestrator: Send + Sync + 'static {
+/// once and none waits on a child. User-only actions stay off this trait.
+pub trait Orchestrator: Send + Sync + 'static {
     fn role(&self, caller: &AgentCaller) -> BoxFuture<'_, Role>;
     /// The agents [`Orchestrator::delegate`] takes.
     fn delegation_targets(&self) -> BoxFuture<'_, DelegationTargets>;
@@ -299,6 +342,6 @@ pub(crate) trait Orchestrator: Send + Sync + 'static {
 
 /// The run a user command started, if it had anything to deliver.
 #[derive(Debug, Clone)]
-pub(crate) struct NotesDelivered {
-    pub(crate) run: Option<ConversationRunSummary>,
+pub struct NotesDelivered {
+    pub run: Option<ConversationRunSummary>,
 }

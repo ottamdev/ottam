@@ -22,18 +22,18 @@ pub(crate) enum Resolution {
 
 /// The apps and the desktop a call acts on; never empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Targets {
+pub struct Targets {
     /// Bundle id to display name.
-    pub(crate) apps: BTreeMap<String, String>,
+    pub apps: BTreeMap<String, String>,
     /// The whole screen, the frontmost app, or the clipboard.
-    pub(crate) desktop: bool,
+    pub desktop: bool,
 }
 
 /// A Mac app, by bundle id.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct App {
-    pub(crate) bundle_id: String,
-    pub(crate) name: String,
+pub struct App {
+    pub bundle_id: String,
+    pub name: String,
 }
 
 /// An app the driver lists as installed or running.
@@ -569,7 +569,7 @@ pub(crate) fn owning_app(path: &Path) -> Option<&Path> {
 
 /// The app a running process belongs to.
 #[cfg(target_os = "macos")]
-pub(crate) fn app_for_pid(pid: i64) -> Option<App> {
+pub fn app_for_pid(pid: i64) -> Option<App> {
     use std::os::unix::ffi::OsStrExt;
     let pid = libc::c_int::try_from(pid).ok().filter(|pid| *pid > 0)?;
     let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
@@ -581,7 +581,7 @@ pub(crate) fn app_for_pid(pid: i64) -> Option<App> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn app_for_pid(_pid: i64) -> Option<App> {
+pub fn app_for_pid(_pid: i64) -> Option<App> {
     None
 }
 

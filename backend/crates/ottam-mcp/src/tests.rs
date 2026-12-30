@@ -1,12 +1,12 @@
 use super::proxy::McpEndpoint;
 use super::tokens::{GrantRequest, McpCaller, TokenScope};
 use super::{McpProxy, McpTokens};
+use futures::future::BoxFuture;
 use ottam_agent::{
     AdapterStatus, AgentDefinition, AgentId, HarnessAdapter, HarnessError, HarnessErrorKind,
     HarnessFuture, HarnessPrompt, HarnessSessionId, HarnessSessionState, HarnessSessionSummary,
     HarnessStopReason, HarnessUpdateReceiver, HarnessUpdateSender, SessionConfigRequest,
 };
-use futures::future::BoxFuture;
 use ottam_protocol::{ConversationID, WorkspaceID};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
@@ -550,8 +550,8 @@ async fn proxy_finish_drops_endpoints_held_by_unclosed_stateful_sessions() {
 }
 
 mod config {
-    use crate::mcp::secrets::{MemorySecretStore, SecretStore};
-    use crate::mcp::McpServers;
+    use crate::secrets::{MemorySecretStore, SecretStore};
+    use crate::{McpErrorKind, McpServers};
     use ottam_protocol::{McpConfigValue, McpServerConfig, McpServerTransport};
     use ottam_storage::Database;
     use std::sync::Arc;
@@ -638,7 +638,7 @@ mod config {
             .update(&added.server_id, remote(vec![header("Other", None, true)]))
             .await
             .expect_err("a new secret needs a value");
-        assert_eq!(error.kind, "invalidMcpServer");
+        assert_eq!(error.kind, McpErrorKind::InvalidServer);
         servers
             .update(
                 &added.server_id,
@@ -686,11 +686,32 @@ mod config {
             )
             .await
             .expect_err("the name is taken");
-        assert_eq!(error.kind, "mcpServerNameTaken");
+        assert_eq!(error.kind, McpErrorKind::Storage("mcpServerNameTaken"));
         let id = &added.server_id.0;
         let replaced = secrets.get(&format!("{id}/header/X-Api-Key")).unwrap();
         assert_eq!(replaced.as_deref(), Some("k1"));
         assert_eq!(secrets.get(&format!("{id}/header/X-New")).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_secret_gone_from_the_store_is_named() {
+        let (_home, servers, secrets) = servers();
+        let added = servers
+            .add(remote(vec![header("X-Api-Key", Some("k1"), true)]))
+            .await
+            .expect("adds");
+        secrets
+            .delete(&format!("{}/header/X-Api-Key", added.server_id.0))
+            .expect("deletes");
+        let Err(error) = servers.resolve(&added.server_id).await else {
+            panic!("the secret is gone");
+        };
+        assert_eq!(error.kind, McpErrorKind::SecretMissing);
+        assert_eq!(
+            error.message,
+            "X-Api-Key has no stored value; enter it again"
+        );
+        assert!(!error.recoverable);
     }
 
     #[tokio::test]
@@ -738,7 +759,7 @@ mod config {
         ];
         for config in cases {
             let error = servers.add(config.clone()).await.expect_err("refused");
-            assert_eq!(error.kind, "invalidMcpServer", "{config:?}");
+            assert_eq!(error.kind, McpErrorKind::InvalidServer, "{config:?}");
         }
         // Ottam's own paths, in any case.
         for name in ["OTtam", "Computer"] {
@@ -749,16 +770,16 @@ mod config {
                 })
                 .await
                 .expect_err("refused");
-            assert_eq!(error.kind, "mcpServerNameReserved");
+            assert_eq!(error.kind, McpErrorKind::ServerNameReserved);
         }
         assert!(servers.list().await.expect("lists").is_empty());
     }
 }
 
 mod runtime {
-    use crate::mcp::secrets::MemorySecretStore;
-    use crate::mcp::upstream::{McpWorkspace, Upstream, UpstreamError};
-    use crate::mcp::{McpNotice, McpRuntime, McpServers};
+    use crate::secrets::MemorySecretStore;
+    use crate::upstream::{McpWorkspace, Upstream, UpstreamError};
+    use crate::{McpNotice, McpRuntime, McpServers};
     use ottam_protocol::{
         McpConfigValue, McpServerConfig, McpServerID, McpServerState, McpServerStatus,
         McpServerTransport, WorkspaceID,
@@ -1104,12 +1125,15 @@ mod runtime {
         harness.runtime.shutdown().await;
         assert!(!alive(pid), "the server is reaped before shutdown returns");
         eventually(|| (!alive(child)).then_some(())).await;
-        harness
+        let refused = harness
             .runtime
             .acquire(&server, &workspace)
             .await
             .err()
             .expect("no leases after quitting");
+        assert_eq!(refused.kind, crate::McpErrorKind::ShuttingDown);
+        assert_eq!(refused.message, "core is shutting down");
+        assert!(!refused.recoverable);
     }
 
     #[tokio::test]
@@ -1124,14 +1148,14 @@ mod runtime {
             .expect("acquires");
         let adapter = super::SessionsAdapter::new();
         let erased: Arc<dyn ottam_agent::HarnessAdapter> = adapter.clone();
-        let tokens = crate::mcp::McpTokens::default();
+        let tokens = crate::McpTokens::default();
         let grant = tokens.mint(
             &erased,
-            crate::mcp::tokens::GrantRequest {
+            crate::tokens::GrantRequest {
                 workspace_id: workspace.id.clone(),
                 conversation_id: ottam_protocol::ConversationID("chat".into()),
                 agent_id: ottam_agent::AgentId::new("agent"),
-                scope: crate::mcp::tokens::TokenScope::Session,
+                scope: crate::tokens::TokenScope::Session,
                 leases: vec![(server.clone(), lease)],
                 unleased: Vec::new(),
             },
@@ -1165,15 +1189,15 @@ mod runtime {
         let (alpha, beta) = (harness.workspace("alpha"), harness.workspace("beta"));
         let adapter = super::SessionsAdapter::new();
         let erased: Arc<dyn ottam_agent::HarnessAdapter> = adapter.clone();
-        let tokens = crate::mcp::McpTokens::default();
+        let tokens = crate::McpTokens::default();
         let mint = |server: &McpServerID, workspace: &McpWorkspace, lease, chat: &str| {
             tokens.mint(
                 &erased,
-                crate::mcp::tokens::GrantRequest {
+                crate::tokens::GrantRequest {
                     workspace_id: workspace.id.clone(),
                     conversation_id: ottam_protocol::ConversationID(chat.into()),
                     agent_id: ottam_agent::AgentId::new("agent"),
-                    scope: crate::mcp::tokens::TokenScope::Directory(PathBuf::from("/work/app")),
+                    scope: crate::tokens::TokenScope::Directory(PathBuf::from("/work/app")),
                     leases: vec![(server.clone(), lease)],
                     unleased: Vec::new(),
                 },
@@ -1439,17 +1463,17 @@ mod runtime {
 /// Agents on proxy paths backed by the fixture server.
 mod proxied {
     use super::SessionsAdapter;
+    use crate::secrets::MemorySecretStore;
+    use crate::upstream::McpWorkspace;
+    use crate::{
+        ComputerRoute, McpGrant, McpNotice, McpProxy, McpServers, McpService, McpTokens,
+        SessionGrant,
+    };
     use ottam_agent::{
         AgentDefinition, AgentId, AgentInstance, HarnessAdapter, HarnessId,
         HarnessPermissionBroker, HarnessPermissionFuture, HarnessPermissionOutcome,
         HarnessPermissionRequest, HarnessQuestionFuture, HarnessQuestionOutcome,
         HarnessQuestionRequest, HarnessSessionState, HomeLayout, McpConnections,
-    };
-    use crate::mcp::secrets::MemorySecretStore;
-    use crate::mcp::upstream::McpWorkspace;
-    use crate::mcp::{
-        ComputerRoute, McpGrant, McpNotice, McpProxy, McpRuntime, McpServers, McpService,
-        McpTokens, SessionGrant,
     };
     use ottam_protocol::{
         AgentQuestionAnswer, ConversationID, McpServerConfig, McpServerID, McpServerTransport,
@@ -1484,7 +1508,7 @@ mod proxied {
     }
 
     /// A grant-failure hook that counts its calls.
-    fn grant_failures() -> (crate::mcp::GrantFailureHook, Arc<AtomicUsize>) {
+    fn grant_failures() -> (crate::GrantFailureHook, Arc<AtomicUsize>) {
         let count = Arc::new(AtomicUsize::new(0));
         let hook = {
             let count = count.clone();
@@ -1629,11 +1653,11 @@ mod proxied {
             let servers = McpServers::new(database.clone(), Arc::new(MemorySecretStore::default()));
             let notices = Arc::new(Mutex::new(Vec::new()));
             let recorded = Arc::clone(&notices);
-            let runtime = McpRuntime::new(
-                servers.clone(),
+            let service = McpService::new(
+                servers,
                 Arc::new(move |notice| recorded.lock().unwrap().push(notice)),
+                redirect_port,
             );
-            let service = McpService::new(servers, runtime, redirect_port);
             let proxy = McpProxy::start(McpTokens::default())
                 .await
                 .expect("listens");
@@ -1772,12 +1796,12 @@ mod proxied {
         child: bool,
     }
 
-    use crate::orchestration::{
+    use futures::future::BoxFuture;
+    use ottam_orchestrator::{
         AgentCaller, ChildListing, ChildName, ChildStop, Delegate, DelegateTarget,
         DelegationTargets, Delivery, Orchestrator, ReadHistory, ReadToolCall, Refusal,
         RemovedWorktree, Role,
     };
-    use futures::future::BoxFuture;
 
     impl StubOttamTools {
         fn parent_only(&self) -> Result<(), Refusal> {
@@ -1822,7 +1846,7 @@ mod proxied {
                 };
                 let place = if command.worktree { " in a worktree" } else { "" };
                 Ok(ChildName {
-                    name: format!("{agent}{place} from {}", caller.conversation_id.0),
+                    name: format!("{agent}{place} from {}", caller.conversation_id().0),
                     conversation_id: ottam_protocol::ConversationID(command.prompt),
                 })
             })
@@ -1837,7 +1861,7 @@ mod proxied {
             })
         }
         fn conversation_info(&self, caller: AgentCaller) -> BoxFuture<'_, Result<String, Refusal>> {
-            Box::pin(async move { Ok(format!("Conversation: {}", caller.conversation_id.0)) })
+            Box::pin(async move { Ok(format!("Conversation: {}", caller.conversation_id().0)) })
         }
         fn message_child(
             &self,
@@ -1946,12 +1970,9 @@ mod proxied {
     /// a child; a call outside the caller's role is refused.
     #[tokio::test]
     async fn a_shared_listing_offers_the_delegation_tools() {
-        use crate::mcp::proxy::McpEndpoint;
-        let endpoint =
-            crate::mcp::ottam::OttamEndpoint::new(Arc::new(StubOttamTools {
-                child: true,
-            }));
-        let caller = crate::mcp::McpCaller {
+        use crate::proxy::McpEndpoint;
+        let endpoint = crate::ottam::OttamEndpoint::new(Arc::new(StubOttamTools { child: true }));
+        let caller = crate::McpCaller {
             workspace_id: ottam_protocol::WorkspaceID("alpha".into()),
             conversation_id: ottam_protocol::ConversationID("child".into()),
             agent_id: ottam_agent::AgentId("opencode".into()),
@@ -1973,7 +1994,7 @@ mod proxied {
         let mut expected = PARENT_TOOLS.to_vec();
         expected.push("message_parent");
         assert_eq!(names, expected);
-        let unshared = crate::mcp::McpCaller {
+        let unshared = crate::McpCaller {
             shared: false,
             ..caller
         };
@@ -2275,19 +2296,19 @@ mod proxied {
             asking: tokio::sync::Notify,
             answer: tokio::sync::Notify,
         }
-        impl crate::mcp::ComputerConsent for HeldConsent {
+        impl crate::ComputerConsent for HeldConsent {
             fn admit(
                 &self,
-                _origin: crate::mcp::CallOrigin,
-                _targets: crate::mcp::ComputerTargets,
-            ) -> futures::future::BoxFuture<'_, Result<crate::mcp::ControlHold, String>> {
+                _origin: crate::CallOrigin,
+                _targets: crate::ComputerTargets,
+            ) -> futures::future::BoxFuture<'_, Result<crate::ControlHold, String>> {
                 Box::pin(async move {
                     let admits = self.admits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if admits == 0 {
                         self.asking.notify_one();
                         self.answer.notified().await;
                     }
-                    Ok(Box::new(()) as crate::mcp::ControlHold)
+                    Ok(Box::new(()) as crate::ControlHold)
                 })
             }
         }
@@ -2336,16 +2357,16 @@ mod proxied {
             answer: tokio::sync::Notify,
             withdrawn: tokio::sync::Notify,
         }
-        impl crate::mcp::ComputerConsent for AskingConsent {
+        impl crate::ComputerConsent for AskingConsent {
             fn admit(
                 &self,
-                origin: crate::mcp::CallOrigin,
-                _targets: crate::mcp::ComputerTargets,
-            ) -> futures::future::BoxFuture<'_, Result<crate::mcp::ControlHold, String>> {
+                origin: crate::CallOrigin,
+                _targets: crate::ComputerTargets,
+            ) -> futures::future::BoxFuture<'_, Result<crate::ControlHold, String>> {
                 Box::pin(async move {
                     self.asking.notify_one();
                     tokio::select! {
-                        () = self.answer.notified() => Ok(Box::new(()) as crate::mcp::ControlHold),
+                        () = self.answer.notified() => Ok(Box::new(()) as crate::ControlHold),
                         () = origin.cancelled.cancelled() => {
                             self.withdrawn.notify_one();
                             Err("withdrawn".into())
@@ -3197,8 +3218,8 @@ mod proxied {
     /// refresh, and losing it.
     mod signing_in {
         use super::{fixture_binary, Harness, RecordingBroker};
-        use crate::mcp::secrets::MemorySecretStore;
-        use crate::mcp::{McpNotice, McpProxy, McpRuntime, McpServers, McpService, McpTokens};
+        use crate::secrets::MemorySecretStore;
+        use crate::{McpErrorKind, McpNotice, McpProxy, McpServers, McpService, McpTokens};
         use ottam_protocol::{
             McpServerConfig, McpServerID, McpServerStatus, McpServerTransport, McpSignInOutcome,
         };
@@ -3399,7 +3420,7 @@ mod proxied {
                 .sign_in(&server, None)
                 .await
                 .expect_err("the port is taken");
-            assert_eq!(error.kind, "mcpRedirectPortInUse");
+            assert_eq!(error.kind, McpErrorKind::RedirectPortInUse);
             assert!(
                 error.message.contains(&port.to_string()),
                 "{}",
@@ -3422,11 +3443,11 @@ mod proxied {
             );
             let notices = Arc::new(Mutex::new(Vec::new()));
             let recorded = Arc::clone(&notices);
-            let runtime = McpRuntime::new(
-                servers.clone(),
+            let relaunched = McpService::new(
+                servers,
                 Arc::new(move |notice| recorded.lock().unwrap().push(notice)),
+                0,
             );
-            let relaunched = McpService::new(servers, runtime, 0);
             let proxy = McpProxy::start(McpTokens::default())
                 .await
                 .expect("listens");
@@ -3464,9 +3485,18 @@ mod proxied {
                 .sign_in(&server, None)
                 .await
                 .expect_err("needs a client ID");
-            assert_eq!(error.kind, "mcpClientIDRequired");
+            assert_eq!(error.kind, McpErrorKind::ClientIdRequired);
+            assert!(error.recoverable);
+            let redirect = error
+                .message
+                .strip_prefix(
+                    "This server needs Ottam registered by hand. Register an app with the \
+                     redirect URI http://127.0.0.1:",
+                )
+                .expect("names the redirect URI");
             assert!(
-                error.message.contains("/oauth/callback"),
+                redirect
+                    .ends_with("/oauth/callback, then sign in with the client ID it gives you."),
                 "{}",
                 error.message
             );
@@ -3594,8 +3624,12 @@ mod proxied {
                 .sign_in(&server, None)
                 .await
                 .expect_err("not a web page");
-            assert_eq!(error.kind, "mcpSignInUnavailable");
-            assert!(error.message.contains("web page"), "{}", error.message);
+            assert_eq!(error.kind, McpErrorKind::SignInUnavailable);
+            assert_eq!(
+                error.message,
+                "The server's sign-in page is not a web page Ottam can open"
+            );
+            assert!(error.recoverable);
             harness.finish().await;
         }
 
@@ -3638,7 +3672,9 @@ mod proxied {
                 .expect("the start stops")
                 .expect("joins")
                 .expect_err("cancelled");
-            assert_eq!(error.kind, "mcpSignInCancelled");
+            assert_eq!(error.kind, McpErrorKind::SignInCancelled);
+            assert_eq!(error.message, "The sign-in was cancelled");
+            assert!(error.recoverable);
             let (outcome, _) = harness.notice(finished(&server)).await;
             assert_eq!(outcome, McpSignInOutcome::Cancelled);
             held.abort();
@@ -3766,7 +3802,7 @@ mod proxied {
                 .await
                 .expect_err("revoked");
             assert!(
-                changed.contains(crate::mcp::runtime::SIGN_IN_CHANGED),
+                changed.contains(crate::runtime::SIGN_IN_CHANGED),
                 "{changed}"
             );
             let refused = chat
@@ -3788,23 +3824,23 @@ mod proxied {
             reads: std::sync::atomic::AtomicUsize,
         }
 
-        impl crate::mcp::secrets::SecretStore for CountingStore {
-            fn get(&self, account: &str) -> Result<Option<String>, crate::core_error::CoreError> {
+        impl crate::secrets::SecretStore for CountingStore {
+            fn get(&self, account: &str) -> Result<Option<String>, crate::McpError> {
                 self.reads
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.inner.get(account)
             }
-            fn set(&self, account: &str, value: &str) -> Result<(), crate::core_error::CoreError> {
+            fn set(&self, account: &str, value: &str) -> Result<(), crate::McpError> {
                 self.inner.set(account, value)
             }
-            fn delete(&self, account: &str) -> Result<(), crate::core_error::CoreError> {
+            fn delete(&self, account: &str) -> Result<(), crate::McpError> {
                 self.inner.delete(account)
             }
         }
 
         #[tokio::test]
         async fn credentials_are_read_from_the_store_once() {
-            use crate::mcp::oauth::{OAuthCache, StoredOAuth};
+            use crate::oauth::{OAuthCache, StoredOAuth};
             let store = Arc::new(CountingStore::default());
             let cache = OAuthCache::default();
             let server = McpServerID("mcp_remote".into());

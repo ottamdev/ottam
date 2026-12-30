@@ -19,7 +19,7 @@ use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::AgentServer;
 use crate::core_error::CoreError;
-use crate::mcp::{ComputerRoute, GrantFailureHook};
+use ottam_mcp::{ComputerRoute, GrantFailureHook};
 use ottam_protocol::{
     ComputerUseAppRule, ComputerUseAppRuleKind, ComputerUseDaemonChangedParams,
     ComputerUseDaemonChangedResult, ComputerUseDaemonStatus, ComputerUseGetParams,
@@ -108,7 +108,7 @@ impl ComputerUse {
     /// Restores the switch and the app rules before any request is read.
     pub(super) async fn install(&self, database: &Database) {
         self.lock().own_app =
-            crate::mcp::app_for_pid(i64::from(std::process::id())).map(|app| app.bundle_id);
+            ottam_mcp::app_for_pid(i64::from(std::process::id())).map(|app| app.bundle_id);
         let loaded = database
             .run("computerUse.load", |connection| {
                 Ok((

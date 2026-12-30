@@ -129,6 +129,34 @@ impl From<ottam_terminal::TerminalError> for CoreError {
     }
 }
 
+/// MCP failures keep the kinds clients already match on; each says for
+/// itself whether it is recoverable.
+impl From<ottam_mcp::McpError> for CoreError {
+    fn from(error: ottam_mcp::McpError) -> Self {
+        use ottam_mcp::McpErrorKind as Kind;
+        let kind = match error.kind {
+            Kind::ShuttingDown => "coreShuttingDown",
+            Kind::InvalidServer => "invalidMcpServer",
+            Kind::InvalidStoredServer => "invalidStoredMcpServer",
+            Kind::ServerNotFound => "mcpServerNotFound",
+            Kind::ServerNameReserved => "mcpServerNameReserved",
+            Kind::ServerNotRemote => "mcpServerNotRemote",
+            Kind::WorkspaceNotFound => "workspaceNotFound",
+            Kind::SecretMissing => "mcpSecretMissing",
+            Kind::SecretStoreUnavailable => "secretStoreUnavailable",
+            Kind::ImportUnsupported => "invalidParams",
+            Kind::ImportUnavailable => "mcpImportUnavailable",
+            Kind::ImportUnreadable => "mcpImportUnreadable",
+            Kind::SignInCancelled => "mcpSignInCancelled",
+            Kind::SignInUnavailable => "mcpSignInUnavailable",
+            Kind::ClientIdRequired => "mcpClientIDRequired",
+            Kind::RedirectPortInUse => "mcpRedirectPortInUse",
+            Kind::Storage(kind) => kind,
+        };
+        Self::new(kind, error.message).recoverable(error.recoverable)
+    }
+}
+
 impl std::error::Error for CoreError {}
 
 /// A storage failure as the exit report Core sends before it stops, with its
@@ -155,6 +183,41 @@ mod tests {
     use super::*;
     use ottam_terminal::{TerminalError, TerminalErrorKind as Kind};
     use serde_json::json;
+
+    #[test]
+    fn mcp_errors_keep_their_wire_kinds_and_fields() {
+        use ottam_mcp::{McpError, McpErrorKind as Kind};
+        let kinds = [
+            (Kind::ShuttingDown, "coreShuttingDown"),
+            (Kind::InvalidServer, "invalidMcpServer"),
+            (Kind::InvalidStoredServer, "invalidStoredMcpServer"),
+            (Kind::ServerNotFound, "mcpServerNotFound"),
+            (Kind::ServerNameReserved, "mcpServerNameReserved"),
+            (Kind::ServerNotRemote, "mcpServerNotRemote"),
+            (Kind::WorkspaceNotFound, "workspaceNotFound"),
+            (Kind::SecretMissing, "mcpSecretMissing"),
+            (Kind::SecretStoreUnavailable, "secretStoreUnavailable"),
+            (Kind::ImportUnsupported, "invalidParams"),
+            (Kind::ImportUnavailable, "mcpImportUnavailable"),
+            (Kind::ImportUnreadable, "mcpImportUnreadable"),
+            (Kind::SignInCancelled, "mcpSignInCancelled"),
+            (Kind::SignInUnavailable, "mcpSignInUnavailable"),
+            (Kind::ClientIdRequired, "mcpClientIDRequired"),
+            (Kind::RedirectPortInUse, "mcpRedirectPortInUse"),
+            (Kind::Storage("storageBusy"), "storageBusy"),
+        ];
+        for (kind, wire) in kinds {
+            for recoverable in [false, true] {
+                let error = McpError::new(kind, "detail").recoverable(recoverable);
+                let error = CoreError::from(error);
+                assert_eq!(error.message, "detail");
+                assert_eq!(
+                    error.data(),
+                    json!({"kind": wire, "recoverable": recoverable})
+                );
+            }
+        }
+    }
 
     #[test]
     fn terminal_errors_keep_their_wire_kinds_and_fields() {

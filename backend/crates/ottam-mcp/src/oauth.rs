@@ -11,7 +11,7 @@
 //! never logged or put in an error.
 
 use super::secrets::SecretStore;
-use crate::core_error::CoreError;
+use crate::error::{McpError, McpErrorKind};
 use ottam_protocol::{McpServerID, McpSignInOutcome};
 use futures::future::BoxFuture;
 use rmcp::transport::auth::{
@@ -39,7 +39,7 @@ const RELEASE_GRACE: Duration = Duration::from_secs(2);
 const CLIENT_NAME: &str = "Ottam";
 
 /// The redirect port from the environment, else [`REDIRECT_PORT`].
-pub(crate) fn redirect_port() -> u16 {
+pub fn redirect_port() -> u16 {
     std::env::var("OTTAM_MCP_REDIRECT_PORT")
         .ok()
         .and_then(|port| port.parse().ok())
@@ -87,7 +87,7 @@ impl StoredOAuth {
         }
     }
 
-    async fn read(&self) -> Result<Option<StoredCredentials>, CoreError> {
+    async fn read(&self) -> Result<Option<StoredCredentials>, McpError> {
         let cached = self.cache.entries().get(&self.account).cloned();
         let stored = match cached {
             Some(stored) => stored,
@@ -106,9 +106,13 @@ impl StoredOAuth {
         Ok(stored.and_then(|json| serde_json::from_str(&json).ok()))
     }
 
-    async fn write(&self, credentials: &StoredCredentials) -> Result<(), CoreError> {
-        let json = serde_json::to_string(credentials)
-            .map_err(|_| CoreError::new("secretStoreUnavailable", "credentials did not encode"))?;
+    async fn write(&self, credentials: &StoredCredentials) -> Result<(), McpError> {
+        let json = serde_json::to_string(credentials).map_err(|_| {
+            McpError::new(
+                McpErrorKind::SecretStoreUnavailable,
+                "credentials did not encode",
+            )
+        })?;
         let (secrets, account, value) = (
             Arc::clone(&self.secrets),
             self.account.clone(),
@@ -144,7 +148,7 @@ impl StoredOAuth {
     }
 
     /// Forget the server's tokens and client ID.
-    pub(crate) async fn forget(&self) -> Result<(), CoreError> {
+    pub(crate) async fn forget(&self) -> Result<(), McpError> {
         let (secrets, account) = (Arc::clone(&self.secrets), self.account.clone());
         let deleted = blocking(move || secrets.delete(&account)).await;
         self.settle(deleted.as_ref().ok().map(|()| None));
@@ -157,7 +161,7 @@ impl StoredOAuth {
         if matches!(self.read().await, Ok(Some(stored)) if stored.token_response.is_none()) {
             if let Err(error) = self.forget().await {
                 tracing::warn!(
-                    kind = error.kind,
+                    kind = ?error.kind,
                     "an MCP server's client ID was not removed"
                 );
             }
@@ -196,16 +200,19 @@ impl CredentialStore for StoredOAuth {
     }
 }
 
-fn store_error(error: CoreError) -> AuthError {
+fn store_error(error: McpError) -> AuthError {
     AuthError::CredentialStoreError(error.message)
 }
 
 async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, CoreError> + Send + 'static,
-) -> Result<T, CoreError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| CoreError::new("secretStoreUnavailable", "the secret store stopped"))?
+    work: impl FnOnce() -> Result<T, McpError> + Send + 'static,
+) -> Result<T, McpError> {
+    tokio::task::spawn_blocking(work).await.map_err(|_| {
+        McpError::new(
+            McpErrorKind::SecretStoreUnavailable,
+            "the secret store stopped",
+        )
+    })?
 }
 
 /// An authorization manager for `url` holding the stored credentials, or
@@ -312,7 +319,7 @@ impl SignIns {
         client_id: Option<String>,
         store: StoredOAuth,
         finished: Finished,
-    ) -> Result<Started, CoreError> {
+    ) -> Result<Started, McpError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let cancel = CancellationToken::new();
         let previous = self.pending().replace(Pending {
@@ -369,13 +376,13 @@ impl SignIns {
         url: &str,
         client_id: Option<String>,
         store: StoredOAuth,
-    ) -> Result<(TcpListener, u16, AuthorizationSession, Option<StoredOAuth>), CoreError> {
+    ) -> Result<(TcpListener, u16, AuthorizationSession, Option<StoredOAuth>), McpError> {
         let _start = self.starts.lock().await;
         let listener = TcpListener::bind(("127.0.0.1", self.port))
             .await
             .map_err(|error| match error.kind() {
-                std::io::ErrorKind::AddrInUse => CoreError::new(
-                    "mcpRedirectPortInUse",
+                std::io::ErrorKind::AddrInUse => McpError::new(
+                    McpErrorKind::RedirectPortInUse,
                     format!(
                         "Another app is using port {}, where sign-ins return. Quit it and try again.",
                         self.port
@@ -391,8 +398,8 @@ impl SignIns {
         let (session, reused_client) =
             authorize(url, client_id, store, &redirect_uri(port)).await?;
         if !is_web_page(session.get_authorization_url()) {
-            return Err(CoreError::new(
-                "mcpSignInUnavailable",
+            return Err(McpError::new(
+                McpErrorKind::SignInUnavailable,
                 "The server's sign-in page is not a web page Ottam can open",
             )
             .recoverable(true));
@@ -435,13 +442,13 @@ impl SignIns {
     }
 }
 
-fn cancelled() -> CoreError {
-    CoreError::new("mcpSignInCancelled", "The sign-in was cancelled").recoverable(true)
+fn cancelled() -> McpError {
+    McpError::new(McpErrorKind::SignInCancelled, "The sign-in was cancelled").recoverable(true)
 }
 
-fn listen_failed(error: &std::io::Error) -> CoreError {
-    CoreError::new(
-        "mcpSignInUnavailable",
+fn listen_failed(error: &std::io::Error) -> McpError {
+    McpError::new(
+        McpErrorKind::SignInUnavailable,
         format!("Ottam could not listen for the sign-in: {error}"),
     )
 }
@@ -477,10 +484,10 @@ async fn authorize(
     client_id: Option<String>,
     store: StoredOAuth,
     redirect_uri: &str,
-) -> Result<(AuthorizationSession, Option<StoredOAuth>), CoreError> {
+) -> Result<(AuthorizationSession, Option<StoredOAuth>), McpError> {
     let unavailable = |error: &AuthError| {
-        CoreError::new(
-            "mcpSignInUnavailable",
+        McpError::new(
+            McpErrorKind::SignInUnavailable,
             format!(
                 "The server does not offer a sign-in Ottam can use: {}",
                 describe(error)
@@ -513,8 +520,8 @@ async fn authorize(
     let session = AuthorizationSession::new(manager, request)
         .await
         .map_err(|(_, error)| match error {
-            AuthError::RegistrationFailed(_) if client_id.is_none() => CoreError::new(
-                "mcpClientIDRequired",
+            AuthError::RegistrationFailed(_) if client_id.is_none() => McpError::new(
+                McpErrorKind::ClientIdRequired,
                 format!(
                     "This server needs Ottam registered by hand. Register an app with the \
                      redirect URI {redirect_uri}, then sign in with the client ID it gives you."

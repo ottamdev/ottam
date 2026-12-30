@@ -388,7 +388,7 @@ struct ProxyState {
 /// What opening a session needs from the proxy: its address, the servers it
 /// serves, and the tokens it accepts. Cheap to clone.
 #[derive(Clone)]
-pub(crate) struct McpSessions {
+pub struct McpSessions {
     address: SocketAddr,
     routes: McpRoutes,
     tokens: McpTokens,
@@ -411,7 +411,7 @@ impl McpSessions {
 
 /// The running listener. Stop it with [`McpProxy::finish`] after the agents
 /// it serves have shut down.
-pub(crate) struct McpProxy {
+pub struct McpProxy {
     sessions: McpSessions,
     shutdown: CancellationToken,
     task: JoinHandle<()>,
@@ -419,7 +419,7 @@ pub(crate) struct McpProxy {
 
 impl McpProxy {
     /// Bind a random loopback port and serve until [`Self::finish`].
-    pub(crate) async fn start(tokens: McpTokens) -> std::io::Result<Self> {
+    pub async fn start(tokens: McpTokens) -> std::io::Result<Self> {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
         let routes = McpRoutes::default();
@@ -466,12 +466,12 @@ impl McpProxy {
         })
     }
 
-    pub(crate) fn sessions(&self) -> McpSessions {
+    pub fn sessions(&self) -> McpSessions {
         self.sessions.clone()
     }
 
     /// Refuse every token, end open streams, and stop listening.
-    pub(crate) async fn finish(self) {
+    pub async fn finish(self) {
         self.sessions.tokens.revoke_all();
         self.shutdown.cancel();
         let _ = self.task.await;

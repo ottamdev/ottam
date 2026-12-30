@@ -2,7 +2,7 @@
 //! chat header (`docs/architecture/backend/mcp.md` § Computer Use).
 
 use super::OutboundSink;
-use crate::mcp::ControlHold;
+use ottam_mcp::ControlHold;
 use ottam_protocol::{
     ComputerUseControlChangedParams, ConversationID, ProtocolNotification,
     METHOD_COMPUTER_USE_CONTROL_CHANGED,

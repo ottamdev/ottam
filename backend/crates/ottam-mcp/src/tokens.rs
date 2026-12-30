@@ -20,11 +20,11 @@
 //! `_meta`.
 
 use super::runtime::McpLease;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use ottam_agent::{
     AgentId, HarnessAdapter, HarnessSessionId, HarnessSessionState, HarnessSessionSummary,
 };
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
 use ottam_protocol::{ConversationID, McpServerID, WorkspaceID};
 use serde_json::{Map, Value};
 use std::collections::hash_map::Entry;
@@ -37,8 +37,10 @@ use std::sync::{Arc, Mutex, Weak};
 const OPENCODE_SESSION_ID: &str = "ai.opencode/sessionID";
 
 /// Who a token speaks for. Attached to every proxied request it authorizes.
+/// Only a live token yields one, so its fields are this crate's alone and
+/// others read what they need.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct McpCaller {
+pub struct McpCaller {
     /// The workspace whose server processes a call reaches. For a shared
     /// token, the one its live sessions agree on, until
     /// [`McpCaller::attributed`] names the call's session.
@@ -69,6 +71,15 @@ pub(crate) struct BoundSession {
 }
 
 impl McpCaller {
+    pub fn agent_id(&self) -> &AgentId {
+        &self.agent_id
+    }
+
+    /// The calling session, or `None` when the call names none.
+    pub fn session_id(&self) -> Option<&HarnessSessionId> {
+        self.session_id.as_ref()
+    }
+
     /// The caller of one call: a shared token's session is the one the
     /// call's `_meta` names among those bound to it, or its only one.
     pub(crate) fn attributed(mut self, meta: Option<&Map<String, Value>>) -> Self {
@@ -253,7 +264,7 @@ pub(crate) struct GrantRequest {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct McpTokens {
+pub struct McpTokens {
     grants: Arc<Mutex<HashMap<String, Grant>>>,
     mints: Arc<AtomicU64>,
 }
@@ -465,7 +476,7 @@ fn take_dead(grants: &mut HashMap<String, Grant>) -> Vec<Grant> {
 /// it to the session the agent opened or restored, handing the token its
 /// leases; dropping it gives the mint up and lets them go, as when the
 /// request failed.
-pub(crate) struct McpGrant {
+pub struct McpGrant {
     tokens: McpTokens,
     token: Option<String>,
     mint: u64,
@@ -480,7 +491,7 @@ impl McpGrant {
         format!("Bearer {}", self.token.as_deref().unwrap_or_default())
     }
 
-    pub(crate) fn bind(mut self, session_id: HarnessSessionId) {
+    pub fn bind(mut self, session_id: HarnessSessionId) {
         if let Some(token) = self.token.take() {
             let session = BoundSession {
                 session_id,

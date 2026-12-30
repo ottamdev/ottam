@@ -1658,11 +1658,8 @@ dependencies = [
 name = "ottam-core"
 version = "26.12.4"
 dependencies = [
- "async-trait",
- "axum",
  "base64 0.22.1",
  "chrono",
- "core-foundation 0.10.1",
  "ctor",
  "diesel",
  "futures",
@@ -1673,22 +1670,19 @@ dependencies = [
  "ottam-acp",
  "ottam-agent",
  "ottam-git",
+ "ottam-mcp",
+ "ottam-orchestrator",
  "ottam-protocol",
  "ottam-storage",
  "ottam-terminal",
- "reqwest 0.12.28",
  "reqwest 0.13.5",
- "rmcp",
- "security-framework",
  "serde",
  "serde_json",
  "sha2",
- "sse-stream",
  "tempfile",
  "tokio",
  "tokio-util",
  "toml",
- "tower-service",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -1714,6 +1708,44 @@ dependencies = [
  "libc",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "ottam-mcp"
+version = "26.12.4"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "core-foundation 0.10.1",
+ "futures",
+ "getrandom 0.2.17",
+ "libc",
+ "ottam-agent",
+ "ottam-orchestrator",
+ "ottam-protocol",
+ "ottam-storage",
+ "reqwest 0.13.5",
+ "rmcp",
+ "security-framework",
+ "serde_json",
+ "sse-stream",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tower-service",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ottam-orchestrator"
+version = "26.12.4"
+dependencies = [
+ "futures",
+ "ottam-agent",
+ "ottam-protocol",
 ]
 
 [[package]]

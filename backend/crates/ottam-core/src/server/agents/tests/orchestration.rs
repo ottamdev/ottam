@@ -21,11 +21,11 @@ use ottam_agent::{
     HarnessPermissionOption, HarnessPermissionOptionKind, HarnessPermissionOutcome,
     HarnessPermissionRequest,
 };
-use crate::orchestration::{
-    AgentCaller, ChildName, ChildState, ChildStop, Delegate, DelegateTarget, Refusal, RefusalKind,
-};
 use crate::server::agents::attribution::DropReason;
 use crate::server::client_link::{ClientResponse, PendingClientRequests};
+use ottam_orchestrator::{
+    AgentCaller, ChildName, ChildState, ChildStop, Delegate, DelegateTarget, Refusal, RefusalKind,
+};
 use ottam_protocol::{
     ConversationStartRunResult, DelegationNote, DelegationNoteState, DelegationStopCause,
     RequestID, METHOD_AGENT_REQUEST_PERMISSION,
@@ -70,12 +70,12 @@ struct Turn {
 impl Turn {
     /// A call the turn's agent makes.
     fn caller(&self, workspace_id: &WorkspaceID) -> AgentCaller {
-        AgentCaller {
-            workspace_id: workspace_id.clone(),
-            conversation_id: self.conversation.clone(),
-            agent_id: AgentId(self.agent.into()),
-            session_id: Some(self.session.clone()),
-        }
+        AgentCaller::for_validated_session(
+            workspace_id.clone(),
+            self.conversation.clone(),
+            AgentId(self.agent.into()),
+            Some(self.session.clone()),
+        )
     }
 
     /// `(provider, session)`, which names one session across providers.
