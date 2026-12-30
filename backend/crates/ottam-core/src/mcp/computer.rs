@@ -450,9 +450,9 @@ impl Inner {
     }
 }
 
-/// A call running in the driver. The driver 0.70.7 drops MCP's cancel
-/// notifications, so a call that acts on an app and is abandoned midway
-/// stops only with the driver process, whose end closes its session with the
+/// A call running in the driver. A call that acts on an app and is abandoned
+/// midway must stop whatever the driver does with MCP's cancel notification,
+/// so it ends the driver process, whose end closes its session with the
 /// daemon.
 struct Relay {
     inner: Arc<Inner>,
@@ -520,16 +520,8 @@ impl Lookup for DriverLookup<'_> {
         self.inner.learned().get(id)
     }
 
-    fn pids_for_app_name<'a>(&'a self, app: &'a str) -> BoxFuture<'a, Result<Vec<i64>, String>> {
-        Box::pin(async move {
-            let mut arguments = Map::new();
-            arguments.insert("app".into(), Value::String(app.to_owned()));
-            let windows = self.records("list_windows", arguments, "windows").await?;
-            Ok(windows
-                .iter()
-                .filter_map(|window| window.get("pid").and_then(Value::as_i64))
-                .collect())
-        })
+    fn launchable_browser(&self) -> Option<App> {
+        computer_use_target::launchable_browser()
     }
 
     fn listed_apps(&self) -> BoxFuture<'_, Result<Vec<ListedApp>, String>> {

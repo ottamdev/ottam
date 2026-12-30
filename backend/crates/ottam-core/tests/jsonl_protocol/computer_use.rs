@@ -58,7 +58,7 @@ fn the_switch_survives_a_restart_and_each_change_is_broadcast() {
                 "method": "computerUse.daemonChanged",
                 "params": {
                     "socket": "/tmp/ottam-test/computer-use.sock",
-                    "driverVersion": "0.70.7",
+                    "driverVersion": "0.87.0",
                     "grants": {"accessibility": "granted", "screenRecording": "notGranted"}
                 }
             }),

@@ -623,7 +623,7 @@ mod tests {
                 ConnectionId::Primary,
                 ComputerUseDaemonChangedParams {
                     socket: Some("/tmp/cu.sock".into()),
-                    driver_version: Some("0.70.7".into()),
+                    driver_version: Some("0.87.0".into()),
                     failure: None,
                     grants: Some(ComputerUseGrants {
                         accessibility: ComputerUseGrant::Granted,
@@ -635,7 +635,7 @@ mod tests {
         let ready = daemon.state();
         assert_eq!(ready.daemon, ComputerUseDaemonStatus::Ready);
         assert!(ready.route_available);
-        assert_eq!(ready.driver_version.as_deref(), Some("0.70.7"));
+        assert_eq!(ready.driver_version.as_deref(), Some("0.87.0"));
         assert_eq!(ready.grants.screen_recording, ComputerUseGrant::NotGranted);
         daemon
             .report(

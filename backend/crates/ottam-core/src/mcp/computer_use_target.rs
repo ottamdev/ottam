@@ -66,9 +66,8 @@ pub(crate) trait Lookup: Sync {
     /// The app a process belongs to.
     fn app_for_pid(&self, pid: i64) -> Option<App>;
     fn learned(&self, id: &LearnedId) -> Option<Origin>;
-    /// The pids of windows whose app the driver's own `app` filter matches:
-    /// a name containing `app` (any case) or that exact bundle id.
-    fn pids_for_app_name<'a>(&'a self, app: &'a str) -> BoxFuture<'a, Result<Vec<i64>, String>>;
+    /// The browser the driver launches for Ottam's profile when no pid names one.
+    fn launchable_browser(&self) -> Option<App>;
     /// Every app the driver lists, installed or running.
     fn listed_apps(&self) -> BoxFuture<'_, Result<Vec<ListedApp>, String>>;
 }
@@ -82,8 +81,8 @@ enum Named {
     Pid(i64),
     Desktop,
     Learned(LearnedId),
-    /// `run_steps`' `app`: a running app's name or bundle id.
-    RunningApp(String),
+    /// The browser `browser_prepare` launches without a pid.
+    LaunchedBrowser,
     /// `launch_app`'s `bundle_id`.
     BundleId(String),
     /// `launch_app`'s `name`: an installed app's name, bundle id or path.
@@ -121,17 +120,11 @@ async fn add(targets: &mut Targets, named: Named, lookup: &impl Lookup) -> Resul
             Some(Origin::Desktop) => targets.desktop = true,
             None => return Err(unknown_id(&id)),
         },
-        Named::RunningApp(app) => {
-            let mut found = BTreeMap::new();
-            // A match Ottam can't attribute could still be driven, so it
-            // refuses the call as an explicit pid would.
-            for pid in lookup.pids_for_app_name(&app).await? {
-                let owner = lookup.app_for_pid(pid).ok_or_else(|| {
-                    format!("\"{app}\" matches pid {pid}, and Ottam can't tell which Mac app it belongs to. Pass the app's pid.")
-                })?;
-                found.insert(owner.bundle_id, owner.name);
-            }
-            targets.apps.extend(named_apps(&app, found, "running app")?);
+        Named::LaunchedBrowser => {
+            let app = lookup
+                .launchable_browser()
+                .ok_or("No installed Chrome, Edge, Brave or Chromium for Ottam's browser to launch.")?;
+            targets.apps.insert(app.bundle_id, app.name);
         }
         Named::BundleId(bundle_id) => {
             let (bundle_id, name) = listed_app(lookup, &bundle_id).await;
@@ -150,21 +143,17 @@ async fn add(targets: &mut Targets, named: Named, lookup: &impl Lookup) -> Resul
                     .filter(|listed| launch_name_matches(&name, listed))
                     .filter_map(|listed| Some((listed.bundle_id?, listed.name)))
                     .collect();
-                targets.apps.extend(named_apps(&name, found, "installed app")?);
+                targets.apps.extend(named_apps(&name, found)?);
             }
         }
     }
     Ok(())
 }
 
-/// Every app a name could reach, refused when none or too many.
-fn named_apps(
-    name: &str,
-    found: BTreeMap<String, String>,
-    kind: &str,
-) -> Result<BTreeMap<String, String>, String> {
+/// Every installed app a launch name could reach, refused when none or too many.
+fn named_apps(name: &str, found: BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
     match found.len() {
-        0 => Err(format!("No {kind} matches \"{name}\".")),
+        0 => Err(format!("No installed app matches \"{name}\".")),
         n if n > MAX_NAMED_APPS => {
             let names: Vec<_> = found.values().take(MAX_NAMED_APPS).cloned().collect();
             Err(format!(
@@ -230,34 +219,18 @@ fn unknown_id(id: &LearnedId) -> String {
 /// The targets a call names, `None` for a tool that never asks.
 fn name_targets(tool: &str, args: &Map<String, Value>) -> Result<Option<Vec<Named>>, String> {
     let named = match tool {
-        // Lists, the screen's size, the driver's own state and the cursor.
-        "list_apps" | "list_windows" | "get_screen_size" | "get_cursor_position"
-        | "move_cursor" | "get_agent_cursor_state" | "set_agent_cursor_badge"
-        | "set_agent_cursor_enabled" | "set_agent_cursor_motion" | "set_agent_cursor_theme"
-        | "get_guide" | "get_config" | "check_permissions" | "health_report"
-        | "list_sessions" | "get_session" | "start_session" | "end_session"
-        | "get_recording_state" | "stop_recording" | "agent_display" => return Ok(None),
+        // Lists, the driver's own state and the agent cursor.
+        "list_apps" | "list_windows" | "get_agent_cursor_state" | "set_agent_cursor"
+        | "get_config" | "check_permissions" | "health_report" | "list_sessions"
+        | "get_session" | "start_session" | "end_session" | "get_recording_state"
+        | "stop_recording" | "agent_display" => return Ok(None),
 
-        "click" | "double_click" | "right_click" | "drag" | "scroll" | "press_key" | "hotkey"
-        | "type_text" | "set_value" | "get_window_state" | "zoom" | "verify_state"
-        | "invoke_menu" | "bring_to_front" | "set_window_frame" | "kill_app" | "page" => {
-            window_target(args)?
-        }
-        "get_browser_state" => match string(args, "target_id") {
-            Some(target) if !args.contains_key("pid") => {
-                vec![Named::Learned(LearnedId::BrowserTarget(target.to_owned()))]
-            }
-            _ => window_target(args)?,
-        },
-        "browser_prepare" => match integer(args, "pid") {
-            Some(pid) => vec![Named::Pid(pid)],
-            None => return Err(
-                "Ottam can't attribute a browser it would launch itself. Pass the browser's pid.".into(),
-            ),
-        },
-        "browser_click" | "browser_dialog" | "browser_download" | "browser_motion_policy"
-        | "browser_navigate" | "browser_pointer" | "browser_select" | "browser_set_input_files"
-        | "browser_type" => match string(args, "target_id") {
+        "click" | "hover" | "drag" | "scroll" | "press_key" | "type_text" | "set_value"
+        | "get_window_state" | "get_browser_state" | "invoke_menu" | "bring_to_front"
+        | "set_window_frame" | "kill_app" => window_target(args)?,
+        "browser_prepare" => browser_prepare(args)?,
+        // A tab command acts in the browser whose window get_browser_state bound.
+        "browser_cdp" => match string(args, "target_id") {
             Some(target) => vec![Named::Learned(LearnedId::BrowserTarget(target.to_owned()))],
             None => return Err(names_nothing(tool)),
         },
@@ -272,13 +245,7 @@ fn name_targets(tool: &str, args: &Map<String, Value>) -> Result<Option<Vec<Name
             Some(capture) => vec![Named::Learned(LearnedId::Capture(capture.to_owned()))],
             None => return Err(names_nothing(tool)),
         },
-        "run_script" => {
-            return Err("Ottam doesn't run run_script: it can't check a script's calls against \
-                        the apps you allowed. Use run_steps or one call per action."
-                .into())
-        }
-        "set_config" | "start_recording" | "replay_trajectory" | "install_extension"
-        | "install_ffmpeg" | "check_for_update" | "get_accessibility_tree" => {
+        "set_config" | "start_recording" | "check_for_update" => {
             return Err(format!("Ottam doesn't run the driver's {tool} tool."))
         }
         _ => return Err(format!("Ottam doesn't know which app {tool} acts on, so it doesn't run it.")),
@@ -288,6 +255,51 @@ fn name_targets(tool: &str, args: &Map<String, Value>) -> Result<Option<Vec<Name
 
 fn names_nothing(tool: &str) -> String {
     format!("Ottam can't tell which app this {tool} call acts on. Pass the app's pid.")
+}
+
+/// The one driver-owned profile agents' browser runs on; the daemon keeps it
+/// in Ottam's home (`docs/architecture/README.md`).
+pub(crate) const BROWSER_PROFILE: &str = "ottam";
+
+/// Agents get a separate browser on Ottam's profile, never the user's own
+/// signed-in one, so a launch must name that profile and an attach is
+/// refused before it asks.
+fn browser_prepare(args: &Map<String, Value>) -> Result<Vec<Named>, String> {
+    let use_ottam = || {
+        format!(
+            "Ottam gives agents a separate browser on its own profile, not your signed-in one. \
+             Call browser_prepare with allow_launch true and profile \
+             {{\"mode\":\"isolated_named\",\"name\":\"{BROWSER_PROFILE}\"}}."
+        )
+    };
+    if args.contains_key("strategy") {
+        return Err(use_ottam());
+    }
+    let launch = args.get("allow_launch").and_then(Value::as_bool) == Some(true);
+    let ottam_profile = serde_json::json!({"mode": "isolated_named", "name": BROWSER_PROFILE});
+    if launch && args.get("profile") != Some(&ottam_profile) {
+        return Err(use_ottam());
+    }
+    match (integer(args, "pid"), launch) {
+        // A launch with a pid copies that browser's executable.
+        (Some(pid), _) => Ok(vec![Named::Pid(pid)]),
+        (None, true) => Ok(vec![Named::LaunchedBrowser]),
+        (None, false) => Err(use_ottam()),
+    }
+}
+
+/// The driver launches the first of these that is installed.
+const LAUNCHABLE_BROWSERS: [&str; 4] = ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"];
+
+/// The browser the driver launches when no pid names one. The driver goes by
+/// the executable alone, so an installed browser core can't read is refused
+/// rather than passed over for the next one.
+pub(crate) fn launchable_browser() -> Option<App> {
+    let bundle = LAUNCHABLE_BROWSERS.iter().find_map(|name| {
+        let bundle = Path::new("/Applications").join(format!("{name}.app"));
+        bundle.join("Contents/MacOS").join(name).is_file().then_some(bundle)
+    })?;
+    app_at_path(&bundle)
 }
 
 /// A direct action's target. An explicit pid wins: the driver refuses a
@@ -328,12 +340,6 @@ fn target_fields(args: &Map<String, Value>) -> Result<Option<Named>, String> {
     if let Some(window) = args.get("window_id").and_then(Value::as_u64) {
         return Ok(Some(Named::Learned(LearnedId::Window(window))));
     }
-    if let Some(app) = string(args, "app") {
-        return Ok(Some(Named::RunningApp(app.to_owned())));
-    }
-    if args.get("window").is_some() {
-        return Err("A window title alone could match any app. Name the app too.".into());
-    }
     Ok(None)
 }
 
@@ -348,6 +354,7 @@ fn run_steps(args: &Map<String, Value>) -> Result<Vec<Named>, String> {
         .ok_or("run_steps needs its steps.")?;
     for step in steps {
         let step = step.as_object().ok_or("Each step is an object.")?;
+        check_step_tool(step)?;
         for fields in step_argument_sets(step) {
             named.extend(target_fields(fields)?);
         }
@@ -357,10 +364,35 @@ fn run_steps(args: &Map<String, Value>) -> Result<Vec<Named>, String> {
         named.extend(target_fields(observe)?);
     }
     if named.is_empty() {
-        return Err("Ottam can't tell which app these steps act on. Pass the app's pid or name.".into());
+        return Err("Ottam can't tell which app these steps act on. Pass the app's pid.".into());
     }
     named.dedup();
     Ok(named)
+}
+
+/// The actions a batch step may take, each acting in the window its own
+/// fields or the batch name. Any other step is refused here, so a driver
+/// that lets more tools into a batch can't run them under the batch's app.
+const STEP_TOOLS: [&str; 7] = ["click", "hover", "drag", "scroll", "press_key", "type_text", "set_value"];
+
+/// A step names its tool in `tool`, or as the key of `{<tool>: args}`.
+fn check_step_tool(step: &Map<String, Value>) -> Result<(), String> {
+    let names: Vec<&str> = match step.get("tool") {
+        Some(tool) => vec![tool.as_str().ok_or("A step's tool is a string.")?],
+        None => step
+            .iter()
+            .filter(|(key, value)| key.as_str() != "args" && !value.is_null())
+            .map(|(key, _)| key.as_str())
+            .collect(),
+    };
+    match names.iter().find(|name| !STEP_TOOLS.contains(name)) {
+        Some(name) => Err(format!(
+            "Ottam doesn't run {name} in a batch; steps may be {}.",
+            STEP_TOOLS.join(", ")
+        )),
+        None if names.is_empty() => Err("A step names no tool.".into()),
+        None => Ok(()),
+    }
 }
 
 /// The argument objects of a step in each of its shapes: `{tool, args}`,
@@ -472,6 +504,18 @@ impl LearnedIds {
                 let target = structured.get("target_id").and_then(Value::as_str);
                 if let (Some(target), Some(pid)) = (target, integer(args, "pid")) {
                     self.insert(LearnedId::BrowserTarget(target.to_owned()), Origin::Pid(pid));
+                }
+            }
+            // A launch binds the new browser's window and tab target.
+            "browser_prepare" => {
+                let Some(pid) = structured.get("prepared_pid").and_then(Value::as_i64) else {
+                    return;
+                };
+                if let Some(target) = structured.get("target_id").and_then(Value::as_str) {
+                    self.insert(LearnedId::BrowserTarget(target.to_owned()), Origin::Pid(pid));
+                }
+                if let Some(window) = structured.get("window_id").and_then(Value::as_u64) {
+                    self.insert(LearnedId::Window(window), Origin::Pid(pid));
                 }
             }
             _ => {}

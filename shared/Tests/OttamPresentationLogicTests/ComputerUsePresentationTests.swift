@@ -19,7 +19,7 @@ struct ComputerUsePresentationTests {
             showAgentCursor: true,
             daemon: daemon,
             failure: failure,
-            driverVersion: daemon == .ready ? "0.70.7" : nil,
+            driverVersion: daemon == .ready ? "0.87.0" : nil,
             grants: grants,
             routeAvailable: daemon == .ready,
             appRules: []
