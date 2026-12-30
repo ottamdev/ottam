@@ -1,125 +1,26 @@
 #if DEBUG
-import OttamMarkdownParser
 import SwiftUI
 
-enum LabContainer: String, CaseIterable {
-    /// `ScrollView` with a `LazyVStack`.
-    case stack
-    /// `List`.
-    case list
-    /// `UICollectionView` hosting the same rows.
-    case collection
-}
-
-struct LabTranscriptView: View {
-    let container: LabContainer
-    let transcript: LabTranscript
-
-    var body: some View {
-        switch container {
-        case .stack: LabStack(transcript: transcript).scrollEdgeEffectStyle(.soft, for: .top)
-        case .list: LabList(transcript: transcript).scrollEdgeEffectStyle(.soft, for: .top)
-        case .collection: LabCollection(transcript: transcript).ignoresSafeArea()
-        }
-    }
-}
-
-// MARK: - SwiftUI
-
-private struct LabStack: View {
-    let transcript: LabTranscript
-    @State private var position = ScrollPosition(idType: LabBlockID.self)
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(transcript.blocks) { LabRow(block: $0) }
-            }
-            .scrollTargetLayout()
-        }
-        .scrollPosition($position)
-        .modifier(FollowsEnd(transcript: transcript))
-        .onAppear { transcript.show = { position.scrollTo(id: $0, anchor: .top) } }
-    }
-}
-
-private struct LabList: View {
-    let transcript: LabTranscript
-
-    // List ignores defaultScrollAnchor, so it has to be told to go to the end:
-    // once when it opens, then whenever its content grows.
-    var body: some View {
-        ScrollViewReader { proxy in
-            List {
-                ForEach(transcript.blocks) { block in
-                    LabRow(block: block)
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                }
-            }
-            .listStyle(.plain)
-            .environment(\.defaultMinListRowHeight, 1)
-            .modifier(FollowsEnd(transcript: transcript))
-            .onAppear {
-                showEnd(proxy)
-                transcript.show = { proxy.scrollTo($0, anchor: .top) }
-            }
-            .onScrollGeometryChange(for: CGFloat.self, of: \.contentSize.height) { _, _ in showEnd(proxy) }
-        }
-    }
-
-    private func showEnd(_ proxy: ScrollViewProxy) {
-        guard transcript.isPinned, let last = transcript.blocks.last?.id else { return }
-        proxy.scrollTo(last, anchor: .bottom)
-    }
-}
-
-/// Opens at the end and stays there as text arrives, until the reader scrolls
+/// The transcript: text rows drawn with Core Text, prompts and cards in SwiftUI.
+///
+/// It opens at the end and stays there as text arrives, until the reader scrolls
 /// away.
-private struct FollowsEnd: ViewModifier {
+struct LabCollection: UIViewRepresentable {
     let transcript: LabTranscript
-
-    func body(content: Content) -> some View {
-        content
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(transcript.isPinned ? .bottom : nil, for: .sizeChanges)
-            .onScrollPhaseChange { _, phase, context in
-                switch phase {
-                case .interacting:
-                    transcript.isPinned = false
-                case .idle:
-                    let geometry = context.geometry
-                    let end = geometry.contentSize.height + geometry.contentInsets.bottom
-                    if geometry.visibleRect.maxY >= end - 40 { transcript.isPinned = true }
-                default:
-                    break
-                }
-            }
-    }
-}
-
-// MARK: - UIKit
-
-private struct LabCollection: UIViewRepresentable {
-    let transcript: LabTranscript
+    /// Lets position runs and UI tests find the rows. Off while measuring speed.
+    let isTested: Bool
 
     func makeCoordinator() -> LabCollectionCoordinator {
-        LabCollectionCoordinator(transcript: transcript)
+        LabCollectionCoordinator(transcript: transcript, isTested: isTested)
     }
 
-    func makeUIView(context: Context) -> UICollectionView {
-        context.coordinator.environment = context.environment
-        return context.coordinator.makeView()
-    }
-
-    func updateUIView(_ view: UICollectionView, context: Context) {
-        context.coordinator.environment = context.environment
-    }
+    func makeUIView(context: Context) -> UICollectionView { context.coordinator.makeView() }
+    func updateUIView(_ view: UICollectionView, context: Context) {}
 }
 
-private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+final class LabCollectionCoordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
     private let transcript: LabTranscript
-    var environment = EnvironmentValues()
+    private let isTested: Bool
     /// What the collection view has been told about; the transcript is already
     /// ahead of it when a change arrives.
     private var count: Int
@@ -141,21 +42,14 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
     }
 
     private func fill(_ cell: LabRowCell, with block: LabBlock) {
-        let environment = environment
-        let arming = transcript.arming
-        cell.contentConfiguration = UIHostingConfiguration {
-            LabRow(block: block)
-                .environment(\.labArming, arming)
-                .environment(\.labTextKind, environment.labTextKind)
-                .environment(\.labTagsRows, environment.labTagsRows)
-        }
-        .margins(.all, 0)
-        .minSize(width: 0, height: 0)
+        cell.contentConfiguration = UIHostingConfiguration { LabRow(block: block, isTagged: isTested) }
+            .margins(.all, 0)
+            .minSize(width: 0, height: 0)
     }
 
     private lazy var nativeRegistration = UICollectionView.CellRegistration<LabNativeCell, LabBlock> {
         [unowned self] cell, _, block in
-        if environment.labTagsRows { cell.tagRow() }
+        if isTested { cell.tagRow() }
         cell.onCopyReply = { [weak self] in
             guard let self, let row = transcript.blocks.firstIndex(where: { $0 === block }) else { return }
             view?.selection?.copyReply(around: row)
@@ -163,21 +57,14 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
         fill(cell, with: block)
     }
 
-    private lazy var runRegistration = UICollectionView.CellRegistration<LabRunCell, LabBlock> {
-        [unowned self] cell, _, block in
-        guard case .run(let nodes) = block.content else { return }
-        if environment.labTagsRows { cell.tagRow() }
-        cell.show(block, nodes, fades: transcript.isAnimated && block.hasJustArrived, width: view?.bounds.width ?? 0)
-    }
-
-    init(transcript: LabTranscript) {
+    init(transcript: LabTranscript, isTested: Bool) {
         self.transcript = transcript
+        self.isTested = isTested
         count = transcript.blocks.count
         super.init()
         layout.insert(transcript.blocks.map(\.height), at: 0)
         _ = registrations
         _ = nativeRegistration
-        _ = runRegistration
         transcript.onChange = { [weak self] in self?.apply($0) }
         transcript.show = { [weak self] id in
             guard let self, let row = transcript.blocks.firstIndex(where: { $0.id == id }) else { return }
@@ -197,11 +84,7 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
         view.dataSource = self
         view.delegate = self
         view.onResize = { [weak self] in self?.measureAgain() }
-        if transcript.metrics != nil {
-            view.selection = LabSelectionView(
-                list: view, columns: layout, transcript: transcript, isTested: environment.labTagsRows
-            )
-        }
+        view.selection = LabSelectionView(list: view, columns: layout, transcript: transcript, isTested: isTested)
         self.view = view
         return view
     }
@@ -244,9 +127,8 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
 
     // MARK: Native rows
 
-    private func native(_ block: LabBlock) -> LabNativeLayout? {
-        transcript.metrics.flatMap { LabNativeLayout(block.content, $0) }
-    }
+    /// Nil for a SwiftUI row.
+    private func native(_ block: LabBlock) -> LabNativeLayout? { LabNativeLayout(block.content, transcript.metrics) }
 
     private func fill(_ cell: LabNativeCell, with block: LabBlock) {
         let arrived = arriving.removeValue(forKey: block.id)
@@ -257,11 +139,6 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
     /// Text that grew goes straight to its cell and to the layout: nothing is
     /// inserted, reloaded or asked to measure itself.
     private func update(_ row: Int, from old: LabContent, in view: UICollectionView) {
-        if case .run(let nodes) = transcript.blocks[row].content {
-            return update(row, to: nodes, from: old, in: view)
-        }
-        if case .run = old { return view.reloadItems(at: [IndexPath(item: row, section: 0)]) }
-        guard transcript.metrics != nil else { return }
         let block = transcript.blocks[row]
         let path = IndexPath(item: row, section: 0)
         let new = native(block)
@@ -276,32 +153,13 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
         if layout.setHeight(new.height, at: row) { layout.invalidateLayout() }
     }
 
-    /// A run out of sight catches up when it comes back.
-    private func update(_ row: Int, to nodes: [MarkdownBlockNode], from old: LabContent, in view: UICollectionView) {
-        let path = IndexPath(item: row, section: 0)
-        guard case .run = old else { return view.reloadItems(at: [path]) }
-        guard let cell = view.cellForItem(at: path) as? LabRunCell else { return }
-        let block = transcript.blocks[row]
-        let height = cell.show(block, nodes, fades: transcript.isAnimated, width: view.bounds.width)
-        if layout.setHeight(height, at: row) { layout.invalidateLayout() }
-        if checksHeights {
-            let fresh = LabRunTextView()
-            fresh.show(nodes, fades: false)
-            let right = fresh.height(at: view.bounds.width)
-            transcript.wrongestHeight = max(transcript.wrongestHeight, abs(height - right))
-        }
-    }
-
-    /// Lays every update out a second time from nothing, so not for timing.
-    private let checksHeights = UserDefaults.standard.bool(forKey: "lab-check-heights")
-
     /// The width or the text size changed, so every known height is wrong.
     private func measureAgain() {
-        if let view { measureTrailer(in: view) }
-        if let view, environment.labTextKind == .run { return view.keepingPlace { view.reloadData() } }
-        guard let old = transcript.metrics, let view, view.bounds.width > 0 else { return }
+        guard let view else { return }
+        measureTrailer(in: view)
+        guard view.bounds.width > 0 else { return }
         let metrics = LabNativeMetrics(width: view.bounds.width, traits: view.traitCollection)
-        guard metrics != old else { return }
+        guard metrics != transcript.metrics else { return }
         // Rows that change from here on are laid out for the new metrics.
         transcript.metrics = metrics
         let blocks = transcript.blocks
@@ -342,10 +200,7 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
 
     func collectionView(_ view: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
         let block = transcript.blocks[path.item]
-        if case .run = block.content {
-            return view.dequeueConfiguredReusableCell(using: runRegistration, for: path, item: block)
-        }
-        return transcript.metrics != nil && block.content.isPlainText
+        return block.content.isPlainText
             ? view.dequeueConfiguredReusableCell(using: nativeRegistration, for: path, item: block)
             : view.dequeueConfiguredReusableCell(using: registrations[block.content.kind]!, for: path, item: block)
     }
@@ -356,12 +211,7 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
     ) {
         guard path.item < count else { return }
         let block = transcript.blocks[path.item]
-        if let cell = cell as? LabNativeCell, !cell.shows(block) { fill(cell, with: block) }
-        if let cell = cell as? LabRunCell, !cell.shows(block), case .run(let nodes) = block.content {
-            let height = cell.show(block, nodes, fades: false, width: view.bounds.width)
-            if layout.setHeight(height, at: path.item) { layout.invalidateLayout() }
-        }
-    }
+        if let cell = cell as? LabNativeCell, !cell.shows(block) { fill(cell, with: block) }    }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         transcript.isPinned = false

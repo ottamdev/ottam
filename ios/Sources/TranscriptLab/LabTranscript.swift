@@ -16,29 +16,16 @@ final class LabBlock: Identifiable {
     @ObservationIgnored fileprivate(set) var version = 0
     /// How tall the row is for the transcript's metrics, if it is a native one.
     @ObservationIgnored var height: CGFloat?
-    /// When text last arrived, and the text that was on screen before it.
-    @ObservationIgnored private var arrivedAt: CFTimeInterval = 0
-    @ObservationIgnored private var seen = ""
 
     init(_ data: LabRowData, height: CGFloat? = nil) {
         id = data.id
         content = data.content
         self.height = height
     }
-
-    fileprivate func markArrival() { arrivedAt = CACurrentMediaTime() }
-    var hasJustArrived: Bool { CACurrentMediaTime() - arrivedAt < 0.1 }
-
-    /// What is new in the text now on screen, once. Text that came while the row
-    /// was out of sight is not news.
-    func arrival(in text: NSString) -> NSRange? {
-        defer { seen = text as String }
-        return hasJustArrived ? text.rangeAdded(to: seen) : nil
-    }
 }
 
-/// What changed. SwiftUI rows see their own text change, so only views that
-/// draw rows themselves need `update`.
+/// What changed. A SwiftUI row sees its own content change; `update` is for the
+/// native ones, and for a row that turns from one into the other.
 enum LabChange {
     case update(Int, from: LabContent)
     case append(Int)
@@ -52,53 +39,37 @@ final class LabTranscript {
     private(set) var blocks: [LabBlock]
     /// Whether the view follows the end. The reader scrolling away clears it.
     var isPinned = true
-    /// What native rows are measured for; nil when every row is SwiftUI.
-    @ObservationIgnored var metrics: LabNativeMetrics?
+    /// What native rows are measured for.
+    @ObservationIgnored var metrics: LabNativeMetrics
     /// Whether text fades in and a trailer shows that the agent is working.
     @ObservationIgnored let isAnimated: Bool
     /// Whether a reply is streaming.
     var isRunning = false {
-        didSet {
-            onChange?(.running)
-            guard isAnimated else { return }
-            if isRunning { return arming.running = blocks.last?.id.turn }
-            // The last words are still fading in.
-            Task {
-                try? await Task.sleep(for: .seconds(0.3))
-                if !isRunning { arming.running = nil }
-            }
-        }
+        didSet { onChange?(.running) }
     }
-    /// Which turns' text says where it is on screen.
-    @ObservationIgnored let arming = LabArming()
     /// How far above the end of the content the last row ends.
     @ObservationIgnored var trailerHeight: CGFloat = 0
     @ObservationIgnored var onChange: ((LabChange) -> Void)?
-    /// Puts a row at the top of the screen, by the container's own means.
+    /// Puts a row at the top of the screen.
     @ObservationIgnored var show: ((LabBlockID) -> Void)?
-    /// The most a run of text's height was off, with `-lab-check-heights YES`.
-    @ObservationIgnored var wrongestHeight: Double = 0
     /// Selects all the last reply has, and says how much is selected.
     @ObservationIgnored var selectLastReply: (() -> Void)?
     @ObservationIgnored var selectedCharacters: (() -> Int)?
 
     /// Opens with rows measured beforehand, off the main thread.
-    init(_ rows: [LabRowData], metrics: LabNativeMetrics? = nil, isAnimated: Bool = false) async {
+    init(_ rows: [LabRowData], metrics: LabNativeMetrics, isAnimated: Bool) async {
         self.metrics = metrics
         self.isAnimated = isAnimated
         blocks = await Self.measured(rows, metrics)
     }
 
-    private static func measured(_ rows: [LabRowData], _ metrics: LabNativeMetrics?) async -> [LabBlock] {
-        guard let metrics else { return rows.map { LabBlock($0) } }
+    private static func measured(_ rows: [LabRowData], _ metrics: LabNativeMetrics) async -> [LabBlock] {
         let heights = await metrics.heights(of: rows.map(\.content))
         return zip(rows, heights).map { LabBlock($0, height: $1) }
     }
 
     func append(_ rows: [LabRowData]) {
-        let added = rows.map { LabBlock($0) }
-        if isRunning { added.forEach { $0.markArrival() } }
-        blocks += added
+        blocks += rows.map { LabBlock($0) }
         onChange?(.append(rows.count))
     }
 
@@ -116,7 +87,6 @@ final class LabTranscript {
         let block = blocks[row]
         let old = block.content
         guard old != content else { return }
-        if isRunning { block.markArrival() }
         block.content = content
         block.version += 1
         block.height = nil
@@ -185,19 +155,15 @@ struct LabSpeed: Hashable {
     }
 }
 
-/// Streams the fixture reply, published at most 30 times a second. Tokens are due
-/// by the clock, so a slow renderer gets larger commits instead of a slower stream.
+/// Streams the fixture reply. Tokens are due by the clock, so a slow renderer gets
+/// larger commits instead of a slower stream.
 final class LabStreamer {
     private let transcript: LabTranscript
     private let tokens: [String]
     private let arrivals: [CFTimeInterval]
     private let speed: LabSpeed
-    private let merging: Bool
     private let turn: Int
     private let firstRow: Int
-    /// The reply's blocks, and the first block of each row.
-    private var nodes: [MarkdownBlockNode] = []
-    private var firstNodes: [Int] = []
     private var updatedAt: CFTimeInterval = 0
     /// Where the reply starts now.
     private var base: Int { firstRow + transcript.prepended }
@@ -217,11 +183,8 @@ final class LabStreamer {
     private(set) var parseSeconds: CFTimeInterval = 0
 
     /// Streams for `seconds`, or until the reply ends.
-    init(
-        _ fixture: LabFixture, into transcript: LabTranscript, at speed: LabSpeed, merging: Bool, seconds: Double? = nil
-    ) {
+    init(_ fixture: LabFixture, into transcript: LabTranscript, at speed: LabSpeed, seconds: Double?) {
         self.speed = speed
-        self.merging = merging
         let all = LabSpeed.tokens(of: fixture.reply)
         arrivals = Array(speed.arrivals(all.count).prefix { $0 <= seconds ?? .infinity })
         tokens = Array(all.prefix(arrivals.count))
@@ -233,13 +196,13 @@ final class LabStreamer {
 
     /// The reply parsed in pieces must equal the reply parsed whole.
     var matchesFullParse: Bool {
-        let whole = LabContent.rows(of: MarkdownBlockTreeParser.nodes(from: parser.source), merging: merging)
+        let whole = MarkdownBlockTreeParser.nodes(from: parser.source).map(LabContent.markdown)
         return whole == transcript.blocks[base...].map(\.content)
     }
 
     /// Whether the last row is the reply's last one, whatever went in above.
     var endsAtLastRow: Bool {
-        let rows = LabContent.rows(of: MarkdownBlockTreeParser.nodes(from: parser.source), merging: merging).count
+        let rows = MarkdownBlockTreeParser.nodes(from: parser.source).count
         return transcript.blocks.last?.id == .init(turn: turn, part: .reply, index: rows - 1)
     }
 
@@ -258,19 +221,8 @@ final class LabStreamer {
     }
 
     private func show(_ parsed: LabBackgroundParser.Result) {
-        nodes.replaceSubrange(parsed.start..., with: parsed.nodes)
-        // The row before may take the new text in.
-        var row = firstNodes.lastIndex { $0 <= parsed.start } ?? 0
-        if row > 0, firstNodes[row] == parsed.start { row -= 1 }
-        var node = row < firstNodes.count ? firstNodes[row] : 0
-        let rows = LabContent.rows(of: nodes[node...], merging: merging)
-        firstNodes.removeSubrange(row...)
-        for content in rows {
-            firstNodes.append(node)
-            node += content.blockCount
-        }
-        transcript.replaceTail(from: base + row, with: rows.enumerated().map { offset, content in
-            LabRowData(id: .init(turn: turn, part: .reply, index: row + offset), content: content)
+        transcript.replaceTail(from: base + parsed.start, with: parsed.nodes.enumerated().map { offset, node in
+            LabRowData(id: .init(turn: turn, part: .reply, index: parsed.start + offset), content: .markdown(node))
         })
     }
 

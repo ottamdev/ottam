@@ -30,7 +30,7 @@ nonisolated struct LabFonts: Equatable, Sendable {
     init(_ category: UIContentSizeCategory) {
         let traits = UITraitCollection(preferredContentSizeCategory: category)
         var fonts: [Key: UIFont] = [:]
-        for style in [UIFont.TextStyle.body, .title3, .headline, .footnote] {
+        for style in [UIFont.TextStyle.body, .title3, .headline] {
             let base = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
             let mono = UIFont.monospacedSystemFont(ofSize: base.pointSize, weight: .regular)
             for isMonospaced in [false, true] {
@@ -51,10 +51,7 @@ nonisolated struct LabFonts: Equatable, Sendable {
     }
 
     func styled(
-        _ text: AttributedString,
-        style: UIFont.TextStyle = .body,
-        isBold: Bool = false,
-        isMonospaced: Bool = false
+        _ text: AttributedString, style: UIFont.TextStyle = .body, isBold: Bool = false
     ) -> NSMutableAttributedString {
         let result = NSMutableAttributedString()
         for run in text.runs {
@@ -63,7 +60,7 @@ nonisolated struct LabFonts: Equatable, Sendable {
                 style: style,
                 isBold: isBold || intent.contains(.stronglyEmphasized),
                 isItalic: intent.contains(.emphasized),
-                isMonospaced: isMonospaced || intent.contains(.code)
+                isMonospaced: intent.contains(.code)
             )
             var attributes: [NSAttributedString.Key: Any] = [
                 .foregroundColor: run.link == nil ? UIColor.label : UIColor.link,

@@ -199,11 +199,12 @@ Other harnesses:
   `scripts/performance/measure-switch-memory.sh <cache-capacity> <output-dir>`
   reads the app's footprint after `chat.measure-switch-cache-memory`. Compare
   capacities on the same build.
-- **iPhone transcript containers.** Debug and Profile builds of `ios/` have a
-  Transcript Lab, under Activity, that replays the shared transcript fixtures
-  into each candidate container. `scripts/performance/measure-ios-transcript.py
-  --device` builds it, runs it on the paired iPhone, and prints a table; it
-  needs `ios/Configuration/Signing.local.xcconfig`. Reading position and text
+- **iPhone transcript.** Debug and Profile builds of `ios/` have a Transcript
+  Lab, under Activity, that replays the shared transcript fixtures into a
+  collection view whose text is drawn with Core Text.
+  `scripts/performance/measure-ios-transcript.py --device` builds it, runs it
+  on the paired iPhone, and prints a table; it needs
+  `ios/Configuration/Signing.local.xcconfig`. Reading position and text
   selection need real touches, so they are UI tests in the `OttamLab` scheme.
   A Simulator run shows whether work grows with the conversation, not
   smoothness or memory.

@@ -312,13 +312,13 @@ final class LabSelectionView: UIView {
             layouts = [:]
         }
         if let known = layouts[part.block.id], known.version == part.version { return known.layout }
-        guard let metrics = transcript.metrics, let layout = LabNativeLayout(part.block.content, metrics) else { return nil }
+        guard let layout = LabNativeLayout(part.block.content, transcript.metrics) else { return nil }
         if layouts.count > 16 { layouts = [:] }
         layouts[part.block.id] = (part.version, layout)
         return layout
     }
 
-    private var columnWidth: CGFloat { transcript.metrics?.width ?? 0 }
+    private var columnWidth: CGFloat { transcript.metrics.width }
 
     /// Lines for the rows the selection starts and ends in, one block for
     /// everything between, so a long selection costs no more than a short one.
@@ -560,9 +560,9 @@ final class LabSelectionView: UIView {
 
     private func link(at point: CGPoint) -> URL? {
         let row = columns.row(at: point.y)
-        guard transcript.blocks.indices.contains(row), let metrics = transcript.metrics else { return nil }
-        let top = columns.frame(ofRow: row).minY
-        return LabNativeLayout(transcript.blocks[row].content, metrics)?.link(at: CGPoint(x: point.x, y: point.y - top))
+        guard transcript.blocks.indices.contains(row) else { return nil }
+        let place = CGPoint(x: point.x, y: point.y - columns.frame(ofRow: row).minY)
+        return LabNativeLayout(transcript.blocks[row].content, transcript.metrics)?.link(at: place)
     }
 
     // MARK: Menu

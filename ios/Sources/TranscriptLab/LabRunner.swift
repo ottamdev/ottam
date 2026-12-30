@@ -9,7 +9,6 @@ enum LabScenario: String, CaseIterable {
     /// Scrolled away while the reply streams.
     case detached
     /// The same with everything the reply has after two seconds selected.
-    /// Native text only.
     case selected
     /// Nothing but the running turn's trailer, for 15 seconds: what an agent that
     /// is thinking costs.
@@ -22,36 +21,29 @@ enum LabScenario: String, CaseIterable {
     case follow
     /// Whether rows move by what was asked while scrolling back.
     case back
-    /// Whether the reading row stays put when rows above it change. Valid for
-    /// the collection view only: SwiftUI needs a real touch first.
+    /// Whether the reading row stays put when rows above it change.
     case hold
     /// How smooth it is under a finger, for 15 seconds from the first touch.
     case fling
 }
 
 struct LabOptions {
-    var container = LabContainer.stack
-    var text = LabTextKind.swiftUI
     var history = LabFixture.History.short
     var reply = LabFixture.Reply.mixed
     var scenario = LabScenario.open
     var isAnimated = true
     var speed = LabSpeed()
     var fade = LabFade.sweep
-    /// Whether text blocks that follow each other are one row.
-    var merges: Bool { text == .run && container == .collection }
     /// How much of the reply to stream when open, in seconds; all of it if nil.
     var seconds: Double?
 
-    /// Set by launch arguments such as `-lab-container collection`.
+    /// Set by launch arguments: `-lab-scenario open`, and any of the others.
     static let launch: LabOptions? = {
         let defaults = UserDefaults.standard
-        guard let container = defaults.string(forKey: "lab-container").flatMap(LabContainer.init) else { return nil }
-        var options = LabOptions(container: container)
-        options.text = defaults.string(forKey: "lab-text").flatMap(LabTextKind.init) ?? options.text
+        guard let scenario = defaults.string(forKey: "lab-scenario").flatMap(LabScenario.init) else { return nil }
+        var options = LabOptions(scenario: scenario)
         options.history = defaults.string(forKey: "lab-history").flatMap(LabFixture.History.init) ?? options.history
         options.reply = defaults.string(forKey: "lab-reply").flatMap(LabFixture.Reply.init) ?? options.reply
-        options.scenario = defaults.string(forKey: "lab-scenario").flatMap(LabScenario.init) ?? options.scenario
         options.isAnimated = defaults.string(forKey: "lab-animations") != "off"
         if defaults.double(forKey: "lab-speed") > 0 { options.speed.tokensPerSecond = defaults.double(forKey: "lab-speed") }
         options.speed.isUneven = defaults.string(forKey: "lab-arrival") == "uneven"
@@ -82,12 +74,12 @@ final class LabRunner {
         describeRun()
         LabFade.current = options.fade
         recordMemory("launch")
-        let fixture = await LabFixture.load(options.history, reply: options.reply, merging: options.merges)
+        let fixture = await LabFixture.load(options.history, reply: options.reply)
         older = fixture.older
         recordMemory("model")
+        guard let window = Self.window else { return finish(failure: "no window") }
         let measuringAt = CACurrentMediaTime()
-        let metrics = options.text == .native && options.container == .collection
-            ? Self.window.map { LabNativeMetrics(width: $0.bounds.width, traits: $0.traitCollection) } : nil
+        let metrics = LabNativeMetrics(width: window.bounds.width, traits: window.traitCollection)
         let transcript = await LabTranscript(fixture.history, metrics: metrics, isAnimated: options.isAnimated)
         report["measureMs"] = 1_000 * (CACurrentMediaTime() - measuringAt)
         report["rows"] = transcript.blocks.count
@@ -105,9 +97,7 @@ final class LabRunner {
         switch options.scenario {
         case .open:
             place = LabPlaceWatcher(scroll, transcript)
-            let streamer = LabStreamer(
-                fixture, into: transcript, at: options.speed, merging: options.merges, seconds: options.seconds
-            )
+            let streamer = LabStreamer(fixture, into: transcript, at: options.speed, seconds: options.seconds)
             await streamer.run()
             precondition(streamer.endsAtLastRow, "Rows went missing from the reply")
         case .stream: await stream(fixture, transcript)
@@ -174,7 +164,7 @@ final class LabRunner {
     // MARK: - Speed and memory
 
     private func stream(_ fixture: LabFixture, _ transcript: LabTranscript) async {
-        let streamer = LabStreamer(fixture, into: transcript, at: options.speed, merging: options.merges, seconds: 20)
+        let streamer = LabStreamer(fixture, into: transcript, at: options.speed, seconds: 20)
         let probe = LabProbe()
         streamer.start()
         if options.speed.head > 0 { await pause(1) }
@@ -187,7 +177,6 @@ final class LabRunner {
         report["modelMsPerCommit"] = 1_000 * streamer.modelSeconds / Double(max(1, streamer.commits))
         report["parseMsPerCommit"] = 1_000 * streamer.parseSeconds / Double(max(1, streamer.commits))
         report["replyMatchesFullParse"] = streamer.matchesFullParse
-        report["wrongestHeight"] = transcript.wrongestHeight
     }
 
     private func idle(_ transcript: LabTranscript) async {
@@ -236,7 +225,7 @@ final class LabRunner {
 
     private func follow(_ scroll: UIScrollView, _ transcript: LabTranscript, _ fixture: LabFixture) async {
         let watcher = LabPlaceWatcher(scroll, transcript, onlyLooks: true)
-        await LabStreamer(fixture, into: transcript, at: options.speed, merging: options.merges, seconds: 8).run()
+        await LabStreamer(fixture, into: transcript, at: options.speed, seconds: 8).run()
         let gaps = watcher.endGaps
         let off = gaps.compactMap(\.self).sorted()
         report["follow"] = String(
@@ -312,8 +301,6 @@ final class LabRunner {
 
     private func describeRun() {
         let process = ProcessInfo.processInfo
-        report["container"] = options.container.rawValue
-        report["text"] = options.text.rawValue
         report["history"] = options.history.rawValue
         report["animations"] = options.isAnimated ? "on" : "off"
         report["reply"] = options.reply.rawValue

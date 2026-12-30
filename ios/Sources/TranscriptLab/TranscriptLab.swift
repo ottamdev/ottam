@@ -1,25 +1,13 @@
 #if DEBUG
 import SwiftUI
 
-/// Development only: replays the transcript fixtures into each candidate
-/// container, to compare them by hand or by measurement.
+/// Development only: replays the transcript fixtures, to try the transcript by
+/// hand or measure it.
 struct TranscriptLab: View {
     @State private var options = LabOptions()
 
     var body: some View {
         Form {
-            Picker("Container", selection: $options.container) {
-                Text("ScrollView").tag(LabContainer.stack)
-                Text("List").tag(LabContainer.list)
-                Text("UICollectionView").tag(LabContainer.collection)
-            }
-            Picker("Text", selection: $options.text) {
-                Text("SwiftUI Text").tag(LabTextKind.swiftUI)
-                Text("UITextView").tag(LabTextKind.uiKit)
-                Text("UITextView per run").tag(LabTextKind.run)
-                Text("Native").tag(LabTextKind.native)
-                Text("SwiftUI Text, selected across").tag(LabTextKind.drawn)
-            }
             Picker("Reply", selection: $options.reply) {
                 Text("Everything").tag(LabFixture.Reply.mixed)
                 Text("Text only").tag(LabFixture.Reply.text)
@@ -59,14 +47,15 @@ struct LabRunView: View {
     var body: some View {
         ZStack {
             if let transcript = runner.transcript {
-                LabTranscriptView(container: runner.options.container, transcript: transcript)
-                    .environment(\.labTextKind, runner.options.text)
-                    .environment(\.labTagsRows, [.open, .follow, .back, .hold].contains(runner.options.scenario))
+                LabCollection(
+                    transcript: transcript, isTested: [.open, .follow, .back, .hold].contains(runner.options.scenario)
+                )
+                .ignoresSafeArea()
             } else {
                 ProgressView("Loading")
             }
         }
-        .navigationTitle(runner.options.container.rawValue)
+        .navigationTitle("Transcript Lab")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let place = runner.place {

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Compare the iPhone transcript lab's containers and print a table.
+"""Measure the iPhone transcript lab and print a table.
 
     scripts/performance/measure-ios-transcript.py --device           # the paired iPhone
     scripts/performance/measure-ios-transcript.py --simulator UDID   # correctness only
 
 Builds the optimized Profile configuration, installs it, then launches a fresh
-process per run. Rounds alternate the containers, so each round is one matched
-set. Raw results go to .build/performance/ios-transcript/<time>/.
+process per run. Each round runs every combination asked for once. Raw results
+go to .build/performance/ios-transcript/<time>/.
 On a phone: unlock it, keep it awake and on power, and leave it alone, except
 in `fling`: it waits for your finger, then measures 15 seconds of scrolling.
 """
@@ -97,9 +97,9 @@ def table(results: list[dict]) -> str:
     lines = []
     groups: dict[tuple, list[dict]] = {}
     for run in results:
-        groups.setdefault((run["scenario"], run["history"], run["reply"], run["container"], run["text"], run["animations"], run["speed"]), []).append(run)
-    for (scenario, history, reply, container, text, animations, speed), runs in sorted(groups.items()):
-        lines.append(f"\n{scenario} · {history} history · {reply} reply · {container} · {text} text · animations {animations} · {speed} tokens/s · {len(runs)} run(s)")
+        groups.setdefault((run["scenario"], run["history"], run["reply"], run["animations"], run["speed"]), []).append(run)
+    for (scenario, history, reply, animations, speed), runs in sorted(groups.items()):
+        lines.append(f"\n{scenario} · {history} history · {reply} reply · animations {animations} · {speed} tokens/s · {len(runs)} run(s)")
         failures = [run["failure"] for run in runs if run.get("failure")]
         lines += [f"  FAILED: {failure}" for failure in failures]
         runs = [run for run in runs if not run.get("failure")]
@@ -126,13 +126,11 @@ def main() -> None:
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--device", nargs="?", const="", metavar="UDID")
     where.add_argument("--simulator", metavar="UDID")
-    parser.add_argument("--containers", default="stack,collection", help="also: list")
-    parser.add_argument("--texts", default="swiftui")
     parser.add_argument("--histories", default="long", help="short is 250 KB, long is 4 MB")
-    parser.add_argument("--replies", default="mixed", help="text leaves out code, tables and images")
+    parser.add_argument("--replies", default="mixed", help="text leaves out code, tables and images; code is one long block")
     parser.add_argument("--animations", default="on", help="the text fade and the trailer's logo: on, off or both, as on,off")
     parser.add_argument("--speeds", default="100,400", help="tokens per second; models write 50 to 150, the fastest 300 to 400")
-    parser.add_argument("--scenarios", default=",".join(SCENARIOS), help="also: idle, fling, and selected for native text")
+    parser.add_argument("--scenarios", default=",".join(SCENARIOS), help="also: idle, fling, selected, follow, back, hold")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--no-build", action="store_true", help="reuse the app from the last build")
     options = parser.parse_args()
@@ -170,17 +168,17 @@ def main() -> None:
 
     results = []
     variants = list(itertools.product(*(
-        getattr(options, name).split(",") for name in ("scenarios", "histories", "replies", "animations", "speeds", "texts", "containers"))))
+        getattr(options, name).split(",") for name in ("scenarios", "histories", "replies", "animations", "speeds"))))
     for round_number in range(1, options.rounds + 1):
-        for scenario, history, reply, animations, speed, text, container in variants:
-            name = f"{round_number}-{scenario}-{history}-{reply}-{container}-{text}-{animations}-{speed}"
+        for scenario, history, reply, animations, speed in variants:
+            name = f"{round_number}-{scenario}-{history}-{reply}-{animations}-{speed}"
             print(name, end=" ", flush=True)
             run = launch(start + [
-                "-lab-container", container, "-lab-text", text, "-lab-history", history,
-                "-lab-reply", reply, "-lab-animations", animations, "-lab-speed", speed, "-lab-scenario", scenario,
+                "-lab-scenario", scenario, "-lab-history", history, "-lab-reply", reply,
+                "-lab-animations", animations, "-lab-speed", speed,
             ], timeout=240)
-            run.update(container=container, text=text, history=history, reply=reply, scenario=scenario,
-                       animations=animations, speed=speed, round=round_number)
+            run.update(history=history, reply=reply, scenario=scenario, animations=animations, speed=speed,
+                       round=round_number)
             (out / f"{name}.json").write_text(json.dumps(run, indent=2, sort_keys=True))
             results.append(run)
             print("failed" if run.get("failure") else "ok", flush=True)

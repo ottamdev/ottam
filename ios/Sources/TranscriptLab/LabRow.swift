@@ -2,49 +2,27 @@
 import OttamMarkdownParser
 import SwiftUI
 
-/// Which view draws selectable text.
-enum LabTextKind: String, CaseIterable {
-    /// `Text` with text selection on.
-    case swiftUI = "swiftui"
-    /// A `UITextView` that does not scroll.
-    case uiKit = "uikit"
-    /// A `UITextView` for each run of text blocks. Collection view only.
-    case run
-    /// A Core Text row with no SwiftUI in it, for plain text in the collection
-    /// view. Code, tables, prompts and cards stay SwiftUI.
-    case native
-    /// `Text` that says where SwiftUI drew it, which is what the fade and a
-    /// selection across the whole reply need. Collection view only.
-    case drawn
-}
-
-extension EnvironmentValues {
-    @Entry var labTextKind = LabTextKind.swiftUI
-    /// Lets a position run find a row on screen. Off while measuring speed.
-    @Entry var labTagsRows = false
-}
-
 /// How many row bodies ran: it must follow the rows that changed, not the
 /// length of the conversation.
 enum LabCounters {
     static var rowBodies = 0
 }
 
-/// One transcript row, the same in every container.
+/// A prompt, a card, or a reply's code, table or image. `LabNativeCell` draws
+/// the text.
 struct LabRow: View {
     let block: LabBlock
-    @Environment(\.labTagsRows) private var tagsRows
+    /// Lets a position run find the row on screen. Off while measuring speed.
+    let isTagged: Bool
 
     var body: some View {
         let _ = LabCounters.rowBodies += 1
-        // A lazy stack finds and counts rows without building them only when each
-        // is always one view, which a bare switch does not promise.
-        VStack(spacing: 0) { content }
+        content
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal)
             .padding(.vertical, 6)
             .background {
-                if tagsRows { LabRowTag(id: block.id) }
+                if isTagged { LabRowTag(id: block.id) }
             }
     }
 
@@ -52,7 +30,9 @@ struct LabRow: View {
     private var content: some View {
         switch block.content {
         case .prompt(let text):
-            LabText(AttributedString(text))
+            Text(text)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(.fill.secondary, in: .rect(cornerRadius: 18))
@@ -62,9 +42,7 @@ struct LabRow: View {
         case .tool(let tool):
             LabToolCard(tool: tool)
         case .markdown(let node):
-            LabMarkdownBlock(node: node, block: block)
-        case .run:
-            EmptyView()
+            LabMarkdownBlock(node: node)
         }
     }
 }
@@ -139,13 +117,12 @@ private struct LabCodePiece: View {
     let code: String
 
     var body: some View {
-        LabText(AttributedString(code), style: .footnote, isMonospaced: true, wraps: false)
+        Text(code).font(.footnote.monospaced()).fixedSize()
     }
 }
 
 private struct LabMarkdownBlock: View {
     let node: MarkdownBlockNode
-    let block: LabBlock
 
     var body: some View {
         content
@@ -160,19 +137,12 @@ private struct LabMarkdownBlock: View {
     @ViewBuilder
     private var content: some View {
         switch node.kind {
-        case .paragraph:
-            if node.inline.runs.contains(where: { $0.imageURL != nil }) {
-                Label(String(node.inline.characters), systemImage: "photo")
-                    .foregroundStyle(.secondary)
-                    .padding(12)
-                    .background(.fill.quaternary, in: .rect(cornerRadius: 12))
-            } else {
-                LabText(node.inline, of: block)
-            }
-        case .heading(let level):
-            LabText(node.inline, of: block, style: level < 3 ? .title3 : .headline, isBold: true)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.top, 8)
+        case .paragraph, .heading, .listItem:
+            // Only a paragraph with an image is not plain text.
+            Label(String(node.inline.characters), systemImage: "photo")
+                .foregroundStyle(.secondary)
+                .padding(12)
+                .background(.fill.quaternary, in: .rect(cornerRadius: 12))
         case .codeBlock(let language, let code):
             LabCopyCard(title: language?.capitalized ?? "Code", text: { code }) {
                 let pieces = Self.pieces(of: code)
@@ -180,14 +150,6 @@ private struct LabMarkdownBlock: View {
                     ForEach(pieces.indices, id: \.self) { LabCodePiece(code: pieces[$0]) }
                 }
             }
-        case .listItem(let depth, let marker, let isContinuation):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(isContinuation ? "" : marker.text)
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 16, alignment: .trailing)
-                LabText(node.inline, of: block)
-            }
-            .padding(.leading, CGFloat(depth - 1) * 20)
         case .thematicBreak:
             Divider()
         case .table(let header, let rows, _):
@@ -227,133 +189,8 @@ private struct LabMarkdownBlock: View {
     }
 }
 
-/// Selectable text, drawn by the view under test.
-struct LabText: View {
-    let text: AttributedString
-    /// The row this is all the text of, if it is.
-    let block: LabBlock?
-    var style: UIFont.TextStyle
-    var isBold: Bool
-    var isMonospaced: Bool
-    var wraps: Bool
-    @Environment(\.labTextKind) private var kind
-    @Environment(\.labArming) private var arming
-
-    init(
-        _ text: AttributedString,
-        of block: LabBlock? = nil,
-        style: UIFont.TextStyle = .body,
-        isBold: Bool = false,
-        isMonospaced: Bool = false,
-        wraps: Bool = true
-    ) {
-        self.text = text
-        self.block = block
-        self.style = style
-        self.isBold = isBold
-        self.isMonospaced = isMonospaced
-        self.wraps = wraps
-    }
-
-    var body: some View {
-        switch kind {
-        case .native where !wraps:
-            // Code is selected with the reply around it, by `LabSelectionView`.
-            swiftUIText
-        case .drawn where !wraps:
-            swiftUIText
-        case .drawn:
-            if let block { anchored(to: block) } else { swiftUIText.textSelection(.enabled) }
-        case .run where !wraps:
-            swiftUIText
-        case .swiftUI, .native, .run:
-            swiftUIText.textSelection(.enabled)
-        case .uiKit:
-            LabTextView(source: self)
-        }
-    }
-
-    /// Arming changes only what lies over the text, never the text itself.
-    private func anchored(to block: LabBlock) -> some View {
-        let isArmed = arming?.contains(block.id.turn) == true
-        return swiftUIText.overlayPreferenceValue(Text.LayoutKey.self) { layouts in
-            if isArmed, let drawn = layouts.first {
-                GeometryReader { proxy in
-                    LabTextAnchor(block: block, text: text, layout: drawn.layout, origin: proxy[drawn.origin])
-                }
-                .accessibilityHidden(true)
-            }
-        }
-    }
-
-    private var swiftUIText: some View {
-        Text(text)
-            .font(font)
-            .fixedSize(horizontal: !wraps, vertical: true)
-    }
-
-    private var font: Font {
-        let base: Font = switch style {
-        case .title3: .title3
-        case .headline: .headline
-        case .footnote: .footnote
-        default: .body
-        }
-        return isMonospaced ? base.monospaced() : isBold ? base.bold() : base
-    }
-}
-
-private struct LabTextView: UIViewRepresentable {
-    let source: LabText
-
-    final class Coordinator {
-        var shown: AttributedString?
-        var size: DynamicTypeSize?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView(usingTextLayoutManager: true)
-        view.isEditable = false
-        view.isScrollEnabled = false
-        view.backgroundColor = .clear
-        view.textContainerInset = .zero
-        view.textContainer.lineFragmentPadding = 0
-        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return view
-    }
-
-    func updateUIView(_ view: UITextView, context: Context) {
-        let size = context.environment.dynamicTypeSize
-        let coordinator = context.coordinator
-        guard coordinator.shown != source.text || coordinator.size != size else { return }
-        // Replacing the text drops the selection; the reader's survives a commit
-        // that only adds to the end.
-        let selection = view.selectedRange
-        view.attributedText = styled(for: view.traitCollection)
-        if selection.length > 0, NSMaxRange(selection) <= view.textStorage.length {
-            view.selectedRange = selection
-        }
-        coordinator.shown = source.text
-        coordinator.size = size
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let width = source.wraps ? proposal.width ?? .greatestFiniteMagnitude : .greatestFiniteMagnitude
-        guard width > 0 else { return nil }
-        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-    }
-
-    private func styled(for traits: UITraitCollection) -> NSAttributedString {
-        LabFonts(traits.preferredContentSizeCategory).styled(
-            source.text, style: source.style, isBold: source.isBold, isMonospaced: source.isMonospaced
-        )
-    }
-}
-
 /// Marks a row's place on screen with an empty view, so a run can read where the
-/// row was really laid out in either container.
+/// row was really laid out.
 struct LabRowTag: UIViewRepresentable {
     let id: LabBlockID
 
