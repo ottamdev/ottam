@@ -65,25 +65,36 @@ filesystem layouts with a notice rather than defending against them.
 Cargo resolves features for the packages one command selects, and each
 distinct set builds Core and its dependencies again. `test-rust-core.sh`
 therefore resolves every test against the whole workspace: integration tests
-with `--workspace --test`, fixtures with `--workspace --bin`, and Core's
-library tests by selecting Core with the crates that have no library, which
-add features but no tests. The full gate asks Cargo for both feature sets and
-fails when they differ. Integration test names must be unique across crates,
-because `--workspace --test` runs every match.
+with `--workspace --test`, and Core's library tests by selecting Core with
+the crates that have no library, which add features but no tests. Fixture
+binaries use `--workspace --bin … --examples`: there are no examples, but
+asking for them turns on dev-dependency features as a test selection does.
+
+The script takes its targets from `cargo metadata`, not from file paths.
+Integration test names must be unique across crates, because
+`--workspace --test` runs every match. The script refuses a duplicate, and a
+target with tests that no selection runs. A package gets the fixture binaries
+its sources name.
+
+The full gate fails when the Core library selection gives a package features
+it has nowhere in the workspace selection. That is all it proves: Cargo's
+tree does not separate build-time copies of a package from linked ones, shows
+no profiles, and the check does not cover commands run by hand.
 
 `cargo test -p <package>` by hand resolves only that package's features. It
 is correct, but the first run can build another copy of the package and some
 dependencies, and later edits rebuild that copy too. For an integration test,
 `./scripts/test-rust-core.sh --test <target>` reuses the gate's build. The
 protocol tests in `check-protocol-alignment.sh` select one package the same
-way.
+way. So does the Rust build benchmark: `--mixed` runs its own fixed commands,
+so it does not measure the selections described here.
 
 These differences must stay:
 
 - The app's Core has no test features (`test-util`, `test-support`). The gate
   builds it too, for the Swift integration tests.
-- The MCP fixture needs `rmcp` and `axum` features that the app must not get,
-  so building it adds one copy of those two crates without `test-util`.
+- The MCP fixture's extra `rmcp` and `axum` features reach only test builds,
+  never the app's.
 - Clippy produces check metadata, which a build cannot reuse.
 - Release and profiling builds have their own profile dirs. Fixture and test
   features never go into them to improve reuse.

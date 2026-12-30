@@ -289,13 +289,6 @@ build_isolated_source_app() {
   if [ "$SOURCE_APP_CONFIGURATION" = "profile" ]; then
     build_app_arguments=(--profile)
   fi
-  # The fixture adapter always stays debug: the scenario runtime resolves it at
-  # backend/target/debug, and its own speed is not what any scenario measures.
-  # `--workspace --bin` shares the dependency builds of test-rust-core.sh.
-  cargo build \
-    --manifest-path "$ROOT_DIR/backend/Cargo.toml" \
-    --workspace \
-    --bin ottam-test-acp
   mkdir -p "$SOURCE_APP_ROOT"
   "$ROOT_DIR/scripts/build-app.sh" \
     --output-root "$SOURCE_APP_ROOT" \
@@ -304,6 +297,19 @@ build_isolated_source_app() {
     --executable-name OttamUISource \
     "${build_app_arguments[@]+"${build_app_arguments[@]}"}"
   printf '%s\n' "$source_fingerprint" > "$SOURCE_APP_FINGERPRINT"
+}
+
+# Runs after the source app is chosen: build-app.sh can prune the target, and a
+# cached or overriding app builds nothing there. The fixture adapter always
+# stays debug: the scenario runtime resolves it at backend/target/debug, and its
+# own speed is not what any scenario measures. The selection is
+# test-rust-core.sh's, so both share one build.
+build_fixture_agent() {
+  cargo build \
+    --manifest-path "$ROOT_DIR/backend/Cargo.toml" \
+    --workspace \
+    --bin ottam-test-acp \
+    --examples
 }
 
 run_native_tests() {
@@ -347,6 +353,8 @@ run_registry_command() {
   run_evidence_stage "$scenario_id" environment_unavailable preflight preflight.log \
     preflight_driver || return "$?"
   select_source_app "$scenario_id" "${SOURCE_APP_OVERRIDE:-}" || return "$?"
+  run_evidence_stage "$scenario_id" build_failed fixture-build \
+    build-fixture.log build_fixture_agent || return "$?"
   run_scenario_runner "$@"
 }
 

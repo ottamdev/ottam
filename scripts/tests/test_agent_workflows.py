@@ -5,6 +5,7 @@ import fcntl
 import io
 import os
 import importlib.util
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -17,6 +18,24 @@ ROOT = Path(__file__).resolve().parents[2]
 # Filtered runs build the fixture servers before testing; a fake cargo whose
 # output is the test result lets those builds pass quietly.
 BUILDS_PASS = '[[ "$1" == build ]] && exit 0\n'
+# test-rust-core.sh reads the workspace's targets before anything else.
+METADATA = '#!/bin/bash\n[[ "$1" == metadata ]] && { cat "$FAKE_METADATA"; exit 0; }\nprintf "%s\\n" "$*" >> calls\n'
+
+
+def rust_package(root, name, *targets, sources=""):
+    """A crate as `cargo metadata` lists it; targets are (kind, name) pairs."""
+    directory = Path(root) / "fake-crates" / name
+    (directory / "src").mkdir(parents=True, exist_ok=True)
+    (directory / "src/any.rs").write_text(sources)
+    return {"name": name, "manifest_path": str(directory / "Cargo.toml"),
+            "targets": [{"kind": [kind], "name": target, "test": kind != "custom-build"} for kind, target in targets]}
+
+
+def load_rust_targets():
+    spec = importlib.util.spec_from_file_location("rust_targets", ROOT / "scripts/lib/rust_targets.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class Workflows(unittest.TestCase):
@@ -27,7 +46,7 @@ class Workflows(unittest.TestCase):
         for directory in ("scripts/lib", ".githooks", "backend", "bin"):
             (self.root / directory).mkdir(parents=True)
         for name in ("test-app.sh", "test-rust-core.sh", "prune-rust-target.sh",
-                     "lib/prune_rust_target.py", "check-migrations.sh", "check-secrets.sh", "lib/check_secrets.py",
+                     "lib/prune_rust_target.py", "lib/rust_targets.py", "check-migrations.sh", "check-secrets.sh", "lib/check_secrets.py",
                      "install-git-hooks.sh", "lib/xcode-developer-dir.sh",
                      "lib/swift-test.sh"):
             shutil.copy2(ROOT / "scripts" / name, self.root / "scripts" / name)
@@ -36,7 +55,10 @@ class Workflows(unittest.TestCase):
         self.env.pop("OTTAM_TEST_VERBOSE", None)
         self.env["GIT_CONFIG_GLOBAL"] = os.devnull
         self.env["GIT_CONFIG_NOSYSTEM"] = "1"
-        self.write("bin/cargo", '#!/bin/bash\nprintf "%s\\n" "$*" >> calls\nexit "${FAKE_STATUS:-0}"\n')
+        self.write("bin/cargo", METADATA + 'exit "${FAKE_STATUS:-0}"\n')
+        # The system python3 is an Xcode shim and fails under the fake Xcode.
+        self.write("bin/python3", f'#!/bin/bash\nexec "{sys.executable}" "$@"\n')
+        self.write_metadata()
         self.write("bin/swift", '#!/bin/bash\nprintf "%s\\n" "$*" > swift-args\ncat "$FAKE_OUTPUT"\nexit "${FAKE_STATUS:-0}"\n')
         developer = self.root / "Xcode.app/Contents/Developer"
         (developer / "Platforms/MacOSX.platform/Developer/Library/Frameworks/Testing.framework").mkdir(parents=True)
@@ -55,41 +77,52 @@ class Workflows(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stdout)
         return result.stdout
 
+    def write_metadata(self, *extra):
+        packages = [
+            rust_package(self.root, "ottam-core", ("lib", "ottam_core"), ("test", "jsonl_protocol"),
+                         sources="ottam-test-acp ottam-test-mcp"),
+            rust_package(self.root, "ottam-storage", ("lib", "ottam_storage"), ("test", "chat_storage")),
+            rust_package(self.root, "ottam-test-acp", ("bin", "ottam-test-acp")),
+            rust_package(self.root, "ottam-test-mcp", ("bin", "ottam-test-mcp")),
+            *extra]
+        self.env["FAKE_METADATA"] = str(self.root / "metadata.json")
+        self.write("metadata.json", json.dumps({"packages": packages}))
+
     def test_rust_routing(self):
-        self.write("bin/cargo", '#!/bin/bash\nprintf "%s\\n" "$*" >> calls\n' + BUILDS_PASS
-                   + 'cat "$FAKE_OUTPUT"\nexit "${FAKE_STATUS:-0}"\n')
+        self.write("bin/cargo", METADATA + BUILDS_PASS + 'cat "$FAKE_OUTPUT"\nexit "${FAKE_STATUS:-0}"\n')
         self.write("output", "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n")
-        for path in ("ottam-core/Cargo.toml", "ottam-core/src/lib.rs", "ottam-core/tests/jsonl_protocol.rs",
-                     "ottam-storage/Cargo.toml", "ottam-storage/src/lib.rs", "ottam-storage/tests/chat_storage.rs",
-                     "a-fixture/Cargo.toml", "a-fixture/src/main.rs"):
-            (self.root / "backend/crates" / path).parent.mkdir(parents=True, exist_ok=True)
-            self.write("backend/crates/" + path, "")
+        fixtures = "build --quiet --workspace --bin ottam-test-acp --bin ottam-test-mcp --examples"
         # Core's library tests select every crate without a library, for its
         # features, and no other crate's tests.
         self.run_cmd("scripts/test-rust-core.sh", "--filter", "two words")
         calls = self.root / "backend/calls"
         self.assertEqual(calls.read_text().splitlines(), [
-            "build --quiet --workspace --bin ottam-test-mcp",
-            "test --quiet -p ottam-core -p a-fixture --lib two words --"])
+            fixtures, "test --quiet -p ottam-core -p ottam-test-acp -p ottam-test-mcp --lib two words --"])
         calls.unlink()
         self.run_cmd("scripts/test-rust-core.sh", "--test", "jsonl_protocol", "--filter", "agent")
         self.assertEqual(calls.read_text().splitlines(), [
-            "build --quiet --workspace --bin ottam-test-mcp --bin ottam-test-acp",
-            "test --quiet --workspace --test jsonl_protocol agent -- --test-threads=4"])
+            fixtures, "test --quiet --workspace --test jsonl_protocol agent -- --test-threads=4"])
         calls.unlink()
-        # An integration test outside Core runs without building Core's
-        # fixture agents.
+        # A crate that names no fixture binary builds none.
         result = self.run_cmd("scripts/test-rust-core.sh", "--test", "chat_storage")
         self.assertEqual(calls.read_text().splitlines(), [
             "test --quiet --workspace --test chat_storage --"])
         self.assertIn("PASS  ottam-storage / chat_storage", result)
         calls.unlink()
+        # One that does builds only those it names.
+        self.write_metadata(rust_package(self.root, "ottam-new", ("lib", "ottam_new"), ("test", "upstream"),
+                                         sources='"ottam-test-mcp"'))
+        self.run_cmd("scripts/test-rust-core.sh", "--test", "upstream")
+        self.assertEqual(calls.read_text().splitlines(), [
+            "build --quiet --workspace --bin ottam-test-mcp --examples",
+            "test --quiet --workspace --test upstream --"])
+        calls.unlink()
         # `--workspace --test` would run both of two same-named tests.
-        (self.root / "backend/crates/a-fixture/tests").mkdir()
-        self.write("backend/crates/a-fixture/tests/chat_storage.rs", "")
-        result = self.run_cmd("scripts/test-rust-core.sh", "--test", "chat_storage", status=64)
-        self.assertIn("more than one crate", result)
-        self.assertIn("crates/a-fixture/tests/chat_storage.rs crates/ottam-storage/tests/chat_storage.rs", result)
+        self.write_metadata(rust_package(self.root, "ottam-new", ("test", "chat_storage")))
+        result = self.run_cmd("scripts/test-rust-core.sh", "--test", "chat_storage", status=1)
+        self.assertIn("'chat_storage' is in more than one crate", result)
+        self.assertIn("ottam-new, ottam-storage", result)
+        self.write_metadata()
         result = self.run_cmd("scripts/test-rust-core.sh", "--test", "no_such_test", status=64)
         self.assertIn("No integration test named 'no_such_test'", result)
         self.assertFalse(calls.exists())
@@ -102,16 +135,49 @@ class Workflows(unittest.TestCase):
         self.run_cmd("scripts/test-rust-core.sh", "--lib", status=17)
         self.assertNotIn("--quiet", calls.read_text())
 
-    def test_rust_gate_rejects_a_second_core_build(self):
-        self.write("bin/cargo", '#!/bin/bash\nprintf "%s\\n" "$*" >> calls\n[[ "$1" == tree ]] || exit 0\n'
-                   'case " $* " in *" --workspace "*) echo "dep v1 [a,b]" ;; *) echo "dep v1 [a] (*)" ;; esac\n')
+    def test_rust_gate_compares_test_features(self):
+        self.write("bin/cargo", METADATA + '[[ "$1" == tree ]] || exit 0\n'
+                   'case " $* " in *" --workspace "*) cat workspace-tree ;; *) cat library-tree ;; esac\n')
         for name in ("check-architecture-rules.sh", "check-diesel-schema.sh"):
             self.write("scripts/" + name, "#!/bin/bash\n")
+        self.write_metadata()
+        calls = self.root / "backend/calls"
+        self.write("backend/library-tree", "ottam-core v1 []\ndep v1 [a] (*)\n")
+        self.write("backend/workspace-tree", "ottam-core v1 []\ndep v1 [a,b]\n")
         result = self.run_cmd("scripts/test-rust-core.sh", "--rust-only", status=1)
-        self.assertIn("so Core builds twice", result)
+        self.assertIn("so these build twice", result)
         self.assertIn("dep v1 [a]\n", result)
-        calls = (self.root / "backend/calls").read_text().splitlines()
-        self.assertEqual([call.split()[0] for call in calls], ["tree", "tree"])
+        self.assertEqual([call.split()[0] for call in calls.read_text().splitlines()], ["tree", "tree"])
+        # Two empty listings are equal, but prove nothing.
+        for empty in ("library-tree", "workspace-tree"):
+            self.write("backend/library-tree", "ottam-core v1 []\n")
+            self.write("backend/workspace-tree", "ottam-core v1 []\n")
+            self.write("backend/" + empty, "")
+            self.assertIn("were not compared", self.run_cmd("scripts/test-rust-core.sh", "--rust-only", status=1))
+        # Equal features pass, and the gate runs every test Cargo lists.
+        self.write("backend/library-tree", "ottam-core v1 []\n")
+        self.write("backend/workspace-tree", "ottam-core v1 []\ndep v1 []\n")
+        calls.unlink()
+        self.run_cmd("scripts/test-rust-core.sh", "--rust-only")
+        for test in ("chat_storage", "jsonl_protocol"):
+            self.assertEqual(calls.read_text().count(f"--workspace --test {test}"), 1)
+
+    def test_rust_targets_refuse_a_target_no_selection_runs(self):
+        rust_targets = load_rust_targets()
+        example = rust_package(self.root, "demo", ("lib", "renamed"), ("test", "in_a_folder"), ("example", "runs"))
+        with self.assertRaisesRegex(ValueError, "no test selection runs example target 'runs'"):
+            rust_targets.describe({"packages": [example]})
+        # An example is only compiled unless its manifest asks for its tests.
+        example["targets"][-1]["test"] = False
+        self.assertEqual(rust_targets.describe({"packages": [example]}), [("test", "in_a_folder", "demo")])
+
+    def test_ui_fixture_is_built_after_every_source_app_choice(self):
+        script = (ROOT / "scripts/ui-test.sh").read_text()
+        build = script[script.index("build_isolated_source_app() {"):script.index("build_fixture_agent() {")]
+        self.assertNotIn("cargo build", build)
+        run = script[script.index("run_registry_command() {"):]
+        order = [run.index(step) for step in ("select_source_app ", "build_fixture_agent", "run_scenario_runner ")]
+        self.assertEqual(order, sorted(order))
 
     def test_ci_surface_selection(self):
         spec = importlib.util.spec_from_file_location("ci_changes", ROOT / "scripts/ci/changes.py")
@@ -158,7 +224,7 @@ class Workflows(unittest.TestCase):
         self.run_cmd(sys.executable, str(ROOT / "scripts/ci/changes.py"), "--base", "missing-ref", status=1)
 
     def test_rust_readable_output(self):
-        self.write("bin/cargo", '#!/bin/bash\n' + BUILDS_PASS
+        self.write("bin/cargo", METADATA + BUILDS_PASS
                    + 'cat "$FAKE_OUTPUT"\necho "warning: keep diagnostics" >&2\nexit "${FAKE_STATUS:-0}"\n')
         output = ("running 2 tests\n..\n"
                   "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 3 filtered out; finished in 0.25s\n"
@@ -185,7 +251,7 @@ class Workflows(unittest.TestCase):
         self.assertIn(output, self.run_cmd("scripts/test-rust-core.sh", "--lib"))
 
     def test_rust_filter_zero_match(self):
-        self.write("bin/cargo", '#!/bin/bash\ncat "$FAKE_OUTPUT"\nexit 0\n')
+        self.write("bin/cargo", METADATA + 'cat "$FAKE_OUTPUT"\nexit 0\n')
         self.write("output", "running 0 tests\n"
                    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n")
         result = self.run_cmd("scripts/test-rust-core.sh", "--filter", "typo", status=1)
@@ -200,7 +266,7 @@ class Workflows(unittest.TestCase):
         self.assertIn("5 filtered out", (self.root / ".build/test-rust-core-last.log").read_text())
 
     def test_rust_log_keeps_stderr(self):
-        self.write("bin/cargo", '#!/bin/bash\n' + BUILDS_PASS + 'echo "error[E0425]: cannot find value" >&2\nexit 101\n')
+        self.write("bin/cargo", METADATA + BUILDS_PASS + 'echo "error[E0425]: cannot find value" >&2\nexit 101\n')
         result = self.run_cmd("scripts/test-rust-core.sh", "--lib", status=101)
         self.assertIn("error[E0425]: cannot find value", result)
         last_log = (self.root / ".build/test-rust-core-last.log").read_text()
@@ -217,10 +283,8 @@ class Workflows(unittest.TestCase):
     def test_full_rust_stages(self):
         for path in ROOT.glob("scripts/check-*.sh"):
             self.write("scripts/" + path.name, "#!/bin/bash\nexit 0\n")
-        for package, target in (("ottam-core", "jsonl_protocol"), ("ottam-protocol", "artifacts")):
-            directory = self.root / "backend/crates" / package / "tests"
-            directory.mkdir(parents=True)
-            (directory / (target + ".rs")).touch()
+        self.write("bin/cargo", METADATA + '[[ "$1" != tree ]] || echo "ottam-core v1 []"\n')
+        self.write_metadata(rust_package(self.root, "ottam-protocol", ("lib", "ottam_protocol"), ("test", "artifacts")))
         self.run_cmd("scripts/test-rust-core.sh")
         calls = (self.root / "backend/calls").read_text()
         for expected in ("test --quiet --workspace --lib --bins", "--test artifacts",
