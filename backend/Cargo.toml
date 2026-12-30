@@ -22,6 +22,13 @@ version = "26.12.4"
 debug = 1
 incremental = true
 
+# Cargo already omits debuginfo from build scripts and proc macros, except for
+# dependencies the selected crates also link. That exception made Diesel's
+# macros, and so Diesel, build again for selections that differ in it. The test
+# profile inherits this; release and profiling builds do not.
+[profile.dev.build-override]
+debug = false
+
 [profile.test]
 debug = 1
 incremental = true
