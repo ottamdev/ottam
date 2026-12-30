@@ -129,8 +129,18 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
     /// on screen yet. Their text fades in when they are.
     private var arriving: [LabBlockID: LabNativeLayout] = [:]
 
-    private lazy var registration = UICollectionView.CellRegistration<LabRowCell, LabBlock> {
-        [unowned self] cell, _, block in
+    /// Each kind of row has cells of its own. A cell that showed code is filled
+    /// with other code; one that showed something else builds its views again,
+    /// which on an iPhone 17 misses a frame for nearly every card that arrives.
+    private lazy var registrations = Dictionary(
+        uniqueKeysWithValues: LabContent.Kind.allCases.map { ($0, rowRegistration()) }
+    )
+
+    private func rowRegistration() -> UICollectionView.CellRegistration<LabRowCell, LabBlock> {
+        .init { [unowned self] cell, _, block in fill(cell, with: block) }
+    }
+
+    private func fill(_ cell: LabRowCell, with block: LabBlock) {
         let environment = environment
         let arming = transcript.arming
         cell.contentConfiguration = UIHostingConfiguration {
@@ -165,7 +175,7 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
         count = transcript.blocks.count
         super.init()
         layout.insert(transcript.blocks.map(\.height), at: 0)
-        _ = registration
+        _ = registrations
         _ = nativeRegistration
         _ = runRegistration
         transcript.onChange = { [weak self] in self?.apply($0) }
@@ -337,7 +347,7 @@ private final class LabCollectionCoordinator: NSObject, UICollectionViewDataSour
         }
         return transcript.metrics != nil && block.content.isPlainText
             ? view.dequeueConfiguredReusableCell(using: nativeRegistration, for: path, item: block)
-            : view.dequeueConfiguredReusableCell(using: registration, for: path, item: block)
+            : view.dequeueConfiguredReusableCell(using: registrations[block.content.kind]!, for: path, item: block)
     }
 
     /// A cell made ahead of time misses changes until it is on screen.

@@ -65,6 +65,23 @@ nonisolated enum LabContent: Equatable, Sendable {
     }
 
     var blockCount: Int { if case .run(let nodes) = self { nodes.count } else { 1 } }
+
+    enum Kind: CaseIterable { case prompt, tool, code, table, text }
+
+    /// What a row is made of, however it is drawn.
+    var kind: Kind {
+        switch self {
+        case .prompt: .prompt
+        case .tool: .tool
+        case .markdown(let node):
+            switch node.kind {
+            case .codeBlock: .code
+            case .table: .table
+            default: .text
+            }
+        case .run: .text
+        }
+    }
 }
 
 nonisolated struct LabRowData: Sendable {

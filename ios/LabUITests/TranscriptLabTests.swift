@@ -373,6 +373,37 @@ final class RunSelectionTests: SelectionCase {
     }
 }
 
+/// Cells are used again for other cards of their kind.
+final class CardReuseTests: SelectionCase {
+    @MainActor func testCodeStartsAtItsLeft() {
+        open(["-lab-seconds", "7.6", "-lab-speed", "100", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+        sleep(9)
+        let code = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'func run'"))
+        let screen = app.frame.insetBy(dx: 0, dy: 100)
+        guard let first = code.allElementsBoundByIndex.last(where: { screen.intersects($0.frame) }) else {
+            return XCTFail("no code on screen")
+        }
+        let left = first.frame.minX
+        let y = max(first.frame.midY, 130)
+        point(330, y).press(forDuration: 0.05, thenDragTo: point(60, y))
+        sleep(1)
+        XCTAssertLessThan(first.frame.minX, left - 40, "the code did not scroll sideways")
+        shoot("1 scrolled sideways")
+
+        let scrolled = first.label
+        var passed = 0
+        for _ in 0..<16 {
+            point(8, 200).press(forDuration: 0.05, thenDragTo: point(8, 720), withVelocity: .fast, thenHoldForDuration: 0)
+            for card in code.allElementsBoundByIndex where card.label != scrolled && screen.intersects(card.frame) {
+                XCTAssertEqual(card.frame.minX, left, accuracy: 1, "a card began scrolled sideways: \(card.label.prefix(60))")
+                passed += 1
+            }
+        }
+        shoot("2 after \(passed) cards")
+        XCTAssertGreaterThan(passed, 8, "passed too few cards to tell")
+    }
+}
+
 final class CollectionRunTests: TranscriptLabCase {
     @MainActor func testReading() { read("collection", text: "run") }
 }

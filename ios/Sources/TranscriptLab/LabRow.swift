@@ -96,35 +96,50 @@ private struct LabCopyCard<Content: View>: View {
     let title: String
     let text: () -> String
     @ViewBuilder let content: Content
-    @State private var copies = 0
+    @State private var isCopied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(title).foregroundStyle(.secondary)
+                Text(title)
                 Spacer()
-                Button {
-                    UIPasteboard.general.string = text()
-                    copies += 1
-                } label: {
-                    Label("Copy", systemImage: copies == 0 ? "square.on.square" : "checkmark")
-                        .labelStyle(.iconOnly)
-                        .contentTransition(.symbolEffect(.replace))
+                Button(action: copy) {
+                    Image(systemName: isCopied ? "checkmark" : "square.on.square")
                         .frame(width: 44, height: 36)
+                        .contentShape(.rect)
                 }
-                .foregroundStyle(.secondary)
-                .sensoryFeedback(.success, trigger: copies)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy")
             }
             .font(.footnote)
+            .foregroundStyle(.secondary)
             .padding(.leading, 12)
             ScrollView(.horizontal) { content.padding([.horizontal, .bottom], 12) }
                 .scrollIndicators(.hidden)
         }
         .background(.fill.quaternary, in: .rect(cornerRadius: 12))
-        .task(id: copies) {
-            guard copies > 0, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
-            copies = 0
+    }
+
+    /// Modifiers for the feedback and the symbol would cost every card that
+    /// arrives, for a tap that few get.
+    private func copy() {
+        UIPasteboard.general.string = text()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        isCopied = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            isCopied = false
         }
+    }
+}
+
+/// Takes a plain string, so SwiftUI sees which pieces did not change and leaves
+/// them alone.
+private struct LabCodePiece: View {
+    let code: String
+
+    var body: some View {
+        LabText(AttributedString(code), style: .footnote, isMonospaced: true, wraps: false)
     }
 }
 
@@ -162,9 +177,7 @@ private struct LabMarkdownBlock: View {
             LabCopyCard(title: language?.capitalized ?? "Code", text: { code }) {
                 let pieces = Self.pieces(of: code)
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(pieces.indices, id: \.self) { piece in
-                        LabText(AttributedString(pieces[piece]), style: .footnote, isMonospaced: true, wraps: false)
-                    }
+                    ForEach(pieces.indices, id: \.self) { LabCodePiece(code: pieces[$0]) }
                 }
             }
         case .listItem(let depth, let marker, let isContinuation):
