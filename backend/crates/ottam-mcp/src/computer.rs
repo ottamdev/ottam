@@ -53,7 +53,7 @@ pub(crate) fn computer_server_id() -> McpServerID {
 /// The driver bundled beside `ottam-core` in `Contents/MacOS`, as the app
 /// launches the daemon from. Outside a bundle there is none, and no daemon
 /// either.
-pub(crate) fn bundled_driver() -> Option<PathBuf> {
+pub fn bundled_driver() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join("cua-driver"))
 }
 
@@ -69,7 +69,7 @@ fn unavailable() -> ErrorData {
 
 /// Called when a call's result shows the daemon lacks a macOS grant, so the
 /// app re-checks its grants (`computerUse.grantFailure`).
-pub(crate) type GrantFailureHook = Arc<dyn Fn() + Send + Sync>;
+pub type GrantFailureHook = Arc<dyn Fn() + Send + Sync>;
 
 const ACCESSIBILITY: &str = "Accessibility";
 
@@ -160,11 +160,11 @@ fn driver_env() -> Vec<(String, String)> {
 
 /// Held while an admitted call runs; its apps read as controlled until it
 /// drops.
-pub(crate) type ControlHold = Box<dyn Send>;
+pub type ControlHold = Box<dyn Send>;
 
 /// Whether a call may act on the apps it targets, asking the user when no
 /// rule answers. `Err` is the message the agent sees as a failed call.
-pub(crate) trait ComputerConsent: Send + Sync + 'static {
+pub trait ComputerConsent: Send + Sync + 'static {
     fn admit(&self, origin: CallOrigin, targets: Targets) -> BoxFuture<'_, Result<ControlHold, String>>;
 }
 
@@ -200,11 +200,11 @@ struct Inner {
 
 /// What the computer-use switch and the app's daemon give the route.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ComputerRoute {
+pub struct ComputerRoute {
     /// The switch is on.
-    pub(crate) enabled: bool,
+    pub enabled: bool,
     /// The daemon socket, while the switch is on and the app reports one.
-    pub(crate) socket: Option<PathBuf>,
+    pub socket: Option<PathBuf>,
 }
 
 #[derive(Default)]

@@ -5,7 +5,6 @@ pub mod core_error;
 pub mod git;
 pub mod home;
 pub mod logging;
-mod mcp;
 pub mod server;
 #[cfg(test)]
 mod test_sqlite;

@@ -60,9 +60,9 @@ download overrides, the in-memory secret store, ACP wire logging) are
 `cfg(test_seams)`: on in every debug build, and in optimized builds only with
 the `test-seams` feature that `build-app.sh --profile` passes
 (`backend/crates/ottam-core/build.rs`), which carries over to the seams of the
-agent runtime and the ACP adapter (each crate's `build.rs`). The runtime's
-in-memory harness and the adapter's recording decoder are behind
-`test-support`, which only dev-dependencies enable. UI-test
+agent runtime, the ACP adapter and MCP (each crate's `build.rs`). The
+runtime's in-memory harness, the adapter's recording decoder and MCP's test
+callers are behind `test-support`, which only dev-dependencies enable. UI-test
 hooks and the core-path override in the app are `#if DEBUG`, and a release
 app launches only the core in its own bundle. `scripts/check-release-seams.sh` proves the absence on a
 built bundle. `OTTAM_NODE` and `OTTAM_ATTACH` are user settings and stay.
@@ -128,6 +128,12 @@ An `AgentCaller` is the authority to act as a conversation. Only an entry
 point that has just validated the session builds one, never from a call's
 arguments. What only the user may do, such as Continue or going past the
 wake-up limit, is not on the trait.
+
+## Managed MCP Servers
+
+The MCP proxy, upstream connections, sign-in and Ottam's own tool routes live
+in the `ottam-mcp` library; its ownership and dependency rules are in
+[MCP › Ownership](mcp.md#ownership).
 
 ## Review Diffs
 

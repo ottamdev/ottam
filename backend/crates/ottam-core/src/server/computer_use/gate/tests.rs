@@ -1,6 +1,5 @@
 use super::*;
 use ottam_agent::HarnessPermissionFuture;
-use crate::mcp::McpCaller;
 use ottam_protocol::WorkspaceID;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -143,16 +142,12 @@ impl Fixture {
 
 fn origin() -> CallOrigin {
     CallOrigin {
-        caller: McpCaller {
-            workspace_id: WorkspaceID("workspace-1".into()),
-            conversation_id: ConversationID("conversation-1".into()),
-            agent_id: AgentId("claude".into()),
-            generation: 1,
-            session_id: Some(HarnessSessionId("session-1".into())),
-            shared: false,
-            sessions: Vec::new(),
-            servers: Vec::new(),
-        },
+        caller: ottam_mcp::test_support::caller(
+            WorkspaceID("workspace-1".into()),
+            ConversationID("conversation-1".into()),
+            AgentId("claude".into()),
+            HarnessSessionId("session-1".into()),
+        ),
         tool_call_id: Some("toolu_1".into()),
         cancelled: CancellationToken::new(),
     }

@@ -19,7 +19,7 @@
 use super::calls::UpstreamEvents;
 use super::config::McpServers;
 use super::upstream::{self, Connection, ConnectionHooks, McpWorkspace, Upstream, UpstreamError};
-use crate::core_error::CoreError;
+use crate::error::{McpError, McpErrorKind};
 use ottam_protocol::{
     McpServerID, McpServerState, McpServerStatus, McpSignInFinishedParams, McpSignInNeededParams,
     WorkspaceID,
@@ -43,7 +43,7 @@ const RECOVERED_AFTER: Duration = Duration::from_secs(60);
 
 /// What core tells clients about its servers.
 #[derive(Clone, Debug)]
-pub(crate) enum McpNotice {
+pub enum McpNotice {
     /// A server's state changed.
     State(McpServerID, McpServerState),
     SignInFinished(McpSignInFinishedParams),
@@ -54,7 +54,7 @@ pub(crate) enum McpNotice {
 }
 
 /// Receives every [`McpNotice`].
-pub(crate) type McpNoticeSink = Arc<dyn Fn(McpNotice) + Send + Sync>;
+pub type McpNoticeSink = Arc<dyn Fn(McpNotice) + Send + Sync>;
 
 /// Remote servers that answered 401 since their last sign-in, and each
 /// server's epoch, which every sign-in or change to it starts.
@@ -88,10 +88,10 @@ impl SignedOut {
 /// The PATH local servers run with: the login shell's, led by the Node
 /// runtime agents launch with when one was already found. Never searches, as
 /// agent launches don't.
-pub(crate) type McpToolchain = Arc<dyn Fn() -> Option<std::ffi::OsString> + Send + Sync>;
+pub type McpToolchain = Arc<dyn Fn() -> Option<std::ffi::OsString> + Send + Sync>;
 
 #[derive(Clone)]
-pub(crate) struct McpRuntime {
+pub struct McpRuntime {
     inner: Arc<Inner>,
 }
 
@@ -192,7 +192,7 @@ impl Drop for McpLease {
 }
 
 impl McpRuntime {
-    pub(crate) fn new(servers: McpServers, sink: McpNoticeSink) -> Self {
+    pub fn new(servers: McpServers, sink: McpNoticeSink) -> Self {
         Self::with_idle_after(servers, sink, IDLE_STOP)
     }
 
@@ -233,7 +233,7 @@ impl McpRuntime {
         &self,
         server_id: &McpServerID,
         workspace: &McpWorkspace,
-    ) -> Result<McpLease, CoreError> {
+    ) -> Result<McpLease, McpError> {
         let local = self.inner.servers.is_local(server_id).await?;
         self.lease(server_id, local, workspace)
     }
@@ -244,14 +244,17 @@ impl McpRuntime {
         server_id: &McpServerID,
         local: bool,
         workspace: &McpWorkspace,
-    ) -> Result<McpLease, CoreError> {
+    ) -> Result<McpLease, McpError> {
         let key = SlotKey {
             server_id: server_id.0.clone(),
             workspace_id: local.then(|| workspace.id.0.clone()),
         };
         let slot = {
             if self.inner.closed.load(Ordering::Acquire) {
-                return Err(CoreError::new("coreShuttingDown", "core is shutting down"));
+                return Err(McpError::new(
+                    McpErrorKind::ShuttingDown,
+                    "core is shutting down",
+                ));
             }
             let mut slots = lock(&self.inner.slots);
             let slot = slots.entry(key.clone()).or_insert_with(|| {
@@ -447,7 +450,7 @@ impl McpRuntime {
     }
 
     /// Stop every local process of an archived workspace.
-    pub(crate) async fn stop_workspace(&self, workspace_id: &WorkspaceID) {
+    pub async fn stop_workspace(&self, workspace_id: &WorkspaceID) {
         let removed = self
             .inner
             .take_slots(|key| key.workspace_id.as_deref() == Some(workspace_id.0.as_str()));
@@ -463,7 +466,7 @@ impl McpRuntime {
 
     /// Give local servers `toolchain`'s PATH, so `npx` and `node` resolve
     /// to the agents' Node and the user's own tools are found.
-    pub(crate) fn set_toolchain(&self, toolchain: McpToolchain) {
+    pub fn set_toolchain(&self, toolchain: McpToolchain) {
         *lock(&self.inner.toolchain) = Some(toolchain);
     }
 

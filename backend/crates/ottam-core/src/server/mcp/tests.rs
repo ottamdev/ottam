@@ -2,7 +2,8 @@
 //! so a kind, message, or flag that changes on the way out fails here.
 
 use super::handle_mcp_request;
-use crate::mcp::{McpRuntime, McpServers, McpService, MemorySecretStore};
+use ottam_mcp::test_support::MemorySecretStore;
+use ottam_mcp::{McpRuntime, McpServers, McpService};
 use ottam_protocol::{ProtocolRequest, RequestID};
 use ottam_storage::repositories::{McpServerRecord, McpServerRepository};
 use ottam_storage::Database;
@@ -239,9 +240,7 @@ async fn a_sign_in_that_cannot_listen_keeps_its_wire_error() {
         response,
         "mcpRedirectPortInUse",
         true,
-        &format!(
-            "Another app is using port {port}, where sign-ins return. Quit it and try again."
-        ),
+        &format!("Another app is using port {port}, where sign-ins return. Quit it and try again."),
     );
 }
 

@@ -8,7 +8,7 @@
 use super::outbound::OutboundSink;
 use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
-use crate::mcp::{McpNotice, McpNoticeSink, McpService};
+use ottam_mcp::{McpNotice, McpNoticeSink, McpService};
 use ottam_protocol::{
     McpAddParams, McpCancelSignInParams, McpCancelSignInResult, McpImportCandidatesParams,
     McpListParams, McpListResult, McpRemoveParams, McpRemoveResult, McpServerResult,
@@ -138,7 +138,7 @@ pub(super) async fn handle_mcp_request(
         }
         other => return error_response(id, -32601, format!("unknown method {other}")),
     };
-    result.unwrap_or_else(|error| core_error_response(id, -32000, error))
+    result.unwrap_or_else(|error| core_error_response(id, -32000, error.into()))
 }
 
 #[cfg(test)]

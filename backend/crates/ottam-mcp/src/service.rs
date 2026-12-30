@@ -9,27 +9,26 @@ use super::computer::{
     COMPUTER_ROUTE,
 };
 use super::config::McpServers;
-use super::ottam::{OttamEndpoint, OTTAM_ROUTE};
 use super::entries;
 use super::import;
 use super::managed::ManagedEndpoint;
 use super::oauth::{Finished, SignIns, StoredOAuth};
+use super::ottam::{OttamEndpoint, OTTAM_ROUTE};
 use super::proxy::{McpSessions, WeakRoutes};
 use super::runtime::{McpNotice, McpRuntime};
 use super::tokens::{GrantRequest, McpGrant, TokenScope};
 use super::upstream::McpWorkspace;
+use crate::error::{McpError, McpErrorKind};
+use futures::future::BoxFuture;
 use ottam_agent::{
     AgentId, HarnessAdapter, HarnessPermissionBroker, HomeLayout, McpConnections, McpServerEntry,
 };
-use crate::core_error::CoreError;
 use ottam_orchestration::Orchestrator;
 use ottam_protocol::{
     ConversationID, McpImportCandidatesResult, McpImportSource, McpServerConfig, McpServerID,
-    McpServerState, McpServerStatus, McpServerSummary, McpServerTransport,
-    McpSignInFinishedParams, McpSignInOutcome,
-    McpSignInResult, WorkspaceID,
+    McpServerState, McpServerStatus, McpServerSummary, McpServerTransport, McpSignInFinishedParams,
+    McpSignInOutcome, McpSignInResult, WorkspaceID,
 };
-use futures::future::BoxFuture;
 use rmcp::model::{ElicitRequestParams, ElicitResult};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -40,7 +39,7 @@ use std::time::Duration;
 const PROBE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
-pub(crate) struct McpService {
+pub struct McpService {
     servers: McpServers,
     runtime: McpRuntime,
     sign_ins: Arc<SignIns>,
@@ -62,20 +61,20 @@ struct ProxyLink {
 }
 
 /// The session a run is about to open or restore.
-pub(crate) struct SessionGrant<'a> {
-    pub(crate) adapter: &'a Arc<dyn HarnessAdapter>,
-    pub(crate) workspace_id: WorkspaceID,
-    pub(crate) conversation_id: ConversationID,
-    pub(crate) agent_id: AgentId,
+pub struct SessionGrant<'a> {
+    pub adapter: &'a Arc<dyn HarnessAdapter>,
+    pub workspace_id: WorkspaceID,
+    pub conversation_id: ConversationID,
+    pub agent_id: AgentId,
     /// The session's working directory, where an existing setup's
     /// project-scoped servers are looked up.
-    pub(crate) cwd: &'a Path,
+    pub cwd: &'a Path,
 }
 
 impl McpService {
     /// Sign-ins return to `redirect_port` on loopback; `0` picks a free
     /// port for each, for tests.
-    pub(crate) fn new(servers: McpServers, runtime: McpRuntime, redirect_port: u16) -> Self {
+    pub fn new(servers: McpServers, runtime: McpRuntime, redirect_port: u16) -> Self {
         Self {
             servers,
             runtime,
@@ -84,13 +83,13 @@ impl McpService {
         }
     }
 
-    pub(crate) fn runtime(&self) -> &McpRuntime {
+    pub fn runtime(&self) -> &McpRuntime {
         &self.runtime
     }
 
     /// Stop any sign-in waiting and every connection; returns once every
     /// local process has been reaped.
-    pub(crate) async fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         self.sign_ins.shutdown().await;
         if let Some(computer) = self.proxy.get().and_then(|proxy| proxy.computer.get()) {
             computer.shutdown().await;
@@ -98,18 +97,18 @@ impl McpService {
         self.runtime.shutdown().await;
     }
 
-    pub(crate) fn redirect_uri(&self) -> String {
+    pub fn redirect_uri(&self) -> String {
         self.sign_ins.redirect_uri()
     }
 
     /// Serve every configured server on the proxy, putting their questions
     /// to `broker`. Without this, servers are configured but unreachable,
     /// and sessions are granted none.
-    pub(crate) async fn attach_proxy(
+    pub async fn attach_proxy(
         &self,
         sessions: McpSessions,
         broker: Arc<dyn HarnessPermissionBroker>,
-    ) -> Result<(), CoreError> {
+    ) -> Result<(), McpError> {
         let events: Arc<dyn UpstreamEvents> = Arc::new(ProxyEvents {
             routes: sessions.routes().downgrade(),
             broker,
@@ -129,7 +128,7 @@ impl McpService {
 
     /// Serve Ottam's own tools on the reserved path, and give every
     /// session opened from now on its entry. Needs [`Self::attach_proxy`].
-    pub(crate) fn serve_ottam(&self, tools: Arc<dyn Orchestrator>) {
+    pub fn serve_ottam(&self, tools: Arc<dyn Orchestrator>) {
         if let Some(proxy) = self.proxy.get() {
             proxy
                 .sessions
@@ -148,7 +147,7 @@ impl McpService {
     /// that changes. `on_grant_failure` runs when a call's result shows a
     /// missing macOS grant, and `consent` admits each call's target apps.
     /// Needs [`Self::attach_proxy`].
-    pub(crate) async fn serve_computer(
+    pub async fn serve_computer(
         &self,
         routes: tokio::sync::watch::Receiver<ComputerRoute>,
         driver: PathBuf,
@@ -163,7 +162,7 @@ impl McpService {
 
     /// [`Self::serve_computer`] with no consent gate, for fixture tools.
     #[cfg(test)]
-    pub(crate) async fn serve_computer_ungated(
+    pub async fn serve_computer_ungated(
         &self,
         routes: tokio::sync::watch::Receiver<ComputerRoute>,
         driver: PathBuf,
@@ -225,7 +224,7 @@ impl McpService {
     }
 
     #[cfg(test)]
-    pub(crate) fn computer_socket(&self) -> Option<PathBuf> {
+    pub fn computer_socket(&self) -> Option<PathBuf> {
         self.proxy.get()?.computer.get()?.socket()
     }
 
@@ -281,7 +280,7 @@ impl McpService {
     /// existing setup already runs itself. The token holds a lease on each
     /// server, starting a local server's process for the workspace. `None`
     /// when there are none.
-    pub(crate) async fn grant(
+    pub async fn grant(
         &self,
         session: SessionGrant<'_>,
     ) -> Option<(McpGrant, Vec<McpServerEntry>)> {
@@ -290,7 +289,7 @@ impl McpService {
             Ok(servers) => servers,
             Err(error) => {
                 tracing::warn!(
-                    kind = error.kind,
+                    kind = ?error.kind,
                     "MCP servers could not be read for a session"
                 );
                 return None;
@@ -371,7 +370,7 @@ impl McpService {
                 }
                 Err(error) => {
                     tracing::warn!(
-                        kind = error.kind,
+                        kind = ?error.kind,
                         "an MCP server could not be given to a session"
                     );
                 }
@@ -397,24 +396,24 @@ impl McpService {
 
     /// The servers an import source defines, for approval before any is
     /// added. Reads files and the login shell, so it runs off the runtime.
-    pub(crate) async fn import_candidates(
+    pub async fn import_candidates(
         &self,
         source: McpImportSource,
-    ) -> Result<McpImportCandidatesResult, CoreError> {
+    ) -> Result<McpImportCandidatesResult, McpError> {
         let configured = self.servers.list().await?;
         tokio::task::spawn_blocking(move || import::candidates(&source, &configured))
             .await
-            .map_err(|_| CoreError::new("mcpImportUnavailable", "the import stopped"))?
+            .map_err(|_| McpError::new(McpErrorKind::ImportUnavailable, "the import stopped"))?
     }
 
     /// Revoke the tokens a deleted conversation's sessions hold.
-    pub(crate) fn revoke_conversation(&self, conversation_id: &ConversationID) {
+    pub fn revoke_conversation(&self, conversation_id: &ConversationID) {
         if let Some(proxy) = self.proxy.get() {
             proxy.sessions.tokens().revoke_conversation(conversation_id);
         }
     }
 
-    pub(crate) async fn list(&self) -> Result<Vec<McpServerSummary>, CoreError> {
+    pub async fn list(&self) -> Result<Vec<McpServerSummary>, McpError> {
         let servers = self.servers.list().await?;
         let mut summaries = Vec::with_capacity(servers.len());
         for server in servers {
@@ -426,7 +425,7 @@ impl McpService {
     /// Adds a server. A remote one is tried at once, so one that needs a
     /// sign-in comes back signed out, ready to sign in, unless it is slow to
     /// answer: then `mcp.serverStateChanged` says so.
-    pub(crate) async fn add(&self, config: McpServerConfig) -> Result<McpServerSummary, CoreError> {
+    pub async fn add(&self, config: McpServerConfig) -> Result<McpServerSummary, McpError> {
         let server = self.servers.add(config).await?;
         self.sync_routes().await?;
         self.runtime.notify(McpNotice::ServersChanged);
@@ -436,11 +435,11 @@ impl McpService {
         Ok(self.with_state(server).await)
     }
 
-    pub(crate) async fn update(
+    pub async fn update(
         &self,
         server_id: &McpServerID,
         config: McpServerConfig,
-    ) -> Result<McpServerSummary, CoreError> {
+    ) -> Result<McpServerSummary, McpError> {
         let local = matches!(config.transport, McpServerTransport::Stdio { .. });
         let previous = self.server(server_id).await?;
         let server = self.servers.update(server_id, config).await?;
@@ -463,7 +462,7 @@ impl McpService {
         Ok(self.with_state(server).await)
     }
 
-    pub(crate) async fn remove(&self, server_id: &McpServerID) -> Result<(), CoreError> {
+    pub async fn remove(&self, server_id: &McpServerID) -> Result<(), McpError> {
         self.servers.remove(server_id).await?;
         self.forget_sign_in(server_id).await;
         self.runtime.stop_server(server_id).await;
@@ -472,12 +471,12 @@ impl McpService {
         Ok(())
     }
 
-    pub(crate) async fn set_workspace_enabled(
+    pub async fn set_workspace_enabled(
         &self,
         server_id: &McpServerID,
         workspace_id: &WorkspaceID,
         enabled: bool,
-    ) -> Result<McpServerSummary, CoreError> {
+    ) -> Result<McpServerSummary, McpError> {
         let server = self
             .servers
             .set_workspace_enabled(server_id, workspace_id, enabled)
@@ -489,11 +488,11 @@ impl McpService {
     /// Start signing in to a remote server. The browser's return finishes
     /// it, reported as `mcp.signInFinished`; a success starts the server's
     /// connections again with the new tokens.
-    pub(crate) async fn sign_in(
+    pub async fn sign_in(
         &self,
         server_id: &McpServerID,
         client_id: Option<String>,
-    ) -> Result<McpSignInResult, CoreError> {
+    ) -> Result<McpSignInResult, McpError> {
         let server = self.server(server_id).await?;
         let url = remote_url(&server.config)
             .ok_or_else(not_remote)?
@@ -527,16 +526,13 @@ impl McpService {
         })
     }
 
-    pub(crate) async fn cancel_sign_in(&self, server_id: &McpServerID) {
+    pub async fn cancel_sign_in(&self, server_id: &McpServerID) {
         self.sign_ins.cancel(server_id).await;
     }
 
     /// Forget a remote server's tokens; it stays signed out until the next
     /// sign-in.
-    pub(crate) async fn sign_out(
-        &self,
-        server_id: &McpServerID,
-    ) -> Result<McpServerSummary, CoreError> {
+    pub async fn sign_out(&self, server_id: &McpServerID) -> Result<McpServerSummary, McpError> {
         let server = self.server(server_id).await?;
         remote_url(&server.config).ok_or_else(not_remote)?;
         self.sign_ins.cancel(server_id).await;
@@ -554,13 +550,13 @@ impl McpService {
         let _ = tokio::time::timeout(PROBE_WAIT, probe).await;
     }
 
-    async fn server(&self, server_id: &McpServerID) -> Result<McpServerSummary, CoreError> {
+    async fn server(&self, server_id: &McpServerID) -> Result<McpServerSummary, McpError> {
         self.servers
             .list()
             .await?
             .into_iter()
             .find(|server| &server.server_id == server_id)
-            .ok_or_else(|| CoreError::new("mcpServerNotFound", "No MCP server has this id"))
+            .ok_or_else(|| McpError::new(McpErrorKind::ServerNotFound, "No MCP server has this id"))
     }
 
     fn oauth(&self, server_id: &McpServerID) -> StoredOAuth {
@@ -572,7 +568,7 @@ impl McpService {
     async fn forget_sign_in(&self, server_id: &McpServerID) {
         self.sign_ins.cancel(server_id).await;
         if let Err(error) = self.oauth(server_id).forget().await {
-            tracing::warn!(kind = error.kind, "an MCP server's tokens were not removed");
+            tracing::warn!(kind = ?error.kind, "an MCP server's tokens were not removed");
         }
         self.runtime.forget_sign_in(server_id);
     }
@@ -598,7 +594,7 @@ impl McpService {
 
     /// One path per configured server, named for it. A renamed server's old
     /// path goes; sessions given it see 404 until they reload.
-    async fn sync_routes(&self) -> Result<(), CoreError> {
+    async fn sync_routes(&self) -> Result<(), McpError> {
         let Some(proxy) = self.proxy.get() else {
             return Ok(());
         };
@@ -648,9 +644,9 @@ fn remote_url(config: &McpServerConfig) -> Option<&str> {
     }
 }
 
-fn not_remote() -> CoreError {
-    CoreError::new(
-        "mcpServerNotRemote",
+fn not_remote() -> McpError {
+    McpError::new(
+        McpErrorKind::ServerNotRemote,
         "Only remote servers sign in; a local server's credentials go in its environment",
     )
 }

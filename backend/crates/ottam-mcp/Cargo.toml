@@ -1,0 +1,69 @@
+[package]
+name = "ottam-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Keeps the test seams in an optimized build (see `build.rs`); debug builds
+# always have them. Core's `test-seams` feature turns this on; a release
+# bundle never does.
+test-seams = []
+# Callers and secret stores for Core's unit tests. Only dev-dependencies
+# enable it; a release core never links it.
+test-support = []
+
+[dependencies]
+async-trait = "0.1"
+# The proxy's HTTP routing: one rmcp service per `/mcp/<server>` path on the
+# loopback listener. Only HTTP/1 on Tokio; agents connect over loopback.
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures = "0.3"
+getrandom = "0.2"
+libc = "0.2"
+ottam-agent = { path = "../ottam-agent" }
+ottam-orchestration = { path = "../ottam-orchestration" }
+ottam-protocol = { path = "../ottam-protocol" }
+ottam-storage = { path = "../ottam-storage" }
+# The reqwest rmcp's client backend uses, named so the client its OAuth wraps
+# can be built here. It also parses server URLs.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+# Pinned exactly: this is the MCP server every agent session reaches over
+# Streamable HTTP, and the client of every configured upstream server: local
+# processes over their stdio (spawned here in their own process group) and
+# remote ones over Streamable HTTP. The HTTP client is rmcp's reqwest 0.13
+# backend on native-tls, beside the agent runtime's own reqwest 0.12; `auth`
+# signs in to remote servers with OAuth.
+rmcp = { version = "=3.7.0", default-features = false, features = [
+    "auth",
+    "client",
+    "reqwest-native-tls",
+    "server",
+    "transport-streamable-http-client-reqwest",
+    "transport-streamable-http-server",
+] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# The SSE event type rmcp's HTTP client trait names, for the wrapper of it.
+sse-stream = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "net", "process"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tower-service = "0.3"
+tracing = "0.1"
+uuid = { version = "=1.26.0", features = ["v7"] }
+
+# Server secrets and OAuth tokens go in the login Keychain. Already in the
+# lock file through native-tls; other platforms keep them in memory.
+[target.'cfg(target_os = "macos")'.dependencies]
+# Reads the bundle id of the app a computer-use call targets. Already in the
+# lock file through security-framework.
+core-foundation = "0.10"
+security-framework = "3"
+
+[dev-dependencies]
+ottam-agent = { path = "../ottam-agent", features = ["test-support"] }
+ottam-storage = { path = "../ottam-storage", features = ["test-support"] }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tempfile = "3"

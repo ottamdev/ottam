@@ -291,7 +291,7 @@ impl AgentRuntimeBridge {
 
     /// Give every session the run coordinator opens from now on the servers
     /// on for its workspace.
-    pub(super) fn install_mcp(&self, service: crate::mcp::McpService) {
+    pub(super) fn install_mcp(&self, service: ottam_mcp::McpService) {
         self.conversation.install_mcp(service);
     }
 

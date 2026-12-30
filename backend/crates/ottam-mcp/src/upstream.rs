@@ -382,7 +382,7 @@ async fn connect_remote(
         custom_headers.insert(name, value);
     }
     let config = StreamableHttpClientTransportConfig::with_uri(url).custom_headers(custom_headers);
-    let http = reqwest013::Client::builder()
+    let http = reqwest::Client::builder()
         .pool_max_idle_per_host(0)
         .redirect(same_origin_redirects())
         .build()
@@ -452,11 +452,11 @@ async fn serve_remote<C: StreamableHttpClient>(
 
 /// Same-origin 307 and 308 redirects only: they keep the method and body,
 /// and the session id and headers never reach another host.
-fn same_origin_redirects() -> reqwest013::redirect::Policy {
-    reqwest013::redirect::Policy::custom(|attempt| {
+fn same_origin_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
         let preserves_body = matches!(
             attempt.status(),
-            reqwest013::StatusCode::TEMPORARY_REDIRECT | reqwest013::StatusCode::PERMANENT_REDIRECT
+            reqwest::StatusCode::TEMPORARY_REDIRECT | reqwest::StatusCode::PERMANENT_REDIRECT
         );
         let same_origin = attempt
             .previous()

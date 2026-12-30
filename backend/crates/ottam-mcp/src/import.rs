@@ -7,8 +7,8 @@
 //! that sign-in.
 
 use super::config::validate;
+use crate::error::{McpError, McpErrorKind};
 use ottam_agent::{detect_existing_setup, read_config, HomeLayout, MAX_CONFIG_BYTES};
-use crate::core_error::CoreError;
 use ottam_protocol::{
     McpConfigValue, McpImportCandidate, McpImportCandidatesResult, McpImportSkipped,
     McpImportSource, McpServerConfig, McpServerSummary, McpServerTransport,
@@ -33,7 +33,7 @@ enum Shape {
 pub(crate) fn candidates(
     source: &McpImportSource,
     configured: &[McpServerSummary],
-) -> Result<McpImportCandidatesResult, CoreError> {
+) -> Result<McpImportCandidatesResult, McpError> {
     let (path, shape) = match source {
         McpImportSource::Setup { harness_id } => setup_file(harness_id)?,
         McpImportSource::File { path } => (mcp_json(Path::new(path))?, Shape::Claude),
@@ -41,15 +41,15 @@ pub(crate) fn candidates(
     read(&path, shape, configured)
 }
 
-fn setup_file(harness: &str) -> Result<(PathBuf, Shape), CoreError> {
+fn setup_file(harness: &str) -> Result<(PathBuf, Shape), McpError> {
     if !matches!(harness, "claude" | "codex") {
-        return Err(CoreError::new(
-            "invalidParams",
+        return Err(McpError::new(
+            McpErrorKind::ImportUnsupported,
             "Import reads Claude Code and Codex setups",
         ));
     }
     let detected = detect_existing_setup(harness)
-        .map_err(|error| CoreError::new("mcpImportUnavailable", error.message))?;
+        .map_err(|error| McpError::new(McpErrorKind::ImportUnavailable, error.message))?;
     let HomeLayout::Existing { path, environment } = detected.layout else {
         return Err(unreadable("The setup has no home to read"));
     };
@@ -69,7 +69,7 @@ fn setup_path(
     setup_home: PathBuf,
     environment: &BTreeMap<String, Option<String>>,
     home: Option<PathBuf>,
-) -> Result<(PathBuf, Shape), CoreError> {
+) -> Result<(PathBuf, Shape), McpError> {
     if harness == "codex" {
         return Ok((setup_home.join("config.toml"), Shape::Codex));
     }
@@ -84,7 +84,7 @@ fn setup_path(
 }
 
 /// `path` itself, or the `.mcp.json` in it.
-fn mcp_json(path: &Path) -> Result<PathBuf, CoreError> {
+fn mcp_json(path: &Path) -> Result<PathBuf, McpError> {
     let file = if path.is_dir() {
         path.join(".mcp.json")
     } else {
@@ -112,7 +112,7 @@ fn read(
     path: &Path,
     shape: Shape,
     configured: &[McpServerSummary],
-) -> Result<McpImportCandidatesResult, CoreError> {
+) -> Result<McpImportCandidatesResult, McpError> {
     let config = read_config(path.to_path_buf(), shape == Shape::Codex)
         .ok_or_else(|| unreadable(unreadable_reason(path, shape)))?;
     let key = match shape {
@@ -525,8 +525,8 @@ fn unexpanded(transport: &McpServerTransport) -> Vec<String> {
         .collect()
 }
 
-fn unreadable(message: impl Into<String>) -> CoreError {
-    CoreError::new("mcpImportUnreadable", message).recoverable(true)
+fn unreadable(message: impl Into<String>) -> McpError {
+    McpError::new(McpErrorKind::ImportUnreadable, message).recoverable(true)
 }
 
 #[cfg(test)]

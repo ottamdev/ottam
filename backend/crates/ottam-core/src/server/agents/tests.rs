@@ -11237,10 +11237,7 @@ async fn a_childs_message_wakes_its_parent_without_waiting_for_the_others() {
         .message_parent(harness.caller(), "Hi".into())
         .await
         .expect_err("a top-level conversation has no parent");
-    assert_eq!(
-        refused.kind,
-        ottam_orchestration::RefusalKind::NotDelegated
-    );
+    assert_eq!(refused.kind, ottam_orchestration::RefusalKind::NotDelegated);
     harness.bridge.shutdown().await;
 }
 
@@ -11593,29 +11590,19 @@ async fn a_shared_tokens_call_delegates_in_its_turn_and_after_it_settles() {
     let session = turn_caller.session_id.clone().expect("a session");
     let other = harness.env.create_conversation("Another chat").await;
     let workspace_id = harness.env.workspace_id.clone();
-    let shared = crate::mcp::McpCaller {
-        workspace_id: workspace_id.clone(),
-        conversation_id: other.conversation_id.clone(),
-        agent_id: AgentId("codex".into()),
-        generation: 1,
-        session_id: None,
-        shared: true,
-        sessions: vec![
-            crate::mcp::BoundSession {
-                session_id: HarnessSessionId::new("other-session"),
-                conversation_id: other.conversation_id.clone(),
-                workspace_id: workspace_id.clone(),
-            },
-            crate::mcp::BoundSession {
-                session_id: session.clone(),
-                conversation_id: parent.clone(),
-                workspace_id,
-            },
+    let shared = ottam_mcp::test_support::shared_caller(
+        workspace_id,
+        AgentId("codex".into()),
+        vec![
+            (
+                HarnessSessionId::new("other-session"),
+                other.conversation_id.clone(),
+            ),
+            (session.clone(), parent.clone()),
         ],
-        servers: Vec::new(),
-    };
+    );
     let meta = serde_json::json!({ "ai.opencode/sessionID": session.0 });
-    let attributed = || crate::mcp::agent_caller(&shared.clone().attributed(meta.as_object()));
+    let attributed = || ottam_mcp::test_support::ottam_caller(&shared, meta.as_object());
     assert_eq!(attributed().conversation_id, parent);
     let request = |prompt: &str| {
         DelegateArgs {

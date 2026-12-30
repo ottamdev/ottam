@@ -4,22 +4,22 @@
 //! that forgets everything at exit. Calls block, so callers run them off the
 //! runtime.
 
-use crate::core_error::CoreError;
+use crate::error::McpError;
 #[cfg(any(test_seams, not(target_os = "macos")))]
 use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(any(test_seams, not(target_os = "macos")))]
 use std::sync::Mutex;
 
-pub(crate) trait SecretStore: Send + Sync + 'static {
-    fn get(&self, account: &str) -> Result<Option<String>, CoreError>;
-    fn set(&self, account: &str, value: &str) -> Result<(), CoreError>;
+pub trait SecretStore: Send + Sync + 'static {
+    fn get(&self, account: &str) -> Result<Option<String>, McpError>;
+    fn set(&self, account: &str, value: &str) -> Result<(), McpError>;
     /// Succeeds when nothing is stored under `account`.
-    fn delete(&self, account: &str) -> Result<(), CoreError>;
+    fn delete(&self, account: &str) -> Result<(), McpError>;
 }
 
 /// The Keychain on macOS unless a test build's environment asks for memory.
-pub(crate) fn default_secret_store() -> Arc<dyn SecretStore> {
+pub fn default_secret_store() -> Arc<dyn SecretStore> {
     #[cfg(test_seams)]
     if std::env::var("OTTAM_SECRET_STORE").as_deref() == Ok("memory") {
         return Arc::new(MemorySecretStore::default());
@@ -40,7 +40,7 @@ fn platform_secret_store() -> Arc<dyn SecretStore> {
 
 #[cfg(any(test_seams, not(target_os = "macos")))]
 #[derive(Default)]
-pub(crate) struct MemorySecretStore {
+pub struct MemorySecretStore {
     values: Mutex<HashMap<String, String>>,
 }
 
@@ -55,16 +55,16 @@ impl MemorySecretStore {
 
 #[cfg(any(test_seams, not(target_os = "macos")))]
 impl SecretStore for MemorySecretStore {
-    fn get(&self, account: &str) -> Result<Option<String>, CoreError> {
+    fn get(&self, account: &str) -> Result<Option<String>, McpError> {
         Ok(self.lock().get(account).cloned())
     }
 
-    fn set(&self, account: &str, value: &str) -> Result<(), CoreError> {
+    fn set(&self, account: &str, value: &str) -> Result<(), McpError> {
         self.lock().insert(account.to_owned(), value.to_owned());
         Ok(())
     }
 
-    fn delete(&self, account: &str) -> Result<(), CoreError> {
+    fn delete(&self, account: &str) -> Result<(), McpError> {
         self.lock().remove(account);
         Ok(())
     }
@@ -73,7 +73,7 @@ impl SecretStore for MemorySecretStore {
 #[cfg(target_os = "macos")]
 mod keychain {
     use super::SecretStore;
-    use crate::core_error::CoreError;
+    use crate::error::{McpError, McpErrorKind};
     use security_framework::passwords::{
         delete_generic_password, get_generic_password, set_generic_password,
     };
@@ -85,31 +85,34 @@ mod keychain {
     /// Generic passwords under one service, one account per secret.
     pub(super) struct KeychainSecretStore;
 
-    fn unavailable(error: security_framework::base::Error) -> CoreError {
+    fn unavailable(error: security_framework::base::Error) -> McpError {
         tracing::warn!(code = error.code(), "Keychain request failed");
-        CoreError::new(
-            "secretStoreUnavailable",
+        McpError::new(
+            McpErrorKind::SecretStoreUnavailable,
             format!("The Keychain refused the request ({})", error.code()),
         )
         .recoverable(true)
     }
 
     impl SecretStore for KeychainSecretStore {
-        fn get(&self, account: &str) -> Result<Option<String>, CoreError> {
+        fn get(&self, account: &str) -> Result<Option<String>, McpError> {
             match get_generic_password(SERVICE, account) {
                 Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
-                    CoreError::new("secretStoreUnavailable", "a stored secret is not text")
+                    McpError::new(
+                        McpErrorKind::SecretStoreUnavailable,
+                        "a stored secret is not text",
+                    )
                 }),
                 Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
                 Err(error) => Err(unavailable(error)),
             }
         }
 
-        fn set(&self, account: &str, value: &str) -> Result<(), CoreError> {
+        fn set(&self, account: &str, value: &str) -> Result<(), McpError> {
             set_generic_password(SERVICE, account, value.as_bytes()).map_err(unavailable)
         }
 
-        fn delete(&self, account: &str) -> Result<(), CoreError> {
+        fn delete(&self, account: &str) -> Result<(), McpError> {
             match delete_generic_password(SERVICE, account) {
                 Ok(()) => Ok(()),
                 Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
@@ -124,7 +127,7 @@ mod keychain {
     fn the_service_and_a_refusal_never_change() {
         assert_eq!(SERVICE, "dev.ottam.Ottam.mcp");
         let error = unavailable(security_framework::base::Error::from_code(-25308));
-        assert_eq!(error.kind, "secretStoreUnavailable");
+        assert_eq!(error.kind, McpErrorKind::SecretStoreUnavailable);
         assert_eq!(error.message, "The Keychain refused the request (-25308)");
         assert!(error.recoverable);
     }

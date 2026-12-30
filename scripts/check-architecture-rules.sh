@@ -81,6 +81,16 @@ reject "the ACP SDK in Core" 'agent[-_]client[-_]protocol' \
 reject "an orchestration dependency on Core, storage, ACP, or MCP" \
   "$DEPENDENCY(ottam-(core|storage|acp|mcp)|agent-client-protocol|rmcp|diesel)" \
   backend/crates/ottam-orchestration/Cargo.toml
+# MCP carries tool calls: Core hands it storage, the toolchain and the
+# orchestrator, and it never reaches back into Core, a harness or SQL.
+reject "an MCP dependency on Core, ACP, or Diesel" \
+  "$DEPENDENCY(ottam-(core|acp)|agent-client-protocol|diesel)" \
+  backend/crates/ottam-mcp/Cargo.toml
+# Only ottam-mcp speaks MCP, and only its validated tokens name an agent
+# caller.
+reject "an MCP SDK dependency in Core" "${DEPENDENCY}rmcp" "$CORE/Cargo.toml"
+reject "an agent caller built outside the MCP proxy" 'for_validated_session' \
+  "$CORE/src" --include='*.rs' --exclude='tests.rs' --exclude-dir='tests'
 # One Core process serves every window; only the app runtime builds its client.
 reject "Core client construction outside OttamAppRuntime" \
   'OttamCoreProcessClient[[:space:]]*\(' app/Sources/OttamApp \

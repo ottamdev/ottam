@@ -520,7 +520,7 @@ fn wire_log_records_payloads_only_when_opted_in() {
         ("OTTAM_ACP_WIRE_LOG".to_string(), "1".to_string()),
         (
             "OTTAM_LOG".to_string(),
-            "ottam_core=info,ottam_git=info,ottam_storage=info,ottam_agent=info,ottam_acp=info,acp.agent.wire=trace,warn"
+            "ottam_core=info,ottam_git=info,ottam_storage=info,ottam_agent=info,ottam_acp=info,ottam_mcp=info,acp.agent.wire=trace,warn"
                 .to_string(),
         ),
     ]);
