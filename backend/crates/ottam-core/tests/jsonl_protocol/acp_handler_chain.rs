@@ -130,7 +130,7 @@ fn async_task_lifecycle_crosses_the_sdk_chain_and_survives_a_restart() {
 
         // Each tool's background task, state by state as the transcript
         // revised it: the frames crossed the live chain in order. Which
-        // frames decode, progress included, is pinned in `agent/acp/tests.rs`.
+        // frames decode, progress included, is pinned in `ottam-acp/src/tests.rs`.
         let mut states: Vec<(String, Vec<String>)> = Vec::new();
         for item in seen
             .iter()
@@ -520,7 +520,8 @@ fn wire_log_records_payloads_only_when_opted_in() {
         ("OTTAM_ACP_WIRE_LOG".to_string(), "1".to_string()),
         (
             "OTTAM_LOG".to_string(),
-            "ottam_core=info,acp.agent.wire=trace,warn".to_string(),
+            "ottam_core=info,ottam_git=info,ottam_storage=info,ottam_agent=info,ottam_acp=info,ottam_mcp=info,acp.agent.wire=trace,warn"
+                .to_string(),
         ),
     ]);
     let home = TempDir::new().expect("OTTAM_HOME");

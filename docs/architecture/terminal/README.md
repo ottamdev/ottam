@@ -9,6 +9,14 @@ Ghostty renders terminal surfaces. Rust `ottam-core` owns PTYs,
 process-lifetime terminal identity, in-memory scrollback, replay, and protocol
 output. Swift and Ghostty own the visible surface only.
 
+Within Core's process, PTY sessions, input, the live delivery queue,
+scrollback and replay live in the `ottam-terminal` library (decided
+2026-12-28), so PTY behavior builds and tests without the rest of Core.
+Core keeps JSONL routing, request handling and sign-in terminals, and
+translates `TerminalError` into the error kinds clients match on. The library
+depends on no Core, storage, agent, ACP or MCP crate
+(`scripts/check-architecture-rules.sh`).
+
 ## Bundled Resources And Licensing
 
 `scripts/build-app.sh` copies Ghostty runtime resources from the pinned
@@ -134,6 +142,25 @@ Live output drops must not kill the PTY. When delivery degrades, core reports
 `deliveryState`, dropped counts and `replaySuggested`; Swift treats degraded
 delivery and sequence gaps as replay boundaries instead of feeding
 discontinuous bytes into Ghostty.
+
+The read loop reaches a client only through the `TerminalEvents` interface
+Core implements (`backend/crates/ottam-terminal/src/events.rs`). Its calls
+run on the read loop, so they never panic and never wait on I/O or on the
+client; they take only brief internal locks. A slow client costs live output,
+not PTY reads. A session's output is reported before its exit, and Core's
+writer flushes that session's surviving queued output and drop marker before
+writing `terminal.exited`. Output another session's burst evicted first is
+not waited for; the client recovers it through replay. Only the primary
+connection receives terminal output; attached connections get the exit
+broadcast alone.
+
+Shutdown signals every session, then closes the event gate, which is the
+cutoff: an exit reported after it is suppressed, and Core releases its
+outbound sink, keeping only the live queue. A shell that exits before the
+cutoff may still report its exit, and an exit Core already queued can still
+flush. A read task whose child ignores the hangup
+outlives the bounded drain and still holds the events, so it must not hold
+anything that keeps Core's transport open.
 
 ## Replay And Resync
 

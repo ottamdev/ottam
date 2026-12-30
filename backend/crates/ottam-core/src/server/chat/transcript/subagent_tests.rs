@@ -2,13 +2,14 @@ use super::tests::fixture;
 use super::*;
 use serde_json::json;
 
-const RECORDING: &str = include_str!("../../../agent/fixtures/claude-subagents-0.85.1.json");
+const RECORDING: &str =
+    include_str!("../../../../../ottam-acp/fixtures/claude-subagents-0.85.1.json");
 const OUTER: &str = "toolu_01B7bGspZr9HB4ctXRrxemcW";
 const FAILED: &str = "toolu_018oDuABh8ft9pADCzi9jv5H";
 const NESTED: &str = "toolu_01SvuHrKZ1tbgaM9bUsFEoMT";
 const SYNC: &str = "toolu_01BGNedJuiMVrGUsmRegzkKY";
 
-/// Feeds a recorded turn as the runner does: the SDK's typed decode, then
+/// Feeds a recorded turn as the runner does: the ACP adapter's decode, then
 /// session-stamped chunks.
 async fn replay(
     chat: &ChatService,
@@ -16,35 +17,34 @@ async fn replay(
     run: &ConversationRunID,
     turn: &str,
 ) {
-    use agent_client_protocol::v1::schema::{ContentBlock, SessionNotification, SessionUpdate};
+    use ottam_acp::test_support::decode_session_update;
+    use ottam_agent::HarnessUpdateKind;
     let recording: Value = serde_json::from_str(RECORDING).unwrap();
     for message in recording[turn].as_array().unwrap() {
         if message["method"] != "session/update" {
             continue;
         }
-        let notification: SessionNotification =
-            serde_json::from_value(message["params"].clone()).unwrap();
-        let update = match notification.update {
-            SessionUpdate::ToolCall(call) => AgentUpdate::ToolCall {
-                payload: serde_json::to_value(call).unwrap(),
+        let Some((_, update)) = decode_session_update("recording", &message["params"]) else {
+            continue;
+        };
+        let update = match update {
+            HarnessUpdateKind::ToolCall(payload) => AgentUpdate::ToolCall { payload },
+            HarnessUpdateKind::ToolCallUpdate(payload) => AgentUpdate::ToolCallUpdate { payload },
+            HarnessUpdateKind::AgentMessageChunk(text, message_id)
+            | HarnessUpdateKind::RichMessageChunk {
+                text,
+                message_id,
+                reasoning: false,
+                ..
+            } => AgentUpdate::RichMessageChunk {
+                text,
+                message_id,
+                reasoning: false,
+                metadata: TranscriptAdapterMetadata {
+                    session_id: Some("claude:session".into()),
+                    ..Default::default()
+                },
             },
-            SessionUpdate::ToolCallUpdate(update) => AgentUpdate::ToolCallUpdate {
-                payload: serde_json::to_value(update).unwrap(),
-            },
-            SessionUpdate::AgentMessageChunk(chunk) => {
-                let ContentBlock::Text(text) = chunk.content else {
-                    continue;
-                };
-                AgentUpdate::RichMessageChunk {
-                    text: text.text,
-                    message_id: chunk.message_id.map(|id| id.0.to_string()),
-                    reasoning: false,
-                    metadata: TranscriptAdapterMetadata {
-                        session_id: Some("claude:session".into()),
-                        ..Default::default()
-                    },
-                }
-            }
             _ => continue,
         };
         chat.record_transcript_update(conversation, run, update)
@@ -498,8 +498,8 @@ async fn native_subagent_outlives_its_run() {
 /// The user's next turn: a message and the run that delivers it.
 async fn next_run(chat: &ChatService, conversation: &ConversationID) -> ConversationRunID {
     use crate::server::chat::ids::{parse_conversation_id, parse_workspace_id};
-    use crate::storage::models::{RunSourceRole, WorkingRootKind};
-    use crate::storage::repositories::{
+    use ottam_storage::models::{RunSourceRole, WorkingRootKind};
+    use ottam_storage::repositories::{
         ConversationRepository, CreateRunParams, RunRepository, RunSourceSnapshot,
     };
     let workspace = parse_workspace_id(&chat.workspace_id).unwrap();

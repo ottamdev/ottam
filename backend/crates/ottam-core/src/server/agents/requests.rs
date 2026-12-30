@@ -2,7 +2,7 @@ use super::services::directory_size;
 use super::wire::{
     adapter_slug, harness_error_response, map_adapter_status, map_definition, map_harness,
 };
-use crate::agent::{pinned_adapter_package, AgentId};
+use ottam_agent::{pinned_adapter_package, AgentId};
 use crate::server::outbound::ConnectionId;
 use crate::server::request_params::{decode_params, InvalidParamsLog};
 use crate::server::responses::{core_error_response, error_response, success_response};
@@ -208,7 +208,7 @@ impl AgentServer {
                         let result = if let Some(operation) = &operation {
                             tokio::select! {
                                 biased;
-                                _ = operation.cancel.cancelled() => Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "adapter removal cancelled")),
+                                _ = operation.cancel.cancelled() => Err(ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::RequestCancelled, "adapter removal cancelled")),
                                 result = remove => result,
                             }
                         } else { remove.await };

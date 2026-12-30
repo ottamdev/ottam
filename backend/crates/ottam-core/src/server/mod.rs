@@ -1,9 +1,3 @@
-use crate::storage::models::{ProjectSource, WorkspaceId};
-use crate::storage::repositories::ProjectRepository;
-use crate::storage::Database;
-use crate::terminal::{
-    terminal_output_queue_max_bytes, TerminalEventSender, TerminalManager, TerminalOutputQueue,
-};
 use ottam_protocol::{
     CoreInstanceID, ProjectID, ProjectSourceID, ProtocolNotification, ProtocolRequest, RequestID,
     METHOD_CONVERSATION_CANCEL_RUN, METHOD_CONVERSATION_CREATE,
@@ -24,6 +18,10 @@ use ottam_protocol::{
     METHOD_WORKSPACE_CREATE, METHOD_WORKSPACE_GET, METHOD_WORKSPACE_LIST, METHOD_WORKSPACE_OPEN,
     METHOD_WORKSPACE_REMOVE_PROJECT, METHOD_WORKSPACE_RESTORE, METHOD_WORKSPACE_UPDATE,
 };
+use ottam_storage::models::{ProjectSource, WorkspaceId};
+use ottam_storage::repositories::ProjectRepository;
+use ottam_storage::Database;
+use ottam_terminal::{terminal_output_queue_max_bytes, TerminalManager, TerminalOutputQueue};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -46,7 +44,9 @@ mod named_agents;
 mod outbound;
 mod request_params;
 mod responses;
+mod runtime_store;
 mod storage_cache;
+mod terminal_events;
 mod text;
 mod transport;
 mod workspaces;
@@ -61,8 +61,6 @@ use responses::{
 };
 use transport::{reader_task, writer_task, InboundMessage, PeerClosableOutput};
 
-#[cfg(test)]
-pub(crate) use outbound::test_sink;
 pub(crate) use outbound::OutboundSink;
 
 /// Bound on inbound lines buffered between the reader task and the dispatcher.
@@ -95,32 +93,38 @@ pub fn serve_stdio() -> Result<(), ottam_protocol::CoreExitError> {
 }
 
 async fn serve_stdio_async() -> Result<(), ottam_protocol::CoreExitError> {
-    let database = tokio::task::spawn_blocking(Database::open_from_environment)
+    // The one place Core resolves its home; everything else is handed it.
+    let home = crate::home::ottam_home().map_err(|_| ottam_protocol::CoreExitError {
+        kind: crate::home::HomeUnset::KIND.into(),
+        message: crate::home::HomeUnset::MESSAGE.into(),
+        details: None,
+    })?;
+    let database = tokio::task::spawn_blocking(move || Database::open(home))
         .await
         .map_err(|error| {
             ottam_protocol::CoreExitError::server(format!(
                 "database startup task failed: {error}"
             ))
         })?
-        .map_err(crate::storage::StorageError::into_core_exit_error)?;
+        .map_err(crate::core_error::storage_exit_error)?;
     let primary_sources = database
         .run("project.preloadPrimarySources", |connection| {
             ProjectRepository::all_active_primary_sources(connection)
         })
         .await
-        .map_err(crate::storage::StorageError::into_core_exit_error)?;
+        .map_err(crate::core_error::storage_exit_error)?;
     // Startup recovery: runs left non-terminal by a previous core process fail
     // with a typed `coreRestarted` error, and inputs caught mid-send surface as
     // deliveryUnknown for the user to resolve. Never auto-retried.
     let recovered = database
         .run("conversation.recoverOnStartup", |connection| {
-            crate::storage::repositories::RunRepository::recover_on_startup(
+            ottam_storage::repositories::RunRepository::recover_on_startup(
                 connection,
                 chrono::Utc::now(),
             )
         })
         .await
-        .map_err(crate::storage::StorageError::into_core_exit_error)?;
+        .map_err(crate::core_error::storage_exit_error)?;
     if recovered.failed_runs > 0 || recovered.ambiguous_inputs > 0 {
         tracing::info!(
             failed_runs = recovered.failed_runs,
@@ -141,7 +145,7 @@ async fn serve_stdio_async() -> Result<(), ottam_protocol::CoreExitError> {
     tokio::spawn(async move {
         let workspaces = sweep_database
             .run("workspace.listForAttachmentSweep", |connection| {
-                crate::storage::repositories::WorkspaceRepository::list(connection, false)
+                ottam_storage::repositories::WorkspaceRepository::list(connection, false)
             })
             .await;
         let Ok(workspaces) = workspaces else {
@@ -151,6 +155,9 @@ async fn serve_stdio_async() -> Result<(), ottam_protocol::CoreExitError> {
             chat::sweep_attachments(&sweep_database, &workspace.id).await;
         }
     });
+    // Before serving, so no request sees a source on a missing folder and no
+    // checkout made by this launch is counted as unrecorded.
+    worktrees::reconcile_on_launch(&database).await;
     // Detached for the same reason: a removal git has to redo can take
     // seconds, and nothing waits on it.
     tokio::spawn(worktrees::retry_owed_removals(database.clone()));
@@ -181,10 +188,10 @@ pub struct AgentServer {
     /// one, and no new conversation or other removal takes it.
     removing_sources: HashSet<ProjectSourceID>,
     attachment_sweeps: AttachmentSweeps,
-    mcp_servers: crate::mcp::McpServers,
+    mcp_servers: ottam_mcp::McpServers,
     /// Servers, upstream connections, and proxy paths; set once `serve` has
     /// an outbound sink for their state notifications.
-    mcp: Option<crate::mcp::McpService>,
+    mcp: Option<ottam_mcp::McpService>,
     computer_use: computer_use::ComputerUse,
 }
 
@@ -246,9 +253,9 @@ impl AgentServer {
             core_instance_id: CoreInstanceID(uuid::Uuid::now_v7().to_string()),
             transcript_outbound: None,
             transcript_coordinator: chat::TranscriptCoordinator::new(database.clone()),
-            mcp_servers: crate::mcp::McpServers::new(
+            mcp_servers: ottam_mcp::McpServers::new(
                 database.clone(),
-                crate::mcp::default_secret_store(),
+                ottam_mcp::default_secret_store(),
             ),
             mcp: None,
             database,
@@ -309,13 +316,11 @@ impl AgentServer {
                 .as_ref()
                 .expect("client link installed")
                 .clone(),
+            self.database.home(),
         ));
         let instances = self
             .database
-            .run(
-                "agent.instances.load",
-                crate::storage::repositories::AgentInstanceRepository::list,
-            )
+            .run("agent.instances.load", agents::instance_records::list)
             .await
             .map_err(|error| error.to_string())?;
         self.agent_bridge
@@ -337,13 +342,10 @@ impl AgentServer {
         self.computer_use.install(&self.database).await;
         // The runtime's state sink is an outbound clone; its shutdown lets
         // it go, so the router can exit.
-        self.mcp = Some(crate::mcp::McpService::new(
+        self.mcp = Some(ottam_mcp::McpService::new(
             self.mcp_servers.clone(),
-            crate::mcp::McpRuntime::new(
-                self.mcp_servers.clone(),
-                mcp::notice_sink(outbound.clone()),
-            ),
-            crate::mcp::redirect_port(),
+            mcp::notice_sink(outbound.clone()),
+            ottam_mcp::redirect_port(),
         ));
         // Delegation reaches any workspace's chats, built as requests build
         // theirs.
@@ -372,7 +374,7 @@ impl AgentServer {
         });
         // Like the attach socket, the proxy is optional: without it, sessions
         // are sent no MCP servers.
-        let mcp_proxy = match crate::mcp::McpProxy::start(crate::mcp::McpTokens::default()).await {
+        let mcp_proxy = match ottam_mcp::McpProxy::start(ottam_mcp::McpTokens::default()).await {
             Ok(proxy) => {
                 // Before any request is read, so no `mcp.*` change races it.
                 let service = self.mcp.as_ref().expect("MCP service installed");
@@ -380,7 +382,7 @@ impl AgentServer {
                     .attach_proxy(proxy.sessions(), bridge.question_broker())
                     .await
                 {
-                    tracing::warn!(kind = error.kind, "MCP servers could not be served");
+                    tracing::warn!(kind = ?error.kind, "MCP servers could not be served");
                 }
                 let registry = Arc::downgrade(&bridge.registry());
                 service.runtime().set_toolchain(Arc::new(move || {
@@ -389,7 +391,7 @@ impl AgentServer {
                         .map(|registry| registry.mcp_server_path())
                 }));
                 service.serve_ottam(bridge.ottam_tools());
-                if let Some(driver) = crate::mcp::bundled_driver() {
+                if let Some(driver) = ottam_mcp::bundled_driver() {
                     let gate = computer_use::ComputerUseGate::new(
                         self.computer_use.clone(),
                         self.database.clone(),
@@ -419,7 +421,10 @@ impl AgentServer {
         // operation should never spawn agent/npx probe subprocesses.
 
         let terminal_manager = TerminalManager::new(
-            TerminalEventSender::new(outbound.clone(), terminal_output.clone()),
+            std::sync::Arc::new(terminal_events::CoreTerminalEvents::new(
+                outbound.clone(),
+                terminal_output.clone(),
+            )),
             tokio::runtime::Handle::current(),
         );
         // The sign-in service outlives the request that starts it, so it holds a
@@ -519,6 +524,11 @@ impl AgentServer {
             }
         }
 
+        // A quit mid-checkout or mid-removal would leave a checkout no row
+        // records, or a removed folder on an active source; while the agents
+        // still run, let that work finish, briefly. The lane then refuses
+        // anything new.
+        self.settle_worktree_work(&mut worktree_command_rx).await;
         // Nothing answers a worktree command now: its caller hears so
         // rather than waiting out the shutdown.
         drop(worktree_command_rx);
@@ -544,8 +554,9 @@ impl AgentServer {
         if let Some(deferred) = self.deferred.take() {
             deferred.shutdown().await;
         }
-        // An aborted removal leaves its archived row owing it; the next
-        // launch retries. An aborted checkout may leave an unrecorded folder.
+        // Only work that outlived the settle above is aborted: a removal's
+        // archived row owes it, and the next launch retries or archives; a
+        // checkout may leave a folder no row records.
         if let Some(worktree_lane) = self.worktree_lane.take() {
             worktree_lane.shutdown().await;
         }

@@ -19,12 +19,7 @@ use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::AgentServer;
 use crate::core_error::CoreError;
-use crate::mcp::{ComputerRoute, GrantFailureHook};
-use crate::storage::database::recorded_transaction;
-use crate::storage::repositories::{
-    ComputerUseAppRuleRecord, ComputerUseAppRuleRepository, CoreSettingsRepository,
-};
-use crate::storage::Database;
+use ottam_mcp::{ComputerRoute, GrantFailureHook};
 use ottam_protocol::{
     ComputerUseAppRule, ComputerUseAppRuleKind, ComputerUseDaemonChangedParams,
     ComputerUseDaemonChangedResult, ComputerUseDaemonStatus, ComputerUseGetParams,
@@ -32,6 +27,11 @@ use ottam_protocol::{
     ComputerUseSetParams, ComputerUseState, ProtocolNotification, ProtocolRequest,
     METHOD_COMPUTER_USE_GRANT_FAILURE, METHOD_COMPUTER_USE_STATE_CHANGED,
 };
+use ottam_storage::database::recorded_transaction;
+use ottam_storage::repositories::{
+    ComputerUseAppRuleRecord, ComputerUseAppRuleRepository, CoreSettingsRepository,
+};
+use ottam_storage::Database;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -108,7 +108,7 @@ impl ComputerUse {
     /// Restores the switch and the app rules before any request is read.
     pub(super) async fn install(&self, database: &Database) {
         self.lock().own_app =
-            crate::mcp::app_for_pid(i64::from(std::process::id())).map(|app| app.bundle_id);
+            ottam_mcp::app_for_pid(i64::from(std::process::id())).map(|app| app.bundle_id);
         let loaded = database
             .run("computerUse.load", |connection| {
                 Ok((
@@ -623,7 +623,7 @@ mod tests {
                 ConnectionId::Primary,
                 ComputerUseDaemonChangedParams {
                     socket: Some("/tmp/cu.sock".into()),
-                    driver_version: Some("0.70.7".into()),
+                    driver_version: Some("0.87.0".into()),
                     failure: None,
                     grants: Some(ComputerUseGrants {
                         accessibility: ComputerUseGrant::Granted,
@@ -635,7 +635,7 @@ mod tests {
         let ready = daemon.state();
         assert_eq!(ready.daemon, ComputerUseDaemonStatus::Ready);
         assert!(ready.route_available);
-        assert_eq!(ready.driver_version.as_deref(), Some("0.70.7"));
+        assert_eq!(ready.driver_version.as_deref(), Some("0.87.0"));
         assert_eq!(ready.grants.screen_recording, ComputerUseGrant::NotGranted);
         daemon
             .report(

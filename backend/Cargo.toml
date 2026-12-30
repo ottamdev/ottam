@@ -1,9 +1,15 @@
 [workspace]
 members = [
+    "crates/ottam-acp",
+    "crates/ottam-agent",
     "crates/ottam-core",
     "crates/ottam-git",
     "crates/ottam-inspect",
+    "crates/ottam-mcp",
+    "crates/ottam-orchestrator",
     "crates/ottam-protocol",
+    "crates/ottam-storage",
+    "crates/ottam-terminal",
     "crates/ottam-test-acp",
     "crates/ottam-test-mcp"
 ]
@@ -12,11 +18,18 @@ resolver = "2"
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
-version = "26.12.2"
+version = "26.12.4"
 
 [profile.dev]
 debug = 1
 incremental = true
+
+# Cargo already omits debuginfo from build scripts and proc macros, except for
+# dependencies the selected crates also link. That exception made Diesel's
+# macros, and so Diesel, build again for selections that differ in it. The test
+# profile inherits this; release and profiling builds do not.
+[profile.dev.build-override]
+debug = false
 
 [profile.test]
 debug = 1

@@ -4,10 +4,8 @@
 
 use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
-use crate::agent::{AgentId, AgentRegistry};
+use ottam_agent::{AgentId, AgentRegistry};
 use crate::core_error::CoreError;
-use crate::storage::repositories::{NamedAgentRecord, NamedAgentRepository};
-use crate::storage::Database;
 use chrono::{TimeZone, Utc};
 use ottam_protocol::{
     EngineID, NamedAgent, NamedAgentConfig, NamedAgentCreateParams, NamedAgentDeleteParams,
@@ -15,6 +13,8 @@ use ottam_protocol::{
     NamedAgentResult, NamedAgentUpdateParams, ProtocolRequest, METHOD_NAMED_AGENT_CREATE,
     METHOD_NAMED_AGENT_DELETE, METHOD_NAMED_AGENT_LIST, METHOD_NAMED_AGENT_UPDATE,
 };
+use ottam_storage::repositories::{NamedAgentRecord, NamedAgentRepository};
+use ottam_storage::Database;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -163,7 +163,7 @@ pub(super) async fn handle_named_agent_request(
                         .run("namedAgent.update", move |connection| {
                             let existing = NamedAgentRepository::get(connection, &named_agent_id)?
                                 .ok_or_else(|| {
-                                    crate::storage::error::StorageError::not_found("NamedAgent")
+                                    ottam_storage::error::StorageError::not_found("NamedAgent")
                                 })?;
                             let record = NamedAgentRecord {
                                 name: config.name,

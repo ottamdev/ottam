@@ -1,7 +1,7 @@
-use crate::storage::models::{ConversationProject, Project, ProjectSource, WorkspaceProject};
 use ottam_protocol::{
     ProjectID, ProjectSourceID, WorkingRootAvailability, WorkingRootKind, WorkingRootSummary,
 };
+use ottam_storage::models::{ConversationProject, Project, ProjectSource, WorkspaceProject};
 use std::path::Path;
 
 pub(super) enum ResolvedWorkingRoot<'a> {
@@ -61,7 +61,7 @@ pub(super) fn project_working_root(root: ResolvedWorkingRoot<'_>) -> WorkingRoot
                 } else {
                     WorkingRootAvailability::Detached
                 },
-                worktree: source.and_then(crate::storage::worktree_summary),
+                worktree: source.and_then(crate::server::runtime_store::worktree_summary),
             }
         }
     }

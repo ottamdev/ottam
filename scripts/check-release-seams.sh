@@ -30,7 +30,8 @@ fi
 MACOS_DIR="$1/Contents/MacOS"
 
 SENTINELS=(
-  # ottam-core (`cfg(test_seams)`, see backend/crates/ottam-core/build.rs)
+  # ottam-core, ottam-agent, ottam-acp and ottam-mcp (`cfg(test_seams)`, see
+  # each build.rs)
   OTTAM_TEST_NATIVE_STEER_ENGINE
   OTTAM_TEST_BINARY_AGENT_URL
   OTTAM_ADAPTER_INSTALLS
@@ -45,16 +46,25 @@ SENTINELS=(
   .build/ottam-core/ottam-core
 )
 
+# Dev and test bundles rename the main executable, so its name comes from the
+# bundle.
+main_executable="$(plutil -extract CFBundleExecutable raw -o - "$1/Contents/Info.plist" 2>/dev/null)" || {
+  echo "check-release-seams: no CFBundleExecutable in $1/Contents/Info.plist" >&2
+  exit 66
+}
+for required in "$main_executable" ottam-core; do
+  if [ ! -f "$MACOS_DIR/$required" ] || [ ! -x "$MACOS_DIR/$required" ]; then
+    echo "check-release-seams: no executable '$required' in $MACOS_DIR" >&2
+    exit 66
+  fi
+done
+
 executables=()
 for candidate in "$MACOS_DIR"/*; do
   if [ -f "$candidate" ] && [ -x "$candidate" ]; then
     executables+=("$candidate")
   fi
 done
-if [ "${#executables[@]}" -lt 2 ]; then
-  echo "check-release-seams: expected the app and ottam-core in $MACOS_DIR" >&2
-  exit 66
-fi
 
 contents="$(mktemp)"
 trap 'rm -f "$contents"' EXIT

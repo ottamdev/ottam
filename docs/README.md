@@ -10,7 +10,7 @@ Each document has one owner and one lifecycle:
 | Folder | Holds |
 |---|---|
 | [architecture/](architecture/README.md) | How the system works today: ownership, invariants, boundaries, data flow. Present tense, no history. |
-| [operations/](operations/) | Repeatable procedures and their rules: the [performance playbook](operations/performance/README.md) and [releases](operations/release.md). |
+| [operations/](operations/) | Repeatable procedures and their rules: the [performance playbook](operations/performance/README.md), [releases](operations/release.md) and [Rust target retention](operations/rust-targets.md). |
 
 Unfinished work is not documented here. It lives in the repository's GitHub
 issues: one parent issue per body of work, with its items as sub-issues.

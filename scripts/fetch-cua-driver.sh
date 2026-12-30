@@ -20,10 +20,10 @@ fi
 # GitHub marks every cua-driver-rs-v* release a pre-release; a plain SemVer tag
 # is upstream's stable release (docs/architecture/README.md).
 ARTIFACT_REPO="trycua/cua"
-ARTIFACT_VERSION="0.70.7"
+ARTIFACT_VERSION="0.87.0"
 ARTIFACT_TAG="cua-driver-rs-v$ARTIFACT_VERSION"
 ARCHIVE_NAME="cua-driver-rs-$ARTIFACT_VERSION-darwin-universal-binary.tar.gz"
-ARTIFACT_SHA256="e9b27441c404d58f4dec17ed3781e96780ea690fcfd54d8967c4a3c21e0f4905"
+ARTIFACT_SHA256="e76bb4bda0a75246a23b89bf8145975d622545f9a0c79b6e00ef2eba7d34a24d"
 ENTITLEMENTS="$ROOT_DIR/app/Signing/cua-driver.entitlements"
 OUTPUT_DIR="$ROOT_DIR/app/Vendor/cua-driver"
 MARKER="$OUTPUT_DIR/.artifact_tag"
@@ -88,6 +88,15 @@ if ! entitlements_match "$TMP_DIR/cua-driver/cua-driver"; then
   echo "$ARTIFACT_TAG's entitlements differ from ${ENTITLEMENTS#"$ROOT_DIR"/}:" >&2
   binary_entitlements "$TMP_DIR/cua-driver/cua-driver" >&2 || true
   echo "(end of upstream entitlements; empty means none)" >&2
+  exit 1
+fi
+
+# The app keeps agents' browser profile in Ottam's home through a variable
+# upstream doesn't document; a pin without it would put the profile in the
+# driver's shared folder, so it is refused here (docs/architecture/README.md).
+PROFILE_ROOT_VARIABLE="CUA_DRIVER_BROWSER_PROFILE_ROOT"
+if ! LC_ALL=C grep -a -q -F "$PROFILE_ROOT_VARIABLE" "$TMP_DIR/cua-driver/cua-driver"; then
+  echo "$ARTIFACT_TAG no longer reads $PROFILE_ROOT_VARIABLE" >&2
   exit 1
 fi
 

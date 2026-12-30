@@ -117,6 +117,14 @@ home, or `<hash>-computer-use.sock` in the private `/tmp/ottam-<uid>`
 directory `core.sock` falls back to when that path is too long. The driver's own update check and telemetry stay off
 (`app/Sources/OttamApp/ComputerUse/ComputerUseDaemon.swift`).
 
+Agents get a browser of their own (2026-12-29): the driver launches a separate
+copy of an installed Chromium browser on one profile, `ottam`, kept under
+`browser-profiles` in the home, and is never granted the user's signed-in
+profile. So whatever an agent signs into stays in that profile and goes with
+the home. The profile's location is a driver variable upstream doesn't
+document, so the fetch refuses a pin that no longer reads it
+(`app/Sources/OttamApp/ComputerUse/ComputerUseDaemonLaunch.swift`).
+
 Core persists the computer-use switch and the agent-cursor toggle; the app
 follows them, and holds Accessibility and Screen Recording itself (2026-12-01).
 Only the app can check its own grants, while the switch must survive a

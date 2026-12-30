@@ -54,11 +54,12 @@ struct ComputerUseDaemonLaunch: Equatable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> ComputerUseDaemonLaunch {
         let hostBundleID = bundle.bundleIdentifier ?? "dev.ottam.Ottam"
+        let home = OttamPaths.home(environment: environment)
         return ComputerUseDaemonLaunch(
             executableURL: executableURL(bundle: bundle),
-            socketPath: ComputerUseSocketPath.path(home: OttamPaths.home(environment: environment)),
+            socketPath: ComputerUseSocketPath.path(home: home),
             hostBundleID: hostBundleID,
-            environment: childEnvironment(from: environment, hostBundleID: hostBundleID),
+            environment: childEnvironment(from: environment, hostBundleID: hostBundleID, home: home),
             showAgentCursor: showAgentCursor
         )
     }
@@ -73,14 +74,21 @@ struct ComputerUseDaemonLaunch: Equatable {
     /// environment, then the embedded sentinels; nothing else of the app's
     /// (its `OTTAM_*` settings) reaches the driver. The driver's own update
     /// check and usage telemetry stay off: Ottam pins the driver, and the
-    /// daemon runs as Ottam.
-    static func childEnvironment(from environment: [String: String], hostBundleID: String) -> [String: String] {
+    /// daemon runs as Ottam. The browser it launches for agents keeps its
+    /// profile in Ottam's home (`docs/architecture/README.md`).
+    static func childEnvironment(from environment: [String: String], hostBundleID: String, home: URL) -> [String: String] {
         let allowed: Set<String> = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG"]
         var child = environment.filter { allowed.contains($0.key) || $0.key.hasPrefix("LC_") }
         child["CUA_DRIVER_EMBEDDED"] = "1"
         child["CUA_DRIVER_HOST_BUNDLE_ID"] = hostBundleID
         child["CUA_DRIVER_RS_UPDATE_CHECK"] = "false"
         child["CUA_DRIVER_RS_TELEMETRY_ENABLED"] = "false"
+        child["CUA_DRIVER_BROWSER_PROFILE_ROOT"] = browserProfileRoot(home: home).path
         return child
+    }
+
+    /// Where the driver keeps the browser profile agents use.
+    static func browserProfileRoot(home: URL) -> URL {
+        home.appendingPathComponent("browser-profiles", isDirectory: true)
     }
 }

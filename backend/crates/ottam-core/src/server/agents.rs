@@ -1,13 +1,14 @@
 use super::client_link::ClientLink;
 use super::deferred::{DeferredLane, DeferredResponseTasks};
 use super::outbound::{ConnectionId, OutboundSink};
-use crate::agent::{
-    AdapterServices, AgentDefinition, AgentId, AgentInstallService, AgentRegistry,
-    AgentSignInService, AuthEventSink, AuthTerminalHost, CoreAdapterFactory, HarnessAuthState,
-    HarnessError, HarnessErrorKind, HarnessPermissionBroker, ModelCatalogService,
-    RuntimeInstallService, SignedInSink,
-};
+use crate::agent::CoreAdapterFactory;
 use crate::core_error::CoreError;
+use ottam_agent::{
+    AdapterServices, AgentDefinition, AgentId, AgentInstallService, AgentRegistry,
+    AgentSignInService, AuthEventSink, AuthTerminalHost, HarnessAuthState, HarnessError,
+    HarnessErrorKind, HarnessPermissionBroker, ModelCatalogService, RuntimeInstallService,
+    SignedInSink,
+};
 
 use super::chat::ChatService;
 use ottam_protocol::{
@@ -29,6 +30,7 @@ mod attribution;
 mod conversation_recorder;
 mod conversation_runner;
 mod events;
+pub(super) mod instance_records;
 mod instance_requests;
 mod native_subagents;
 mod permission;
@@ -60,13 +62,25 @@ pub(super) struct AgentRuntimeBridge {
     services: AgentServices,
 }
 
+/// The model catalog Core runs on: persisted under `app_home`, with ACP's
+/// feature names kept where older builds read them.
+fn model_catalog(app_home: &std::path::Path) -> ModelCatalogService {
+    ModelCatalogService::load_default(Some(app_home), ottam_acp::is_acp_feature_name)
+}
+
 impl AgentRuntimeBridge {
-    pub(super) fn new(outbound: OutboundSink, client_link: ClientLink) -> Arc<Self> {
+    /// `app_home` is the Ottam home Core resolved at startup, the database's.
+    pub(super) fn new(
+        outbound: OutboundSink,
+        client_link: ClientLink,
+        app_home: &std::path::Path,
+    ) -> Arc<Self> {
         Self::new_with_limits(
             outbound,
             client_link,
             MAX_DEFERRED_AGENT_REQUESTS,
-            Arc::new(ModelCatalogService::load_default()),
+            Arc::new(model_catalog(app_home)),
+            Some(app_home.to_path_buf()),
         )
     }
 
@@ -75,6 +89,7 @@ impl AgentRuntimeBridge {
         client_link: ClientLink,
         regular_limit: usize,
         model_catalog: Arc<ModelCatalogService>,
+        app_home: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
         let attribution = SessionAttribution::default();
         let permission_broker = Arc::new(ServerPermissionBroker::new(
@@ -89,6 +104,7 @@ impl AgentRuntimeBridge {
             AdapterServices {
                 permission_broker: broker,
             },
+            app_home,
         ));
         let regular_lane = DeferredLane::new(regular_limit);
         let conversation: Arc<ConversationRunCoordinator> = Arc::new_cyclic(
@@ -263,7 +279,7 @@ impl AgentRuntimeBridge {
         self.services.model_catalog()
     }
 
-    pub(super) fn plan_usage(&self) -> &Arc<crate::agent::PlanUsageService> {
+    pub(super) fn plan_usage(&self) -> &Arc<ottam_agent::PlanUsageService> {
         self.conversation.plan_usage()
     }
 
@@ -275,7 +291,7 @@ impl AgentRuntimeBridge {
 
     /// Give every session the run coordinator opens from now on the servers
     /// on for its workspace.
-    pub(super) fn install_mcp(&self, service: crate::mcp::McpService) {
+    pub(super) fn install_mcp(&self, service: ottam_mcp::McpService) {
         self.conversation.install_mcp(service);
     }
 
@@ -285,7 +301,7 @@ impl AgentRuntimeBridge {
     }
 
     /// What the proxy's `ottam` path answers with.
-    pub(super) fn ottam_tools(&self) -> Arc<dyn crate::orchestration::Orchestrator> {
+    pub(super) fn ottam_tools(&self) -> Arc<dyn ottam_orchestrator::Orchestrator> {
         self.conversation.ottam_tools()
     }
 
@@ -346,7 +362,7 @@ impl AgentRuntimeBridge {
         let catalog = self.model_catalog();
         let registry = self.registry();
         let signed_in: SignedInSink = Arc::new(move |agent_id| {
-            let agent = crate::agent::AgentId(agent_id.0.clone());
+            let agent = ottam_agent::AgentId(agent_id.0.clone());
             catalog.forget_attempt(&agent);
             catalog.forget_auth_state(&agent);
             catalog.forget_live_observations(&agent);
@@ -412,7 +428,7 @@ impl AgentRuntimeBridge {
     #[cfg(test)]
     pub(super) async fn ensure_forwarder(
         self: &Arc<Self>,
-        adapter: Arc<dyn crate::agent::HarnessAdapter>,
+        adapter: Arc<dyn ottam_agent::HarnessAdapter>,
     ) {
         self.forwarders.ensure(adapter).await;
     }
@@ -577,16 +593,16 @@ impl AgentRuntimeBridge {
     ) -> Result<
         (
             ConversationDeleteResult,
-            Vec<crate::storage::repositories::ReleasedWorktree>,
+            Vec<ottam_storage::repositories::ReleasedWorktree>,
         ),
         CoreError,
     > {
         let children = match children {
             ottam_protocol::ConversationDeleteChildren::Keep => {
-                crate::orchestration::ChildrenOnDelete::Keep
+                ottam_orchestrator::ChildrenOnDelete::Keep
             }
             ottam_protocol::ConversationDeleteChildren::Delete => {
-                crate::orchestration::ChildrenOnDelete::Delete
+                ottam_orchestrator::ChildrenOnDelete::Delete
             }
         };
         self.conversation

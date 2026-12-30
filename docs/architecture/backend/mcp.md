@@ -14,10 +14,33 @@ agent. Ottam's own tools ([Delegation](#delegation)) are served from the same
 proxy on its reserved `ottam` route, and the computer-use driver's on the
 reserved `computer` route ([Computer Use](#computer-use)).
 
-Code: `ottam-core/src/mcp/` (`McpService` keeps config, runtime and proxy
-paths in step); types in `ottam-protocol/src/mcp.rs`. Swift presents state and
+Code: the `ottam-mcp` library (`McpService` keeps config, runtime and proxy
+paths in step; file pointers written `mcp/…` are its `src/`); types in
+`ottam-protocol/src/mcp.rs`. Swift presents state and
 actions only. A proxy that cannot listen costs sessions their MCP servers and
 nothing else; at shutdown it stops after the agent bridge.
+
+## Ownership
+
+`ottam-mcp` owns tool transport and upstream connections (decided
+2026-12-29): the proxy and its routes, grants, tokens and slot leases,
+upstream slots, sign-in, secrets, import, and the `ottam` and `computer`
+routes' schemas and wording. It reads and writes only the MCP server rows
+and the workspace roots they need, through `ottam-storage`; Core opens the
+database. Core hands it everything else at startup: the database, the secret
+store, the Node toolchain, the notice sink, the `Orchestrator` and the
+computer-use gate. It never depends on Core, ACP or Diesel, and Core never
+names rmcp (`scripts/check-architecture-rules.sh` guards the manifests).
+
+- `McpCaller` is the crate's own view of who is calling. Core can read its
+  agent and session but not build one; only a live token does. The `ottam`
+  route turns it into the contract's `AgentCaller`, so no MCP type reaches
+  orchestration.
+- Core keeps what decides rather than carries: delegation, per-app consent
+  and the control display (`server/computer_use/`), and the switch and
+  daemon report behind the `computer` route.
+- Errors cross as `McpError`, and Core maps each kind to the one clients
+  match on (`backend/crates/ottam-core/src/core_error.rs`).
 
 ## Sessions, Entries and Tokens
 
@@ -169,7 +192,7 @@ under a reserved name before it was reserved is never served and reports
 A call whose result shows the daemon lacks a macOS grant fails with that grant
 named first, and sends the app `computerUse.grantFailure`; the app re-checks
 its grants and restarts the daemon, since macOS caches TCC answers per process.
-The driver 0.70.7 often succeeds without a grant, leaving the AX error in a
+The driver can succeed without a grant, leaving the AX error in a
 snapshot's `degraded_reason` (in `run_steps`, the closing observation's), so
 core reads that field as well as a refusal's first text. It never reads other
 text or a tree, which carry what is on screen. A failed capture alone doesn't
@@ -197,13 +220,26 @@ app, whatever the harness's own permission mode
     to the pid of the result that returned it. Core forgets these ids on
     every new driver connection, because snapshot ids restart with the
     daemon.
-  - An app name maps to every running app the driver's own matching could
-    reach. It's refused when that's more than three apps, or when any match
-    has no app core can name.
+  - A browser tab command (`browser_cdp`) acts in the browser whose window
+    `get_browser_state` or a launch bound, under that browser's consent
+    (decided 2026-12-28): consent to control a browser already covered
+    navigating and typing in it.
+  - `browser_prepare` only launches Ottam's own browser profile. Without a
+    pid it names the browser the driver would launch, the first installed
+    of Chrome, Edge, Brave and Chromium, and is refused when core can't
+    read that one; attaching to the user's own browser is refused before
+    it asks.
+  - A `run_steps` batch names every app its steps can reach, and its steps
+    may only be the window actions core attributes, so a step can't run
+    another tool under the batch's app.
+  - A `launch_app` name maps to every installed app the driver's own
+    matching could reach, and is refused when that's more than three apps.
+    Actions take no app names: the driver acts only on a pid or an id it
+    minted.
   - The desktop (desktop scope, full-screen capture, clipboard) is a target
     of its own.
 - **Fail closed.** An unknown tool, a call naming nothing core can
-  attribute, and `run_script` and the driver's admin tools are refused,
+  attribute, and the driver's admin tools are refused,
   never relayed unasked.
 - **Order.** The installed Ottam and the app core runs in are never
   controlled, because an agent there could answer its own cards. Any other
@@ -230,13 +266,13 @@ app, whatever the harness's own permission mode
   (`computerUse.controlChanged`, `server/computer_use/control.rs`). A call
   counts from its admission until it ends, so one waiting on a card, or with
   no target, never counts.
-- The driver 0.70.7 drops MCP cancel notifications, and a `run_steps` batch
-  can run for a minute. So when a running call that acts on an app is
-  cancelled, core ends the driver's MCP process, which closes its session
-  with the daemon.
-- Every chat shares that process and the driver runs one request at a time,
-  so core sends it one at a time. Calls waiting their turn are decided again
-  and reach the next process.
+- A `run_steps` batch can run for a minute, and a cancelled call that acts
+  on an app must stop whatever the driver does with MCP's cancel
+  notification. So core ends the driver's MCP process, which closes its
+  session with the daemon.
+- Every chat shares that process, and ending it would end any call running
+  beside the cancelled one, so core sends it one call at a time. Calls
+  waiting their turn are decided again and reach the next process.
 
 ## Delegation
 
@@ -246,8 +282,9 @@ An agent delegates work to another agent through Ottam's own MCP tools on the
 conversation linked to its parent.
 
 Delegation is decided by orchestration commands, not by a transport
-(`ottam-core/src/orchestration.rs`, decided 2026-12-19 so an agent's tool
-call and a user's action follow one set of rules). The `ottam` route
+(the `ottam-orchestrator` contract, decided 2026-12-19 so an agent's tool
+call and a user's action follow one set of rules; see
+[Orchestration](core.md#orchestration)). The `ottam` route
 validates the token, names the calling session, and words outcomes for the
 agent; the JSONL handlers for Continue, Send to Parent, Stop and delete map
 their requests the same way. Role, ownership, approval and turn checks belong
@@ -349,9 +386,11 @@ tasks share (2026-12-13).
   back to deleting the folder. The source is archived only after Git
   succeeds, so a refusal changes nothing and leaves no forced removal owed.
 - Known limits: Git deletes ignored files with the folder, and a write racing
-  Git's own check can still be lost. A crash between Git's removal and the
-  archive leaves the child on a missing folder until restart reconciliation
-  covers it. Reports and refusals say "removed" only for an archived source;
+  Git's own check can still be lost. Shutdown waits a bounded time for a
+  removal in flight; one that outlasts it, or a crash between Git's removal
+  and the archive, leaves the child on a missing folder only until the next
+  launch archives it
+  ([Worktree Sources](persistence.md#worktree-sources)). Reports and refusals say "removed" only for an archived source;
   a worktree detached because its project left the workspace is unavailable,
   not removed.
 - Deleting with children releases each worktree with its last conversation,
@@ -419,7 +458,7 @@ waited behind the delete reaches none of them.
 At creation a child copies the parent's auto-approval; afterwards the setting
 is the child's own, and core never changes a child's mode. A child created in
 its agent's read-only mode copies no auto-approval. Per-agent modes live on
-`AgentDefinition` (`agent/instances.rs`). Oh-My-Pi children start in
+`AgentDefinition` (`ottam-agent/src/instances.rs`). Oh-My-Pi children start in
 `default`, not `plan`, because its `plan` mode ends every turn with a question
 or plan proposal. A parent that asks before acting may hand a child only one
 of its agent's `asking_modes`, or its own current mode on the same agent.

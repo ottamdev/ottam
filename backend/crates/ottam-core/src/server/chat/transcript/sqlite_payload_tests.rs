@@ -1,9 +1,9 @@
 use super::*;
-use crate::storage::payload::{worker::Worker, Part, Reader, Revision, RevisionKey};
 use base64::Engine;
 use diesel::connection::SimpleConnection;
 use diesel::Connection;
 use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
+use ottam_storage::payload::{worker::Worker, Part, Reader, Revision, RevisionKey};
 use serde_json::json;
 
 async fn seed(
@@ -113,7 +113,7 @@ async fn sqlite_payload_cache_clear_protects_reads_and_reports_unavailable_recov
     let run_id = run.0.clone();
     chat.database
         .run("test.finishCacheRun", move |c| {
-            use crate::storage::schema::conversation_runs as runs;
+            use ottam_storage::schema::conversation_runs as runs;
             let internal_session = "019b0000-0000-7000-8000-000000000099";
             diesel::sql_query("INSERT INTO agent_sessions (id, workspace_id, conversation_id, engine_id, external_session_id, source_scope_fingerprint, status, created_at, last_used_at) SELECT ?, workspace_id, conversation_id, engine_id, 'provider-session', 'scope', 'closed', 0, 0 FROM conversation_runs WHERE id = ?")
                 .bind::<diesel::sql_types::Text, _>(internal_session)
@@ -141,7 +141,9 @@ async fn sqlite_payload_cache_clear_protects_reads_and_reports_unavailable_recov
         .await
         .unwrap();
     assert_eq!(cleared.cache_bytes, 0);
-    let recovery = crate::storage::payload::cache::Cache::open(chat.database.home())
+    let recovery = chat
+        .database
+        .payload_cache()
         .unwrap()
         .recovery(&key)
         .unwrap()

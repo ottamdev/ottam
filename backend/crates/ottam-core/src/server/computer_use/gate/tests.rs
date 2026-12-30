@@ -1,6 +1,5 @@
 use super::*;
-use crate::agent::HarnessPermissionFuture;
-use crate::mcp::McpCaller;
+use ottam_agent::HarnessPermissionFuture;
 use ottam_protocol::WorkspaceID;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -143,16 +142,12 @@ impl Fixture {
 
 fn origin() -> CallOrigin {
     CallOrigin {
-        caller: McpCaller {
-            workspace_id: WorkspaceID("workspace-1".into()),
-            conversation_id: ConversationID("conversation-1".into()),
-            agent_id: AgentId("claude".into()),
-            generation: 1,
-            session_id: Some(HarnessSessionId("session-1".into())),
-            shared: false,
-            sessions: Vec::new(),
-            servers: Vec::new(),
-        },
+        caller: ottam_mcp::test_support::caller(
+            WorkspaceID("workspace-1".into()),
+            ConversationID("conversation-1".into()),
+            AgentId("claude".into()),
+            HarnessSessionId("session-1".into()),
+        ),
         tool_call_id: Some("toolu_1".into()),
         cancelled: CancellationToken::new(),
     }
@@ -431,7 +426,7 @@ async fn a_withdrawn_call_stops_waiting_on_another_call_s_ask() {
 
 #[tokio::test]
 async fn a_revoke_forgets_a_rule_stored_in_another_case() {
-    use crate::storage::repositories::{ComputerUseAppRuleRecord, ComputerUseAppRuleRepository};
+    use ottam_storage::repositories::{ComputerUseAppRuleRecord, ComputerUseAppRuleRepository};
     let home = tempfile::tempdir().unwrap();
     let database = Database::open_test_home(home.path().to_owned()).unwrap();
     database

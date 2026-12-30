@@ -59,9 +59,12 @@ did not ship. Test seams in Core (test agents, the adapter-install and Node
 download overrides, the in-memory secret store, ACP wire logging) are
 `cfg(test_seams)`: on in every debug build, and in optimized builds only with
 the `test-seams` feature that `build-app.sh --profile` passes
-(`backend/crates/ottam-core/build.rs`). UI-test hooks and the core-path
-override in the app are `#if DEBUG`, and a release app launches only the core
-in its own bundle. `scripts/check-release-seams.sh` proves the absence on a
+(`backend/crates/ottam-core/build.rs`), which carries over to the seams of the
+agent runtime, the ACP adapter and MCP (each crate's `build.rs`). The
+runtime's in-memory harness, the adapter's recording decoder and MCP's test
+callers are behind `test-support`, which only dev-dependencies enable. UI-test
+hooks and the core-path override in the app are `#if DEBUG`, and a release
+app launches only the core in its own bundle. `scripts/check-release-seams.sh` proves the absence on a
 built bundle. `OTTAM_NODE` and `OTTAM_ATTACH` are user settings and stay.
 
 ## Git
@@ -73,6 +76,64 @@ removal keeps unbranched commits, when a worktree is made or removed, and
 the removal marks delegation holds. Core runs every call off the dispatcher
 and translates `GitError` into the error kinds clients match on
 (`backend/crates/ottam-core/src/core_error.rs`).
+
+## Terminals
+
+PTY sessions, input, the live delivery queue, scrollback and replay live in
+the `ottam-terminal` library; ownership, delivery and retention rules are in
+`docs/architecture/terminal/README.md`.
+
+## Agent Runtime
+
+The harness-neutral agent runtime lives in the `ottam-agent` library
+(decided 2026-12-28), so the registry, installs, sign-in and model catalog
+build and test without ACP, storage or Core. It depends on no Ottam crate
+but `ottam-protocol` (`scripts/check-architecture-rules.sh` guards the
+manifest). Core injects what names a provider or a store: the
+`AdapterFactory` that builds harnesses (`agent/providers.rs`),
+the resolved Ottam home, the terminal a sign-in runs in, and which feature
+names the model catalog persists in its older field. Core converts storage
+records (`server/agents/instance_records.rs`) and wire responses. The runtime
+also holds what adapters and Core share: the counts of unhandled agent
+traffic (`diagnostics.rs`), one set per process, and the form parser
+(`elicitation.rs`), which Core's MCP client uses too.
+
+## ACP Adapter
+
+The ACP harness adapter lives in the `ottam-acp` library (decided
+2026-12-29), so its protocol tests build without storage, MCP or Core. It
+depends on `ottam-agent` and `ottam-protocol` alone among Ottam crates, and
+Core does not use the ACP SDK (`scripts/check-architecture-rules.sh` guards
+both). Core's factory constructs the adapter; beyond that Core reads only what
+ACP payloads mean (`ottam-acp/src/metadata.rs`) and the capability matrix.
+
+Stopping work outside a turn crosses crates, so its deadlines are ordered:
+the contract's budget (`OUT_OF_TURN_STOP_BUDGET`, `ottam-agent/src/harness.rs`)
+is shorter than the runner's wait, which is shorter than its cancel grace. The
+runner asserts this whenever Core compiles outside its unit tests. Those tests
+shorten each crate's own value, never the contract's.
+
+## Orchestration
+
+The `ottam-orchestrator` library holds the delegation contract alone
+(decided 2026-12-29): the commands, their typed outcomes and refusals, and
+the `Orchestrator` trait an agent's calls reach, so an entry point can call
+orchestration without depending on Core or converting between twin types.
+Core's coordinator implements it
+(`server/agents/conversation_runner/delegation.rs`). It never depends on
+Core, storage, ACP or MCP (`scripts/check-architecture-rules.sh` guards the
+manifest).
+
+An `AgentCaller` is the authority to act as a conversation. Only an entry
+point that has just validated the session builds one, never from a call's
+arguments. What only the user may do, such as Continue or going past the
+wake-up limit, is not on the trait.
+
+## Managed MCP Servers
+
+The MCP proxy, upstream connections, sign-in and Ottam's own tool routes live
+in the `ottam-mcp` library; its ownership and dependency rules are in
+[MCP › Ownership](mcp.md#ownership).
 
 ## Review Diffs
 

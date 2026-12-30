@@ -5,9 +5,6 @@
 use super::ids::{parse_conversation_id, parse_input_id, parse_run_id};
 use super::ChatService;
 use crate::core_error::CoreError;
-use crate::storage::error::StorageError;
-use crate::storage::models::{ConversationId, ConversationMessageId, MessageRole, MessageSource};
-use crate::storage::repositories::{ConversationRepository, DelegationLink};
 use chrono::Utc;
 use diesel::sqlite::SqliteConnection;
 use ottam_protocol::{
@@ -16,6 +13,9 @@ use ottam_protocol::{
     ConversationRunInputID, ConversationRunStatus, ConversationTranscriptItem, DelegationActivity,
     DelegationNote, DelegationTask, TranscriptItemKind,
 };
+use ottam_storage::error::StorageError;
+use ottam_storage::models::{ConversationId, ConversationMessageId, MessageRole, MessageSource};
+use ottam_storage::repositories::{ConversationRepository, DelegationLink};
 
 /// A delegated child, as its parent lists it.
 #[derive(Debug, Clone)]

@@ -346,6 +346,27 @@ fn a_login_with_no_workspace_runs_in_the_agents_home_and_belongs_to_nobody() {
     fixture.core.shutdown();
 }
 
+/// Core's terminal host failing to start the login fails the request: an
+/// internal agent error whose message is the host's reason behind the
+/// sign-in's own prefix. Here the named workspace has no row to resolve.
+#[cfg(unix)]
+#[test]
+fn a_login_terminal_that_cannot_start_fails_the_request_with_its_reason() {
+    let mut fixture = fresh_install_fixture(AGENT_ID, &["/bin/sh", "-c", "exit 0"]);
+    let response = fixture.request(
+        860,
+        "agent.signIn",
+        json!({"agentID": AGENT_ID, "workspaceID": "01a2bf00-0000-7000-8000-000000000000"}),
+    );
+    assert_eq!(response["error"]["code"], -32000, "{response}");
+    assert_eq!(
+        response["error"]["message"],
+        "failed to start the sign-in terminal: record was not found"
+    );
+    assert_eq!(response["error"]["data"], json!({"kind": "internal"}));
+    fixture.core.shutdown();
+}
+
 #[cfg(unix)]
 #[test]
 fn pressing_sign_in_twice_runs_one_login() {

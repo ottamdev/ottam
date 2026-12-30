@@ -2,14 +2,14 @@ use super::{
     conversations::active_conversation, ids::parse_conversation_id, wire::iso, ChatService,
 };
 use crate::core_error::CoreError;
-use crate::storage::database::read_snapshot;
-use crate::storage::error::StorageError;
-use crate::storage::repositories::transcript::{
+use chrono::{TimeZone, Utc};
+use diesel::SqliteConnection;
+use ottam_protocol::*;
+use ottam_storage::database::read_snapshot;
+use ottam_storage::error::StorageError;
+use ottam_storage::repositories::transcript::{
     TranscriptDetail, TranscriptRecord, TranscriptRepository as Repo, PAGE_RECORDS,
 };
-use chrono::{TimeZone, Utc};
-use ottam_protocol::*;
-use diesel::SqliteConnection;
 use serde_json::Value;
 use std::sync::OnceLock;
 use uuid::Uuid;
@@ -89,8 +89,8 @@ fn capture_status(
     visible_runs: &[String],
     include_recent: bool,
 ) -> Result<Vec<TranscriptCaptureStatus>, StorageError> {
-    use crate::storage::schema::{conversation_runs as runs, transcript_capture as capture};
     use diesel::prelude::*;
+    use ottam_storage::schema::{conversation_runs as runs, transcript_capture as capture};
     let mut query = runs::table
         .left_join(capture::table)
         .filter(runs::conversation_id.eq(conversation))
@@ -730,11 +730,11 @@ impl ChatService {
                         .collect::<Result<Vec<_>, _>>()?;
                     for item in &mut items {
                         if item.kind == TranscriptItemKind::Message {
-                            let id = crate::storage::models::ConversationMessageId::try_from(
+                            let id = ottam_storage::models::ConversationMessageId::try_from(
                                 item.item_id.clone(),
                             )?;
                             let message =
-                                crate::storage::repositories::ConversationRepository::get_message(
+                                ottam_storage::repositories::ConversationRepository::get_message(
                                     connection,
                                     &conversation,
                                     &id,
@@ -1075,9 +1075,10 @@ impl ChatService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::database::recorded_transaction;
-    use crate::storage::{models::*, repositories::*, Database};
+    use crate::test_sqlite::reopen_home;
     use diesel::prelude::*;
+    use ottam_storage::database::recorded_transaction;
+    use ottam_storage::{models::*, repositories::*, Database};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -1093,8 +1094,8 @@ mod tests {
             async move {
                 database
                     .run("test.previewParity", move |connection| {
-                        use crate::storage::repositories::transcript::PREVIEW_BYTES;
-                        use crate::storage::schema::transcript_checkpoint_heads as heads;
+                        use ottam_storage::repositories::transcript::PREVIEW_BYTES;
+                        use ottam_storage::schema::transcript_checkpoint_heads as heads;
                         let heads = heads::table.count().get_result::<i64>(connection)?;
                         assert_eq!(heads > 0, expect_heads, "checkpoint heads: {heads}");
                         let (records, _) = Repo::list(connection, &conversation, None, 1000, None)?;
@@ -1129,7 +1130,7 @@ mod tests {
         let message = format!("a{}", "é".repeat(3000));
         chat.database
             .run("test.longMessage", move |connection| {
-                use crate::storage::schema::conversation_messages as messages;
+                use ottam_storage::schema::conversation_messages as messages;
                 diesel::update(messages::table)
                     .set(messages::body.eq(message))
                     .execute(connection)?;
@@ -1292,7 +1293,7 @@ mod tests {
             let saved_run = run.0.clone();
             chat.database
                 .run("test.partialCaptureWarning", move |connection| {
-                    use crate::storage::schema::transcript_capture as capture;
+                    use ottam_storage::schema::transcript_capture as capture;
                     diesel::update(capture::table.find(saved_run))
                         .set((
                             capture::state.eq("partial"),
@@ -1407,7 +1408,7 @@ mod tests {
         chat.transcript_coordinator.manual_checkpoints();
         chat.database
             .run("test.persistCaptureLoss", move |connection| {
-                use crate::storage::schema::transcript_capture as capture;
+                use ottam_storage::schema::transcript_capture as capture;
                 diesel::update(capture::table.find(run.0))
                     .set((
                         capture::state.eq("partial"),
@@ -1419,7 +1420,7 @@ mod tests {
             .await
             .unwrap();
         drop(chat);
-        let restarted = reopen(home.path()).await;
+        let restarted = reopen_home(home.path()).await;
         assert_eq!(
             restarted
                 .reserve_transcript_positions(&conversation.0, 1)
@@ -1488,7 +1489,7 @@ mod tests {
         .unwrap();
         let workspace = chat.workspace_id.clone();
         drop(chat);
-        let restarted = ChatService::new(reopen(home.path()).await, workspace);
+        let restarted = ChatService::new(reopen_home(home.path()).await, workspace);
         let snapshot = page(&restarted, &conversation).await;
         let text = snapshot
             .items
@@ -1685,7 +1686,7 @@ mod tests {
         .unwrap();
         let workspace = chat.workspace_id.clone();
         drop(chat);
-        let restarted = ChatService::new(reopen(home.path()).await, workspace);
+        let restarted = ChatService::new(reopen_home(home.path()).await, workspace);
         let snapshot = page(&restarted, &conversation).await;
         assert!(snapshot.capture.iter().any(|capture| capture.run_id == run
             && capture.state.as_deref() == Some("open")
@@ -1879,7 +1880,7 @@ mod tests {
                         request_options_json: None,
                         pending_input_id: &created.initial_input.unwrap().input.id,
                         sources: &[RunSourceSnapshot {
-                            root_kind: crate::storage::models::WorkingRootKind::WorkspaceFiles,
+                            root_kind: ottam_storage::models::WorkingRootKind::WorkspaceFiles,
                             project_id: None,
                             source_id: None,
                             canonical_path: "/tmp/transcript-test",
@@ -1911,25 +1912,6 @@ mod tests {
         }
     }
 
-    /// Opens `home` again after a simulated restart. A checkpoint the dropped
-    /// coordinator's loop had in flight keeps the old database, and the home
-    /// lock, until it ends.
-    async fn reopen(home: &std::path::Path) -> Database {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match Database::open(home.to_path_buf()) {
-                Ok(database) => return database,
-                Err(error)
-                    if error.kind == "coreAlreadyRunning"
-                        && std::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await
-                }
-                Err(error) => panic!("reopens the database: {error:?}"),
-            }
-        }
-    }
-
     async fn page(
         chat: &ChatService,
         conversation: &ConversationID,
@@ -1951,10 +1933,11 @@ mod tests {
         chat.record_transcript_update(&conversation, &run, text("before", None))
             .await
             .unwrap();
-        let fixtures: Vec<Value> =
-            serde_json::from_str(include_str!("../../agent/fixtures/session-signals.json"))
-                .unwrap();
-        let mut retry = crate::agent::metadata::session_signal(&fixtures[3]).unwrap();
+        let fixtures: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../ottam-acp/fixtures/session-signals.json"
+        ))
+        .unwrap();
+        let mut retry = ottam_acp::metadata::session_signal(&fixtures[3]).unwrap();
         retry.session_id = "claude:session".into();
         let saved = chat
             .record_session_signal(&conversation, &run, retry.clone())
@@ -1994,7 +1977,7 @@ mod tests {
         assert!(chat
             .record_session_signal(&conversation, &run, retry.clone())
             .is_none());
-        let mut terminal = crate::agent::metadata::session_signal(&fixtures[5]).unwrap();
+        let mut terminal = ottam_acp::metadata::session_signal(&fixtures[5]).unwrap();
         terminal.session_id = retry.session_id.clone();
         chat.record_session_signal(&conversation, &run, terminal)
             .unwrap();
@@ -2031,7 +2014,7 @@ mod tests {
             .await
             .unwrap();
         let legacy = |retry| {
-            let mut signal = crate::agent::metadata::session_signal(&serde_json::json!({"_meta":{"codex":{"error":{"message":"Service unavailable", "willRetry":retry}}}})).unwrap();
+            let mut signal = ottam_acp::metadata::session_signal(&serde_json::json!({"_meta":{"codex":{"error":{"message":"Service unavailable", "willRetry":retry}}}})).unwrap();
             signal.session_id = "codex:session".into();
             signal
         };
@@ -2456,7 +2439,7 @@ mod tests {
         let workspace_id = chat.workspace_id.clone();
         chat.transcript_coordinator.drain().await;
         drop(chat);
-        let database = reopen(home.path()).await;
+        let database = reopen_home(home.path()).await;
         let chat = ChatService::new(database, workspace_id);
         let after = page(&chat, &conversation).await;
         // Execution status is independently joined from durable run state.
@@ -2492,7 +2475,7 @@ mod tests {
                 let mut changed = original.row.clone();
                 changed.revision += 1;
                 changed.body_byte_count += 1;
-                use crate::storage::schema::transcript_checkpoint_bodies as staged;
+                use ottam_storage::schema::transcript_checkpoint_bodies as staged;
                 diesel::insert_into(staged::table)
                     .values((
                         staged::conversation_id.eq(&conv),
@@ -2941,7 +2924,7 @@ mod tests {
         assert_eq!(read, body);
         chat.database
             .run("test.rawEvents", |connection| {
-                use crate::storage::schema::run_events;
+                use ottam_storage::schema::run_events;
                 assert_eq!(run_events::table.count().get_result::<i64>(connection)?, 0);
                 Ok(())
             })
@@ -3062,6 +3045,23 @@ mod tests {
         chat.record_transcript_update(&conversation, &run, text("in progress", None))
             .await
             .unwrap();
+        // Checkpoint the live item now. The coordinator's one-second
+        // checkpoint can still publish capture status at any point below, so
+        // only deltas that carry transcript content count as publications.
+        chat.transcript_coordinator.drain().await;
+        let mut published = move || {
+            std::iter::from_fn(|| notifications.try_recv().ok())
+                .map(|notification| notification.frame)
+                .filter(|frame| {
+                    let params = &frame["params"];
+                    params["items"].as_array().is_some_and(|v| !v.is_empty())
+                        || params["bodyAppends"]
+                            .as_array()
+                            .is_some_and(|v| !v.is_empty())
+                })
+                .collect::<Vec<_>>()
+        };
+        published();
         let before = page(&chat, &conversation).await;
         let events = chat
             .record_run_events(
@@ -3086,10 +3086,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(events.len(), 3, "lifecycle events still persist");
-        assert!(matches!(
-            notifications.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
+        assert!(published().is_empty(), "lifecycle events publish no items");
         assert_eq!(page(&chat, &conversation).await.items, before.items);
         assert_eq!(page(&chat, &conversation).await.sequence, before.sequence);
 
@@ -3099,10 +3096,9 @@ mod tests {
                 "requestID":"p", "title":"Run command", "outcomeLabel":"Allow once", "allowed":true
             }})),
         ]).await.unwrap();
-        let notification = notifications
-            .try_recv()
-            .expect("permission boundary is published")
-            .frame;
+        let published = published();
+        assert_eq!(published.len(), 1, "only the permission boundary");
+        let notification = &published[0];
         assert_eq!(
             notification["method"],
             NOTIFICATION_CONVERSATION_TRANSCRIPT_DELTA
@@ -3112,10 +3108,6 @@ mod tests {
             .unwrap()
             .iter()
             .any(|item| item["kind"] == "permission"));
-        assert!(matches!(
-            notifications.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
         assert_eq!(
             page(&chat, &conversation).await.sequence,
             before.sequence + 1

@@ -1,7 +1,4 @@
 fn main() {
-    println!("cargo:rerun-if-changed=migrations");
-    println!("cargo:rerun-if-changed=src/storage/payload/migrations");
-
     // `test_seams`: the environment overrides tests and the UI harness drive
     // (test agents, download redirects, an in-memory secret store). Every
     // debug build has them; an optimized build has them only with the

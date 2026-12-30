@@ -3,7 +3,7 @@
   "method": "computerUse.daemonChanged",
   "params": {
     "socket": "/Users/example/.ottam/computer-use.sock",
-    "driverVersion": "0.70.7",
+    "driverVersion": "0.87.0",
     "grants": {
       "accessibility": "granted",
       "screenRecording": "notGranted"

@@ -3,7 +3,7 @@
 that leaves one behind.
 
 The probe's cleanup (`catalog_probe` on each definition in
-backend/crates/ottam-core/src/agent/registry.rs) rests on what a pinned
+backend/crates/ottam-agent/src/registry.rs) rests on what a pinned
 adapter stores for a bare `session/new`. Recheck it at every pin bump:
 
     scripts/check-probe-leftovers.py snapshot --ottam-home <dir> > before.json

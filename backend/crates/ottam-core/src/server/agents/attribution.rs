@@ -15,8 +15,8 @@
 
 use super::conversation_runner::ConversationRunContext;
 use super::task_index::{is_lifecycle, KeyView, LostTask, Route, TaskIndex, TaskOwner};
-use crate::agent::{AgentId, HarnessSessionId};
-use crate::diagnostics::{is_log_point, BoundedCounts};
+use ottam_agent::{AgentId, HarnessSessionId};
+use ottam_agent::diagnostics::{is_log_point, BoundedCounts};
 use ottam_protocol::{
     AgentUpdate, ConversationID, ConversationRunID, ProjectID, RunOrigin, WorkspaceID,
 };

@@ -1,7 +1,7 @@
 use crate::server::client_link::{ClientResponse, PendingClientRequests};
 use crate::server::outbound::{ConnectionId, OutboundSink};
-use crate::terminal::TerminalOutputQueue;
 use ottam_protocol::{ProtocolError, RequestID};
+use ottam_terminal::TerminalOutputQueue;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};

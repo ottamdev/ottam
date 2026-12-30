@@ -7,7 +7,7 @@
 //! tool path like a legacy Claude control call, and stamps everything the
 //! child's own session sends with the thread it belongs to. Attribution of
 //! the child session itself lives in `attribution.rs` (rule 9).
-use crate::agent::{SubagentFollowUpTool, SubagentHandbackTool, SubagentMessageTools};
+use ottam_agent::{SubagentFollowUpTool, SubagentHandbackTool, SubagentMessageTools};
 use crate::server::chat::{
     image_call, NATIVE_ANCHOR_KEY, NATIVE_FOLLOW_UP_STAMP, NATIVE_THREAD_STAMP,
 };

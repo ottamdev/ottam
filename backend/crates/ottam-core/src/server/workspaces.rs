@@ -2,13 +2,13 @@ use super::handlers::current_branch;
 use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::AgentServer;
-use ottam_git::git::canonical_git_root;
-use crate::storage::ensure_workspace_paths;
-use crate::storage::models::{ProjectSourceKind as DomainProjectSourceKind, Workspace};
-use crate::storage::repositories::{WorkspaceDetailRecord, WorkspaceRepository};
-use crate::storage::StorageError;
 use diesel::Connection;
+use ottam_git::git::canonical_git_root;
 use ottam_protocol::*;
+use ottam_storage::ensure_workspace_paths;
+use ottam_storage::models::{ProjectSourceKind as DomainProjectSourceKind, Workspace};
+use ottam_storage::repositories::{WorkspaceDetailRecord, WorkspaceRepository};
+use ottam_storage::StorageError;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -83,7 +83,7 @@ impl AgentServer {
             Err(response) => return response,
         };
         let workspace_id =
-            match crate::storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
+            match ottam_storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
                 Ok(id) => id,
                 Err(error) => return core_error_response(request.id, -32000, error.into()),
             };
@@ -119,7 +119,7 @@ impl AgentServer {
             Err(response) => return response,
         };
         let workspace_id =
-            match crate::storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
+            match ottam_storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
                 Ok(id) => id,
                 Err(error) => return core_error_response(request.id, -32000, error.into()),
             };
@@ -149,7 +149,7 @@ impl AgentServer {
             Err(message) => return error_response(request.id, -32602, message),
         };
         let workspace_id =
-            match crate::storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
+            match ottam_storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
                 Ok(id) => id,
                 Err(error) => return core_error_response(request.id, -32000, error.into()),
             };
@@ -192,7 +192,7 @@ impl AgentServer {
             Err(response) => return response,
         };
         let workspace_id =
-            match crate::storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
+            match ottam_storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
                 Ok(id) => id,
                 Err(error) => return core_error_response(request.id, -32000, error.into()),
             };
@@ -245,7 +245,7 @@ impl AgentServer {
                 Err(response) => return response,
             };
         let workspace_id =
-            match crate::storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
+            match ottam_storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
                 Ok(id) => id,
                 Err(error) => return core_error_response(request.id, -32000, error.into()),
             };
@@ -320,12 +320,12 @@ impl AgentServer {
                 Err(response) => return response,
             };
         let workspace_id =
-            match crate::storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
+            match ottam_storage::models::WorkspaceId::try_from(params.workspace_id.0.as_str()) {
                 Ok(id) => id,
                 Err(error) => return core_error_response(request.id, -32000, error.into()),
             };
         let project_id =
-            match crate::storage::models::ProjectId::try_from(params.project_id.0.as_str()) {
+            match ottam_storage::models::ProjectId::try_from(params.project_id.0.as_str()) {
                 Ok(id) => id,
                 Err(error) => return core_error_response(request.id, -32000, error.into()),
             };

@@ -1,15 +1,13 @@
 //! Memory-owned transcript revisions. No coordinator lock crosses a database await.
 use super::{assembly::*, partial_capture_problem, to_wire_with_live, ChatService, Repo};
-use crate::{
-    core_error::CoreError,
-    diagnostics::{is_log_point, BoundedCounts},
-    storage::{
-        repositories::transcript::{prefix, TranscriptDetail, TranscriptRecord, TranscriptRow},
-        Database, StorageError,
-    },
-};
-use ottam_protocol::*;
+use crate::core_error::CoreError;
 use diesel::prelude::*;
+use ottam_agent::diagnostics::{is_log_point, BoundedCounts};
+use ottam_protocol::*;
+use ottam_storage::{
+    repositories::transcript::{prefix, TranscriptDetail, TranscriptRecord, TranscriptRow},
+    Database, StorageError,
+};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -1362,10 +1360,10 @@ impl TranscriptCoordinator {
             return Ok(());
         }
         let conv = conversation.0.clone();
-        let id = crate::storage::models::ConversationRunId::try_from(run.0.clone())?;
+        let id = ottam_storage::models::ConversationRunId::try_from(run.0.clone())?;
         self.database
             .run("transcript.validateRun", move |connection| {
-                let run = crate::storage::repositories::RunRepository::get_run(connection, &id)?;
+                let run = ottam_storage::repositories::RunRepository::get_run(connection, &id)?;
                 if run.conversation_id.to_string() != conv {
                     return Err(StorageError::new(
                         "storageConstraint",
@@ -1374,8 +1372,8 @@ impl TranscriptCoordinator {
                 }
                 if !matches!(
                     run.status,
-                    crate::storage::models::RunStatus::Queued
-                        | crate::storage::models::RunStatus::Running
+                    ottam_storage::models::RunStatus::Queued
+                        | ottam_storage::models::RunStatus::Running
                 ) {
                     return Err(StorageError::new(
                         "runNoLongerActive",
@@ -2137,7 +2135,7 @@ impl TranscriptCoordinator {
             let _ = self
                 .database
                 .run("transcript.recordLoss", move |connection| {
-                    use crate::storage::schema::transcript_capture as capture;
+                    use ottam_storage::schema::transcript_capture as capture;
                     diesel::update(capture::table.find(run))
                         .set((capture::state.eq("partial"), capture::gaps_json.eq(gaps)))
                         .execute(connection)?;
@@ -2494,7 +2492,7 @@ impl TranscriptCoordinator {
         let stored = self
             .database
             .run("transcript.reviseBackgroundTask", move |connection| {
-                crate::storage::database::recorded_transaction(
+                ottam_storage::database::recorded_transaction(
                     connection,
                     "transcript.reviseBackgroundTask",
                     |connection| {
@@ -2669,12 +2667,12 @@ impl TranscriptCoordinator {
     }
 
     async fn write_item(&self, item: &LiveItem) -> Result<(), StorageError> {
-        use crate::storage::schema::transcript_checkpoint_bodies as bodies;
+        use ottam_storage::schema::transcript_checkpoint_bodies as bodies;
         let existing_id = item.record.row.id.clone();
         let existing = self
             .database
             .run("transcript.checkPublished", move |connection| {
-                use crate::storage::schema::transcript_items as items;
+                use ottam_storage::schema::transcript_items as items;
                 Ok(items::table
                     .find(existing_id)
                     .select(items::revision)
@@ -2699,7 +2697,7 @@ impl TranscriptCoordinator {
         let body_revision = if base > 0 {
             self.database
                 .run("transcript.bodyHead", move |connection| {
-                    use crate::storage::schema::transcript_checkpoint_heads as heads;
+                    use ottam_storage::schema::transcript_checkpoint_heads as heads;
                     Ok(heads::table
                         .find(&id)
                         .select(heads::revision)
@@ -2762,7 +2760,7 @@ impl TranscriptCoordinator {
         let record = item.record.clone();
         self.database
             .run("transcript.publishCheckpoint", move |connection| {
-                crate::storage::database::recorded_transaction(
+                ottam_storage::database::recorded_transaction(
                     connection,
                     "transcript.publishCheckpoint",
                     |connection| {
@@ -2787,7 +2785,7 @@ impl TranscriptCoordinator {
             let removed = self
                 .database
                 .run("transcript.collectOldBodies", move |connection| {
-                    use crate::storage::schema::transcript_checkpoint_heads as heads;
+                    use ottam_storage::schema::transcript_checkpoint_heads as heads;
                     let head = heads::table
                         .find(&id)
                         .select(heads::revision)

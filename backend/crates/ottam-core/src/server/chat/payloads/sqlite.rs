@@ -1,9 +1,9 @@
 //! SQLite paging and descriptors using the existing RPC and checkpoint boundaries.
 use super::*;
-use crate::storage::payload::{Manifest, Reader, RevisionKey};
 use ottam_protocol::{
     ConversationReadTranscriptPayloadParams, ConversationReadTranscriptPayloadResult,
 };
+use ottam_storage::payload::{Manifest, Reader, RevisionKey};
 
 pub(super) fn descriptor(manifest: Manifest) -> TranscriptPayload {
     let unavailable = manifest
@@ -117,10 +117,10 @@ impl super::super::ChatService {
                     StorageError::new("payloadReadFailed", "Cache read admission stopped")
                 })?;
         let restored = if !pending {
-            let home = home.clone();
+            let cache_database = self.database.clone();
             let lookup_key = key.clone();
             let recovery = tokio::task::spawn_blocking(move || {
-                crate::storage::payload::cache::Cache::open(&home)?.recovery(&lookup_key)
+                cache_database.payload_cache()?.recovery(&lookup_key)
             })
             .await
             .map_err(|_| StorageError::new("payloadReadFailed", "Cache lookup stopped"))?
@@ -135,7 +135,7 @@ impl super::super::ChatService {
                         .agent_id
                         .ok_or_else(|| "Original agent identifier is unavailable".to_owned())?;
                     if registry
-                        .definition(&crate::agent::AgentId(agent.clone()))
+                        .definition(&ottam_agent::AgentId(agent.clone()))
                         .is_err()
                     {
                         return Err("This agent was removed".into());
@@ -179,8 +179,7 @@ impl super::super::ChatService {
         let attempted_recovery = restored.is_some();
         let read = tokio::task::spawn_blocking(move || {
             let _gate = database.payload_cache_gate().lock().unwrap();
-            let mut cache =
-                crate::storage::payload::cache::Cache::open(&home).map_err(read_error)?;
+            let mut cache = database.payload_cache().map_err(read_error)?;
             if let Some(bodies) = restored {
                 if cache.recovery(&key).map_err(read_error)?.is_some() {
                     database.payload_worker().check_storage_space(bodies.iter().map(|body| body.len() as u64).sum()).map_err(read_error)?;

@@ -24,17 +24,37 @@ const DEFERRED_SLOTS: usize = 4;
 #[derive(Clone)]
 pub(super) struct DeferredLane {
     slots: Arc<Semaphore>,
+    capacity: u32,
 }
 
 impl DeferredLane {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             slots: Arc::new(Semaphore::new(capacity)),
+            capacity: u32::try_from(capacity).unwrap_or(u32::MAX),
         }
     }
 
     pub(super) fn try_acquire(&self) -> Result<OwnedSemaphorePermit, ()> {
         Arc::clone(&self.slots).try_acquire_owned().map_err(|_| ())
+    }
+
+    /// Every slot, once the work holding them lets go. The semaphore is fair,
+    /// so from the moment this waits, `try_acquire` refuses new work.
+    pub(super) async fn acquire_all(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.slots)
+            .acquire_many_owned(self.capacity)
+            .await
+            .ok()
+    }
+
+    pub(super) fn is_idle(&self) -> bool {
+        self.slots.available_permits() == self.capacity as usize
+    }
+
+    /// Refuse all new work for good; work already holding a slot runs on.
+    pub(super) fn close(&self) {
+        self.slots.close();
     }
 }
 
@@ -165,6 +185,10 @@ impl DeferredResponses {
     /// A slot, taken before work whose refusal must leave nothing changed.
     pub(super) fn try_admit(&self) -> Result<OwnedSemaphorePermit, ()> {
         self.lane.try_acquire()
+    }
+
+    pub(super) fn lane(&self) -> &DeferredLane {
+        &self.lane
     }
 
     /// Run admitted work that answers no request itself, so shutdown still

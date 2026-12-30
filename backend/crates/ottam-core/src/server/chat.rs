@@ -24,18 +24,18 @@ pub(super) use delegation::{ChildLink, DelegatedChild, NewChild, PutBack, Waitin
 pub(super) use history::{HISTORY_DEFAULT_ENTRIES, HISTORY_MAX_ENTRIES};
 pub(super) use runs::{BeginRunRecord, ConfirmedSelection};
 
-use crate::storage::error::StorageError;
-use crate::storage::models::WorkspaceId;
-use crate::storage::repositories::WorkspaceRepository;
-use crate::storage::Database;
-use ottam_protocol::WorkspaceID;
 use diesel::sqlite::SqliteConnection;
 use ids::{parse_workspace_id, unknown_workspace};
+use ottam_protocol::WorkspaceID;
+use ottam_storage::error::StorageError;
+use ottam_storage::models::WorkspaceId;
+use ottam_storage::repositories::WorkspaceRepository;
+use ottam_storage::Database;
 use std::path::PathBuf;
 
 #[derive(Clone)]
 pub(super) struct ChatService {
-    registry: Option<std::sync::Arc<crate::agent::AgentRegistry>>,
+    registry: Option<std::sync::Arc<ottam_agent::AgentRegistry>>,
     database: Database,
     home: PathBuf,
     workspace_id: WorkspaceID,
@@ -47,7 +47,7 @@ pub(super) struct ChatService {
 impl ChatService {
     pub(super) fn with_registry(
         mut self,
-        registry: Option<std::sync::Arc<crate::agent::AgentRegistry>>,
+        registry: Option<std::sync::Arc<ottam_agent::AgentRegistry>>,
     ) -> Self {
         self.registry = registry;
         self
@@ -114,9 +114,9 @@ fn ensure_workspace_active(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::schema::workspaces;
     use chrono::Utc;
     use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
+    use ottam_storage::schema::workspaces;
     use tempfile::TempDir;
 
     #[tokio::test]

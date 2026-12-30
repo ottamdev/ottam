@@ -7,15 +7,15 @@
 //! user answers.
 
 use super::{AppVerdict, ComputerUse, DESKTOP_RULE};
-use crate::agent::{
+use ottam_agent::{
     AgentId, HarnessPermissionBroker, HarnessPermissionOption, HarnessPermissionOptionKind,
     HarnessPermissionOutcome, HarnessPermissionRequest, HarnessSessionId,
 };
-use crate::mcp::{CallOrigin, ComputerConsent, ComputerTargets, ControlHold};
 use crate::server::outbound::OutboundSink;
-use crate::storage::Database;
 use futures::future::BoxFuture;
+use ottam_mcp::{CallOrigin, ComputerConsent, ComputerTargets, ControlHold};
 use ottam_protocol::{ComputerUseAppRuleKind, ConversationID, ConversationRunID};
+use ottam_storage::Database;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -119,10 +119,10 @@ impl ComputerUseGate {
 
     async fn admit_targets(&self, origin: CallOrigin, targets: ComputerTargets) -> Result<ControlHold, String> {
         let caller = &origin.caller;
-        let Some(session_id) = caller.session_id.as_ref() else {
+        let Some(session_id) = caller.session_id() else {
             return Err("Ottam couldn't tell which chat made this call, so it can't ask to control an app.".into());
         };
-        let Some(run) = self.runs.run(&caller.agent_id, session_id) else {
+        let Some(run) = self.runs.run(caller.agent_id(), session_id) else {
             return Err("Ottam asks before an agent controls an app, and no turn of this chat is running to ask in.".into());
         };
         let mut wanted: Vec<Target> = targets
@@ -246,7 +246,7 @@ impl ComputerUseGate {
             "Denied".into(),
         ));
         let request = HarnessPermissionRequest {
-            agent_id: origin.caller.agent_id.clone(),
+            agent_id: origin.caller.agent_id().clone(),
             session_id: session_id.clone(),
             tool_call: json!({
                 // The agent's tool call when the harness names it, so the

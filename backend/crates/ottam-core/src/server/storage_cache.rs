@@ -1,15 +1,11 @@
 //! Cache operations run off the dispatcher and never load a harness to evict.
-use crate::storage::{
-    payload::{
-        self,
-        cache::{Cache, Recovery},
-        RevisionKey,
-    },
-    Database, StorageError,
-};
 use diesel::{
     prelude::*,
     sql_types::{BigInt, Nullable, Text},
+};
+use ottam_storage::{
+    payload::{self, cache::Recovery, RevisionKey},
+    Database, StorageError,
 };
 
 #[derive(QueryableByName)]
@@ -64,7 +60,7 @@ pub(super) async fn sweep(
         let current_limit = limit.take();
         let result = tokio::task::spawn_blocking(move || -> Result<_, StorageError> {
             let _gate = database.payload_cache_gate().lock().unwrap();
-            let mut cache = Cache::open(database.home()).map_err(error)?;
+            let mut cache = database.payload_cache().map_err(error)?;
             let mut protected = database.payload_leases().lock().unwrap().clone();
             protected.extend(database.payload_worker().active_keys());
             protected.extend(database.payload_cache_read_keys());
@@ -187,7 +183,7 @@ mod tests {
         .await;
         assert_eq!(response["result"]["limitGb"], 12);
         drop(database);
-        let database = Database::open(home.path().to_owned()).unwrap();
+        let database = crate::test_sqlite::reopen_home(home.path()).await;
         let response = handle_storage_request(
             &database,
             ProtocolRequest::new(RequestID::Number(3), "storage.status", json!({})),

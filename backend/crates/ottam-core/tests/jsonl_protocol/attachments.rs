@@ -1,7 +1,7 @@
 use crate::support::{
     assert_error_data_kind, assert_success_response, CoreProcess, FakeAcpRuntime, GitRepoFixture,
 };
-use ottam_core::storage::schema::conversation_attachments;
+use ottam_storage::schema::conversation_attachments;
 use diesel::connection::{Connection, SimpleConnection};
 use diesel::sqlite::SqliteConnection;
 use diesel::{QueryDsl, RunQueryDsl};

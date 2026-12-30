@@ -167,26 +167,27 @@ async fn payload_codex_recovered_output_replaces_short_terminal_chunks() {
     );
 }
 
-/// The AIR adapters' and Oh-My-Pi's recorded tool calls, decoded by the SDK
-/// as core receives them. AIR sends each fact once: the command's bytes only
+/// The AIR adapters' and Oh-My-Pi's recorded tool calls, decoded by the ACP
+/// adapter as core receives them. AIR sends each fact once: the command's bytes only
 /// as a terminal chunk, and Claude's edit only as a diff block. Oh-My-Pi's
 /// completion references the terminal and carries a `rawOutput` result
 /// envelope, which must not replace the streamed bytes.
 #[tokio::test]
 async fn payload_recorded_air_tool_calls_keep_terminal_bytes_and_diffs() {
-    use agent_client_protocol::v1::schema::{SessionNotification, SessionUpdate};
+    use ottam_acp::test_support::decode_session_update;
+    use ottam_agent::HarnessUpdateKind;
     // Claude 0.94 and later drop the command's trailing newline.
     for (recording, listed) in [
         (
-            include_str!("../../../agent/fixtures/codex-acp-2.18.0.json"),
+            include_str!("../../../../../ottam-acp/fixtures/codex-acp-2.18.0.json"),
             &b"README.md\nnotes.txt\nsrc\nhello-from-shell\n"[..],
         ),
         (
-            include_str!("../../../agent/fixtures/claude-agent-acp-0.119.2.json"),
+            include_str!("../../../../../ottam-acp/fixtures/claude-agent-acp-0.119.2.json"),
             &b"notes.txt\nREADME.md\nsrc\nhello-from-shell"[..],
         ),
         (
-            include_str!("../../../agent/fixtures/omp-19.8.14.json"),
+            include_str!("../../../../../ottam-acp/fixtures/omp-19.8.14.json"),
             &b"README.md\nnotes.txt\nsrc\nhello-from-shell\n"[..],
         ),
     ] {
@@ -195,12 +196,12 @@ async fn payload_recorded_air_tool_calls_keep_terminal_bytes_and_diffs() {
             if message["method"] != "session/update" {
                 continue;
             }
-            let notification: SessionNotification =
-                serde_json::from_value(message["params"].clone()).unwrap();
-            let payload = match notification.update {
-                SessionUpdate::ToolCall(call) => serde_json::to_value(call).unwrap(),
-                SessionUpdate::ToolCallUpdate(update) => serde_json::to_value(update).unwrap(),
-                _ => continue,
+            let Some((
+                _,
+                HarnessUpdateKind::ToolCall(payload) | HarnessUpdateKind::ToolCallUpdate(payload),
+            )) = decode_session_update("recording", &message["params"])
+            else {
+                continue;
             };
             update(&chat, &conversation, &run, payload).await;
         }
@@ -529,8 +530,7 @@ async fn payload_blocked_io_leaves_database_available_and_deletion_drains_writer
     );
     release.send(()).unwrap();
     deletion.await.unwrap();
-    let mut maintenance =
-        crate::storage::payload::maintenance::Maintenance::open(&chat.home).unwrap();
+    let mut maintenance = chat.database.payload_maintenance().unwrap();
     assert!(maintenance.candidates(0).unwrap().is_empty());
 }
 

@@ -17,7 +17,7 @@ use crate::server::attention::Attention;
 use crate::server::client_link::PendingClientRequests;
 use crate::server::outbound::{AttachedRegistry, ConnectionId, OutboundSink};
 use crate::server::transport::{reader_task, writer_task, InboundMessage};
-use crate::terminal::TerminalOutputQueue;
+use ottam_terminal::TerminalOutputQueue;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};

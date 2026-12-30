@@ -1,0 +1,33 @@
+[package]
+name = "ottam-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# `Database::open_test_home` for Core's unit tests. Only dev-dependencies
+# enable it; a release core never links it.
+test-support = ["dep:tempfile"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+diesel = { version = "=2.3.12", features = ["sqlite", "r2d2"] }
+diesel_migrations = "=2.3.2"
+fs2 = "0.4"
+libsqlite3-sys = { version = "=0.38.2", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "=1.26.0", features = ["v7"] }
+zstd = "0.13"
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+# Turns off SQLite's memory statistics before the unit-test binary's first
+# connection; see `test_home`.
+ctor = "=1.0.13"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

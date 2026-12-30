@@ -196,16 +196,10 @@ struct PromptPlan {
 /// recorded ids.
 fn native_subagent_frames(recording: &str, scenario: &str, session_id: &str) -> Vec<Value> {
     let fixture = match recording {
-        "codex" => include_str!(
-            "../../ottam-core/src/agent/fixtures/codex-native-subagents-2.1.1.json"
-        ),
-        "claude" => include_str!(
-            "../../ottam-core/src/agent/fixtures/claude-native-subagents-0.85.1.json"
-        ),
+        "codex" => include_str!("../../ottam-acp/fixtures/codex-native-subagents-2.1.1.json"),
+        "claude" => include_str!("../../ottam-acp/fixtures/claude-native-subagents-0.85.1.json"),
         // ACP Subagent Sessions as oh-my-pi's open PR emits them; hand-built.
-        "omp" => include_str!(
-            "../../ottam-core/src/agent/fixtures/omp-subagent-sessions-pr15043.json"
-        ),
+        "omp" => include_str!("../../ottam-acp/fixtures/omp-subagent-sessions-pr15043.json"),
         other => panic!("no native subagent recording named {other:?}"),
     };
     let fixture: Value = serde_json::from_str(fixture).expect("recorded native subagents");
@@ -909,7 +903,7 @@ fn main() {
                 }
                 if matches!(plan.behavior, PromptBehavior::SubagentThreads) {
                     let recording: Value = serde_json::from_str(include_str!(
-                        "../../ottam-core/src/agent/fixtures/claude-subagents-0.85.1.json"
+                        "../../ottam-acp/fixtures/claude-subagents-0.85.1.json"
                     ))
                     .expect("recorded subagent turn");
                     let frames: Vec<Value> = recording["claudeAsyncParallel"]
@@ -1065,7 +1059,7 @@ fn main() {
                 }
                 if matches!(plan.behavior, PromptBehavior::AsyncTasks) {
                     let fixtures: Value = serde_json::from_str(include_str!(
-                        "../../ottam-core/src/agent/fixtures/async-tasks.json"
+                        "../../ottam-acp/fixtures/async-tasks.json"
                     ))
                     .expect("async task frames");
                     for adapter in ["claude", "codex"] {
@@ -1353,7 +1347,7 @@ fn main() {
                         | PromptBehavior::SessionFailure
                 ) {
                     let fixtures: Vec<Value> = serde_json::from_str(include_str!(
-                        "../../ottam-core/src/agent/fixtures/session-signals.json"
+                        "../../ottam-acp/fixtures/session-signals.json"
                     ))
                     .expect("synthetic signals");
                     let index = match plan.behavior {
@@ -1492,7 +1486,7 @@ fn main() {
                     }
                     PromptBehavior::SessionFailure => {
                         let fixtures: Vec<Value> = serde_json::from_str(include_str!(
-                            "../../ottam-core/src/agent/fixtures/session-signals.json"
+                            "../../ottam-acp/fixtures/session-signals.json"
                         ))
                         .expect("synthetic signals");
                         emit(

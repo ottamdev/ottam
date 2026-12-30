@@ -1,13 +1,13 @@
 //! SQLite-free normalization, shared by durable and live transcript assembly.
 use super::subagents::StoredMetadata;
 use super::{decode, encode, is_backgrounded, normalize_tool, stamp_background};
-use crate::storage::{
-    repositories::transcript::{TranscriptDetail, TranscriptRecord, TranscriptRow},
-    StorageError,
-};
 use ottam_protocol::{
     AgentUpdate, AsyncTaskState, SubagentThreadSource, SubagentThreadState,
     TranscriptBackgroundTask, TranscriptPlanEntry, TranscriptTool,
+};
+use ottam_storage::{
+    repositories::transcript::{TranscriptDetail, TranscriptRecord, TranscriptRow},
+    StorageError,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -198,7 +198,7 @@ impl TranscriptAssembler<'_> {
                         .and_then(Value::as_str)
                         .map(str::to_owned);
                 }
-                let incoming = crate::agent::metadata::transcript_metadata(&payload);
+                let incoming = ottam_acp::metadata::transcript_metadata(&payload);
                 let mut metadata: StoredMetadata = decode(&row.adapter_metadata_json)?;
                 metadata.adapter.parent_tool_call_id = incoming
                     .parent_tool_call_id

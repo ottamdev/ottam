@@ -5,25 +5,29 @@ status: active
 
 # ACP and Agent Runtimes
 
-Core speaks Agent Client Protocol to adapters pinned in `agent/registry.rs`;
-Swift presents state and never speaks ACP. This doc records adapter behavior
-seen on the wire, cross-boundary rules, and decisions not to undo. A version
-named with an observation is where it was taken, not rechecked at the pin.
+Core speaks Agent Client Protocol to adapters pinned in the `ottam-agent`
+registry (`ottam-agent/src/registry.rs`); Swift presents state and never
+speaks ACP. This doc records adapter behavior seen on the wire,
+cross-boundary rules, and decisions not to undo. A version named with an
+observation is where it was taken, not rechecked at the pin.
 
 ## Ownership
 
 - ACP is one provider behind the agent-owned harness contract
-  (`agent/harness.rs`): the registry builds harnesses only through the
+  (`ottam-agent/src/harness.rs`): the registry builds harnesses only through the
   `AdapterFactory` Core injects, and no ACP SDK type crosses it (decided
   2026-12-19, because Ottam orchestrates several harnesses and ACP only
-  reaches one). The harness, not its caller, reports whether failed input was
-  delivered; only a refused or unsupported send may be resent. `cancel`
+  reaches one). The adapter is the `ottam-acp` crate, the only one that uses
+  the SDK; it depends on the contract, never on Core
+  ([Core](core.md#acp-adapter)). The harness, not its caller, reports whether
+  failed input was delivered; only a refused or unsupported send may be
+  resent. `cancel`
   answers once the stop starts; the turn settles separately.
-- One ordered actor per adapter (`agent/acp/actor.rs`) owns connection
+- One ordered actor per adapter (`ottam-acp/src/actor.rs`) owns connection
   commands and completion events. Its shutdown acknowledgement is the teardown
   commit: after it, cancellation never restores a false Ready. Shutdown sends
   `session/cancel` and waits briefly so a turn ends on the agent's `stopReason`.
-- `CLIENT_FEATURES` (`agent/acp/features.rs`) is the only source of what
+- `CLIENT_FEATURES` (`ottam-acp/src/features.rs`) is the only source of what
   `initialize` advertises. Capability handling keys off the agent's
   `initialize` answer, never its id; verdicts are derived, never stored.
 - `session/request_permission` waits for the user in a `ConnectionTo::spawn`
@@ -34,18 +38,18 @@ named with an observation is where it was taken, not rechecked at the pin.
 
 Turn usage comes from `usage` on the `session/prompt` answer. Schema 1.26
 dropped that field for `token_usage` updates, but the adapters still send it,
-so core decodes the answer with its own type (`agent/acp/prompt.rs`). Core
+so core decodes the answer with its own type (`ottam-acp/src/prompt.rs`). Core
 doesn't advertise `session.tokenUsage`: codex-acp would then move its
 counts to the new updates. What a turn's usage counts differs per adapter
 (`AgentDefinition::turn_usage_scope`): Claude and OpenCode count the main
 agent without subagents, Codex only the turn's last model request, others the
 whole turn. `cost` is not surfaced. Plan usage is account-wide
-(`agent/plan_usage.rs`): live from Claude's `_claude/rateLimit.unifiedWindows`,
-else a probe of the bundled CLI (Claude `get_usage`, Codex
+(`ottam-agent/src/plan_usage.rs`): live from Claude's
+`_claude/rateLimit.unifiedWindows`, else a probe of the bundled CLI (Claude `get_usage`, Codex
 `account/rateLimits/read`) that makes no transcript, rollout or model call.
 Codex 2.14+ and Claude 0.117+ also push the unstable quota RFD's
 `quota/status_update`, which core claims unread (`QUOTA_STATUS_UPDATE` in
-`agent/acp/actor.rs`) while `agent/plan_usage.rs` owns plan limits.
+`ottam-acp/src/actor.rs`) while `ottam-agent`'s plan usage owns plan limits.
 Per-model weekly caps come only from the probe; windows key by kind and model,
 not label. Live Claude values are 0–1, the probe's 0–100. Antigravity has no
 plan usage: core runs agy only as `agy acp`, whose answers carry the plan tier
@@ -58,7 +62,7 @@ third-party app unsupported on consumer plans). Print mode also rejects
 
 The SDK's `SessionUpdate` is a closed enum whose typed handler logs a failed
 frame payload included, so core claims every `session/update` raw
-(`decode_session_update`, `agent/acp/protocol.rs`). The SDK answers an
+(`decode_session_update`, `ottam-acp/src/protocol.rs`). The SDK answers an
 unclaimed request `method_not_found` itself, but parks an unclaimed
 notification carrying a `sessionId` until a dynamic handler exists; core adds
 none. A catch-all registered last records both as unhandled, answers the
@@ -66,14 +70,14 @@ request, and drops the notification. It runs before dynamic handlers:
 adopting the SDK's session helpers means removing it. Declines use
 `retry: false`; a retry parks the frame, up to the SDK's cap.
 
-Dropped traffic logs as `Unhandled agent traffic` (`crate::diagnostics`) with
+Dropped traffic logs as `Unhandled agent traffic` (`ottam_agent::diagnostics`) with
 a label and the payload's shape, never values. Labels: `update:<tag>`,
 `malformed:<tag>`, `field:<tag>` (debug builds: dropped field, defaulted
 value, skipped list item ending `[]`), `unmodeled:<kind>`, `extension`
 (unknown `_meta` key), `notification:<method>`, `request:<method>`
 (catch-all), `elicitation:mode|scope|field` (form declined).
-`unhandled_nothing_in_the_recorded_sessions` (`agent/acp/tests.rs`) replays
-`agent/fixtures/`; adding an agent is one registry entry plus a recording. The
+`unhandled_nothing_in_the_recorded_sessions` (`ottam-acp/src/tests.rs`) replays
+`ottam-acp/fixtures/`; adding an agent is one registry entry plus a recording. The
 ACP wire log misses a Claude agent on an existing home: `RefreshSafeTransport`
 spawns it outside the SDK's debug hook.
 
@@ -93,7 +97,7 @@ delivered. A → B → A resumes A's session with no catch-up; replay is text on
 ## Agent Questions (Form Elicitation)
 
 Core advertises `elicitation.form` only and claims `elicitation/create` raw so
-AIR markers survive (`agent/acp/elicitation.rs`). A select pairs with its
+AIR markers survive (`ottam-agent/src/elicitation.rs`). A select pairs with its
 free-text companion by `_meta.jetbrains.air.customAnswer` (Claude, Codex), else
 `<key>_custom` (OpenCode, Claude) or `<key>__other` (oh-my-pi); Codex marks
 secrets `_meta.codex.isSecret`. The broker (`server/agents/permission.rs`) sets
@@ -121,7 +125,7 @@ Node. Only PATH is imported; the rest of a shell's environment is session
 state, or exports such as API keys that would quietly change an agent.
 Resolved Node goes last on an adapter's PATH so the user's own `node` wins in
 agent shells, and first wherever npm or npx re-resolve it from their shebang
-(`agent/node_resolver.rs`).
+(`ottam-agent/src/node_resolver.rs`).
 
 ## Managed Adapter Lifecycle And Setup UI
 
@@ -149,7 +153,8 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   sibling). Purge removes only an unredirected managed home, never vendor state
   (Claude keychain entries, agy's Keychain login, `~/.omp`). Existing-setup
   homes: Ottam never creates, purges, signs out, or cleans locks in them, and
-  never reads their credentials: detection (`agent/setup_detection.rs`) may
+  never reads their credentials: detection
+  (`ottam-agent/src/setup_detection.rs`) may
   check that a Keychain item exists by its attributes, never its secret.
   Detection never writes; it runs the login shell and the CLI's `--version`,
   except for a CLI that updates itself when run. Every harness with an
@@ -160,7 +165,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   creates and loads sessions while signed out, so those never prove sign-in.
   Claude also sends the auth-status RFD's `auth/status_update`; core claims it
   unread once the connection has sent the `_` form
-  (`STANDARD_AUTH_STATUS_UPDATE` in `agent/acp/actor.rs`). Sent alone, it logs
+  (`STANDARD_AUTH_STATUS_UPDATE` in `ottam-acp/src/actor.rs`). Sent alone, it logs
   as unhandled traffic, since core does not read its verdict.
   Adapters read API keys only at launch, so secret-only auth methods are
   hidden. Under `SignInProof::ModelSelector` a clean login exit proves nothing.
@@ -183,12 +188,12 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   token. Existing CLI homes' locks fence Quit, restart and removal.
 - OpenCode is outside `ACP_ADAPTERS` (no terminal output, `_auth/status_update`
   or steering); sign-in is validated by session creation. Every launch loads
-  `agent/plugins/opencode-foreground.js`, which strips `background` from
+  `ottam-agent/src/plugins/opencode-foreground.js`, which strips `background` from
   `shell` (OpenCode resumes the session for its result with no task
   lifecycle, so nothing arms a follow-up) and restores core's environment
   from `OTTAM_SHELL_ENVIRONMENT`. Subagents always run in the background:
   core advertises `opencode/child-session-updates`, and
-  `agent/acp/child_sessions.rs` threads each child from the run statuses in
+  `ottam-acp/src/child_sessions.rs` threads each child from the run statuses in
   `opencode/session/child_update`, not from its control call, which
   completes as the child starts. A `subagent` call naming a finished child's
   `sessionID` is a resumed run (`<child>:generation:<n>`) whose prompt it
@@ -219,7 +224,7 @@ agent shells, and first wherever npm or npx re-resolve it from their shebang
   enforced, write/patch emit no diffs, slash output doesn't stream.
 - Oh-My-Pi 19 runs MCP tools as shell commands (`mcp__<server>_<tool>`
   under its `bash` tool), so they reach core as `execute` calls, never as
-  file changes. `agent/acp/xd_devices.rs` rewrote the `xd://` devices omp
+  file changes. `ottam-acp/src/xd_devices.rs` rewrote the `xd://` devices omp
   used before 19 and sees none at the pin. At 19.8 it connects only the MCP
   servers ACP hands it, is not forked despite advertising `session/fork`,
   sends no `async_task_*`, and instead of rejecting a prompt while busy
@@ -322,7 +327,7 @@ each poll would trigger another.
 The probe opens one session in a throwaway adapter and must leave no vendor
 history. What a bare `session/new` stores differs per adapter, so each
 definition declares its cleanup beside the pin (`ProbeCleanup`,
-`agent/catalog_probe.rs`); it rests on adapter internals, so recheck it with
+`ottam-agent/src/catalog_probe.rs`); it rests on adapter internals, so recheck it with
 `scripts/check-probe-leftovers.py` at every pin bump. A failed cleanup logs
 "model catalog probe left a session behind" and still records the catalog.
 CLI-setup homes are probed too (decided 2026-11-13: onboarding needs their
@@ -373,7 +378,7 @@ a follow-up to a finished subagent nor collaboration text.
 ### Background Tasks
 
 Both adapters report `async_task_*` (shapes in
-`agent/fixtures/async-tasks.json`). Codex's `asyncTaskId` is the tool call id,
+`ottam-acp/fixtures/async-tasks.json`). Codex's `asyncTaskId` is the tool call id,
 Claude's the SDK task id; Claude also reports a self-started turn as
 `taskType: "turn"` with no `toolCallId`. Lifecycle goes to the run that
 started the task, even after it ends, and only core declares a task `lost`;

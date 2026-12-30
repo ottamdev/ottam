@@ -23,7 +23,7 @@ ACP adapters need Node (`node`, `npm`, `npx`): Claude 22+, Codex 20+.
 OpenCode, Oh-My-Pi, and Antigravity install as pinned prebuilt binaries.
 Core discovers system installs and offers a managed runtime in agent setup;
 `OTTAM_NODE` overrides discovery.
-Adapter pins live in `backend/crates/ottam-core/src/agent/registry.rs`.
+Adapter pins live in `backend/crates/ottam-agent/src/registry.rs`.
 
 ## Docs
 
@@ -160,7 +160,7 @@ A `--filter` that matches nothing fails. Test logs land in
 | Swift app build | `swift build --package-path app --scratch-path .build/swift --product OttamApp -Xswiftc -warnings-as-errors` |
 | CLI or core Swift | the build above without `--product`, then `./scripts/smoke-core.sh` |
 | Rust core, focused | `./scripts/test-rust-core.sh --lib --filter <pattern>` or `--test chat_storage [--filter <pattern>]`; `--filter` alone implies `--lib` |
-| Other Rust crates | `cargo test -p <package> --quiet` from `backend/` |
+| Other Rust crates | `cargo test -p <package> --quiet` from `backend/`; the first run can build an extra dependency variant (`docs/operations/rust-targets.md`). For `ottam-mcp`, run `cargo build -p ottam-test-mcp` first |
 | Protocol | `cargo run --manifest-path backend/Cargo.toml -p ottam-protocol --bin generate-protocol-artifacts`, then `./scripts/check-protocol-alignment.sh` and `./scripts/build-ios.sh` |
 | Packaging, resources, signing, screenshots | `./scripts/smoke-app-bundle.sh` |
 | Test seams, `#if DEBUG` gates, release contents | `./scripts/smoke-app-bundle.sh --release` |
@@ -176,9 +176,10 @@ on iOS and the iPhone build. Report what ran; never imply pending CI passed.
 `./scripts/install-git-hooks.sh` installs the pre-commit hook (whitespace, append-only
 migrations, secrets, plus the docs check when Markdown changes); fix failures
 rather than bypassing it.
-`scripts/prune-rust-target.sh` cleans `backend/target` past
-`OTTAM_RUST_TARGET_MAX_GB` (default 20; 0 disables), so expect an occasional
-cold build.
+`scripts/prune-rust-target.sh` keeps `backend/target` under
+`OTTAM_RUST_TARGET_MAX_GB` (default 20; 0 disables). It drops incremental data
+first, cleans fully only when that is not enough, and skips while another
+Cargo holds the target; rules in `docs/operations/rust-targets.md`.
 
 Performance experiments follow `docs/operations/performance/README.md`;
 transcript comparisons also follow
@@ -215,7 +216,7 @@ Swift logs use the bundle id as subsystem (`dev.ottam.Ottam`, or
 `dev.ottam.Ottam.dev.<id>` for `run-app.sh` instances). Backend logs live under
 `${OTTAM_LOG_DIR:-${OTTAM_HOME:-$HOME/.ottam}/logs}`; `run-app.sh` instances
 log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
-`RUST_LOG`, default `ottam_core=info,ottam_git=info,warn`.
+`RUST_LOG`, default `ottam_core=info,ottam_git=info,ottam_storage=info,ottam_agent=info,ottam_acp=info,ottam_mcp=info,warn`.
 
 ```sh
 ./scripts/logs-app.sh --all --last 10m
@@ -237,5 +238,5 @@ log under `.build/run-app/<instance>/logs`. Verbosity: `OTTAM_LOG`, then
   `docs/architecture/backend/acp.md`); find it with
   `rg 'Unhandled agent traffic' .build/run-app/*/logs ~/.ottam/logs`. To see
   the raw ACP wire for a bounded local session, run
-  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,ottam_git=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
+  `OTTAM_ACP_WIRE_LOG=1 OTTAM_LOG=ottam_core=info,ottam_git=info,ottam_storage=info,ottam_agent=info,ottam_acp=info,ottam_mcp=info,acp.agent.wire=trace,warn ./scripts/run-app.sh`,
   then delete those logs.

@@ -125,7 +125,7 @@ each step; this page is what both assume.
   migrations run at normal startup
   ([persistence](../architecture/backend/persistence.md)). Installed
   adapters follow a moved pin through core's background reinstall
-  (`backend/crates/ottam-core/src/agent/agent_install_service.rs`).
+  (`backend/crates/ottam-agent/src/agent_install_service.rs`).
 - **Non-goals:** per-component updates; installs from branches, PR or
   Actions artifacts, or unsigned nightlies; GitHub source archives as
   updates; a Mac App Store flavor, which an unsandboxed app that spawns

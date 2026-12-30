@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::{
+use ottam_agent::{
     AdapterFactory, AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentLaunchSpec,
     AgentRuntimeStatus, HarnessAuthState, HarnessFuture, HarnessPermissionOption,
     HarnessPermissionOptionKind, HarnessPermissionOutcome, HarnessPermissionRequest, HarnessPrompt,
@@ -26,16 +26,16 @@ mod orchestration;
 /// (the in-process test engine) puts nothing on the wire.
 #[test]
 fn adapter_package_mirrors_the_definitions_pin() {
-    let definition = |adapter: Option<crate::agent::AdapterPackage>| AgentDefinition {
+    let definition = |adapter: Option<ottam_agent::AdapterPackage>| AgentDefinition {
         adapter,
         ..AgentDefinition::for_test("test")
     };
 
     let scoped = adapter_package(
-        &definition(Some(crate::agent::AdapterPackage {
+        &definition(Some(ottam_agent::AdapterPackage {
             name: "@agentclientprotocol/codex-acp".to_string(),
             version: "1.8.0".to_string(),
-            source: crate::agent::AdapterSource::Npm,
+            source: ottam_agent::AdapterSource::Npm,
         })),
         AgentAdapterInstallState::NotInstalled,
     )
@@ -51,7 +51,7 @@ fn adapter_package_mirrors_the_definitions_pin() {
 /// client having the feature, and no agent entry is never guessed.
 #[test]
 fn compatibility_verdict_joins_agent_and_client_columns() {
-    use crate::agent::ClientSupport::{Partial, Supported, Unsupported};
+    use ottam_acp::ClientSupport::{Partial, Supported, Unsupported};
     use ottam_protocol::AgentFeatureVerdict::*;
     let cases = [
         (Some(true), Supported, Works),
@@ -90,14 +90,14 @@ fn agent_summary_ships_the_definitions_presentation() {
             AgentAdapterInstallState::Installed,
         )
     };
-    let full = summary(crate::agent::AgentPresentation {
+    let full = summary(ottam_agent::AgentPresentation {
         product_name: "Newcomer Code",
         vendor_name: "Newcomer Labs",
         vendor_home: Some("~/.newcomer"),
         brand: Some("newcomer"),
         account_label: "Newcomer providers",
-        sign_in_scope: crate::agent::SignInScope::Home,
-        account_kind: crate::agent::AccountKind::MultiProvider {
+        sign_in_scope: ottam_agent::SignInScope::Home,
+        account_kind: ottam_agent::AccountKind::MultiProvider {
             keyless_providers: &[],
         },
     });
@@ -121,9 +121,9 @@ fn agent_summary_ships_the_definitions_presentation() {
 #[test]
 fn model_providers_leave_out_keyless_providers() {
     let summary = |account_kind, models: &[&str]| {
-        let models: Vec<crate::agent::AgentModelOption> = models
+        let models: Vec<ottam_agent::AgentModelOption> = models
             .iter()
-            .map(|id| crate::agent::AgentModelOption {
+            .map(|id| ottam_agent::AgentModelOption {
                 model_id: id.to_string(),
                 display_name: id.to_string(),
                 ..Default::default()
@@ -142,7 +142,7 @@ fn model_providers_leave_out_keyless_providers() {
         )
         .model_providers
     };
-    let omp = crate::agent::AccountKind::MultiProvider {
+    let omp = ottam_agent::AccountKind::MultiProvider {
         keyless_providers: &["apple"],
     };
 
@@ -161,7 +161,7 @@ fn model_providers_leave_out_keyless_providers() {
     );
     assert_eq!(summary(omp, &[]), None, "never seen is unknown, not none");
     assert_eq!(
-        summary(crate::agent::AccountKind::Subscription, &["openai/gpt"]),
+        summary(ottam_agent::AccountKind::Subscription, &["openai/gpt"]),
         None
     );
 }
@@ -170,16 +170,16 @@ fn model_providers_leave_out_keyless_providers() {
 /// from the catalog; a running one answers from its own `initialize`.
 #[test]
 fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
-    use crate::agent::AcpFeature;
+    use ottam_acp::AcpFeature;
     let definition = AgentDefinition {
-        adapter: Some(crate::agent::AdapterPackage {
+        adapter: Some(ottam_agent::AdapterPackage {
             name: "@agentclientprotocol/claude-agent-acp".to_string(),
             version: "0.81.0".to_string(),
-            source: crate::agent::AdapterSource::Npm,
+            source: ottam_agent::AdapterSource::Npm,
         }),
         ..AgentDefinition::for_test("claude")
     };
-    let cached: crate::agent::ProviderFeatures =
+    let cached: ottam_agent::ProviderFeatures =
         [(AcpFeature::LoadSession, true)].into_iter().collect();
     let row = |summary: &ottam_protocol::AgentSummary, feature: &str| {
         summary
@@ -290,9 +290,47 @@ fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
         "a running adapter's own answer beats the catalog"
     );
 }
-use crate::agent::HarnessAdapter;
-use crate::storage::repositories::WorkspaceRepository;
-use crate::storage::Database;
+
+/// Core's catalog keeps ACP's feature names in `agentAdvertises`, the only
+/// field an older build reads them from, and every other name in
+/// `otherFeatures`, through a real probe.
+#[tokio::test]
+async fn cores_catalog_persists_acp_features_where_older_builds_read_them() {
+    use ottam_agent::memory_harness::{MemoryHarnessFactory, MemoryScript};
+    let home = tempfile::tempdir().unwrap();
+    let catalog = Arc::new(super::model_catalog(home.path()));
+    let mut script = MemoryScript::default();
+    script.capabilities.agent_advertises = [
+        ("loadSession", true),
+        ("session.list", false),
+        ("native.checkpoint", true),
+    ]
+    .into_iter()
+    .collect();
+    let registry = Arc::new(AgentRegistry::with_components(
+        vec![AgentDefinition::for_test("claude")],
+        Arc::new(ReadyProbe),
+        Arc::new(MemoryHarnessFactory::new(script)),
+    ));
+    catalog
+        .probe_now(&registry, &AgentId::new("claude"))
+        .await
+        .expect("the probe settles");
+
+    let persisted: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(home.path().join("model-catalog.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        persisted["claude"]["agentAdvertises"],
+        json!({"loadSession": true, "session.list": false})
+    );
+    assert_eq!(
+        persisted["claude"]["otherFeatures"],
+        json!({"native.checkpoint": true})
+    );
+}
+use ottam_agent::HarnessAdapter;
 use ottam_protocol::{
     AgentEmptyResult, AgentStopReason, AgentUpdate, ConversationEventDeltaParams as WireEventDelta,
     ConversationInitialMessage, ConversationRunInputID, ConversationRunStatus,
@@ -300,6 +338,8 @@ use ottam_protocol::{
     ProtocolRequest, RunInputStatus, RunOrigin, SessionOrigin, WorkingRootSelection,
     METHOD_AGENT_REQUEST_PERMISSION, METHOD_CONVERSATION_EVENT_DELTA,
 };
+use ottam_storage::repositories::WorkspaceRepository;
+use ottam_storage::Database;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -497,7 +537,7 @@ struct FakeFactory {
     /// Shared with every adapter, so a release reaches one not yet created.
     pause_release: Arc<tokio::sync::Semaphore>,
     /// The models adapters created from now on advertise, as a probe reads.
-    offered_models: StdMutex<Vec<crate::agent::AgentModelOption>>,
+    offered_models: StdMutex<Vec<ottam_agent::AgentModelOption>>,
 }
 
 impl FakeFactory {
@@ -524,7 +564,7 @@ impl FakeFactory {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = ids
             .iter()
-            .map(|id| crate::agent::AgentModelOption {
+            .map(|id| ottam_agent::AgentModelOption {
                 model_id: (*id).to_owned(),
                 display_name: id.to_uppercase(),
                 ..Default::default()
@@ -545,7 +585,7 @@ impl AdapterFactory for FakeFactory {
         &self,
         definition: AgentDefinition,
         generation: u64,
-        _services: crate::agent::AdapterServices,
+        _services: ottam_agent::AdapterServices,
     ) -> Arc<dyn HarnessAdapter> {
         let adapter = Arc::new(FakeConversationAdapter {
             pause_release: Arc::clone(&self.pause_release),
@@ -580,9 +620,9 @@ struct FakeConversationAdapter {
     updates_tx: HarnessUpdateSender,
     next_session: AtomicU64,
     cancelled: CancellationToken,
-    live_sessions: StdMutex<Vec<crate::agent::HarnessSessionId>>,
-    deleted_sessions: StdMutex<Vec<crate::agent::HarnessSessionId>>,
-    load_calls: StdMutex<Vec<crate::agent::HarnessSessionId>>,
+    live_sessions: StdMutex<Vec<ottam_agent::HarnessSessionId>>,
+    deleted_sessions: StdMutex<Vec<ottam_agent::HarnessSessionId>>,
+    load_calls: StdMutex<Vec<ottam_agent::HarnessSessionId>>,
     loaded_modes: StdMutex<Vec<Option<String>>>,
     prompts: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
@@ -616,7 +656,7 @@ struct FakeConversationAdapter {
     /// Sessions core asked to stop working on their own.
     out_of_turn_cancels: StdMutex<Vec<String>>,
     /// What such a Stop answers instead of success, and how long it takes.
-    out_of_turn_cancel_error: StdMutex<Option<crate::agent::HarnessError>>,
+    out_of_turn_cancel_error: StdMutex<Option<ottam_agent::HarnessError>>,
     out_of_turn_cancel_delay: StdMutex<Duration>,
     /// Each session's mode, as the actor would track it.
     session_modes: StdMutex<HashMap<String, String>>,
@@ -688,7 +728,7 @@ impl FakeConversationAdapter {
 
     fn set_session_model(
         &self,
-        session_id: &crate::agent::HarnessSessionId,
+        session_id: &ottam_agent::HarnessSessionId,
         model_id: Option<String>,
         thought_level_id: Option<String>,
     ) {
@@ -698,7 +738,7 @@ impl FakeConversationAdapter {
             .insert(session_id.0.clone(), (model_id, thought_level_id));
     }
 
-    fn session_model(&self, session_id: &crate::agent::HarnessSessionId) -> SessionModel {
+    fn session_model(&self, session_id: &ottam_agent::HarnessSessionId) -> SessionModel {
         self.session_models
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -714,7 +754,7 @@ impl FakeConversationAdapter {
             .clone()
     }
 
-    fn set_session_mode(&self, session_id: &crate::agent::HarnessSessionId, mode_id: &str) {
+    fn set_session_mode(&self, session_id: &ottam_agent::HarnessSessionId, mode_id: &str) {
         self.session_modes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -751,14 +791,14 @@ impl FakeConversationAdapter {
             .clear();
     }
 
-    fn recorded_load_calls(&self) -> Vec<crate::agent::HarnessSessionId> {
+    fn recorded_load_calls(&self) -> Vec<ottam_agent::HarnessSessionId> {
         self.load_calls
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
 
-    fn recorded_deleted_sessions(&self) -> Vec<crate::agent::HarnessSessionId> {
+    fn recorded_deleted_sessions(&self) -> Vec<ottam_agent::HarnessSessionId> {
         self.deleted_sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -793,7 +833,7 @@ impl FakeConversationAdapter {
             .clone()
     }
 
-    fn remember_session(&self, session_id: &crate::agent::HarnessSessionId) {
+    fn remember_session(&self, session_id: &ottam_agent::HarnessSessionId) {
         self.live_sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -820,9 +860,9 @@ impl HarnessAdapter for FakeConversationAdapter {
                 session_id: session_id.clone(),
                 cwd: PathBuf::from("/tmp/fake"),
                 state: if self.sessions_busy.load(Ordering::Relaxed) {
-                    crate::agent::HarnessSessionState::Prompting
+                    ottam_agent::HarnessSessionState::Prompting
                 } else {
-                    crate::agent::HarnessSessionState::Active
+                    ottam_agent::HarnessSessionState::Active
                 },
                 last_error: None,
                 current_mode_id: self
@@ -872,7 +912,7 @@ impl HarnessAdapter for FakeConversationAdapter {
         &self,
         cwd: PathBuf,
         config: SessionConfigRequest,
-    ) -> HarnessFuture<'_, crate::agent::HarnessSessionId> {
+    ) -> HarnessFuture<'_, ottam_agent::HarnessSessionId> {
         Box::pin(async move {
             self.new_session_cwds
                 .lock()
@@ -890,7 +930,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                 ));
             }
             let id = self.next_session.fetch_add(1, Ordering::Relaxed);
-            let session_id = crate::agent::HarnessSessionId(format!(
+            let session_id = ottam_agent::HarnessSessionId(format!(
                 "fake-{}-session-{id}",
                 self.definition.agent_id.0
             ));
@@ -931,7 +971,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn load_session(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         _cwd: PathBuf,
     ) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
@@ -968,7 +1008,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn load_session_with_mode(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         cwd: PathBuf,
         mode_id: Option<String>,
     ) -> HarnessFuture<'_, ()> {
@@ -985,7 +1025,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn apply_mode(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         mode_id: String,
     ) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
@@ -1005,7 +1045,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn apply_model(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         switch: ModelSwitch,
     ) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
@@ -1028,7 +1068,7 @@ impl HarnessAdapter for FakeConversationAdapter {
             Ok(())
         })
     }
-    fn delete_session(&self, session_id: crate::agent::HarnessSessionId) -> HarnessFuture<'_, ()> {
+    fn delete_session(&self, session_id: ottam_agent::HarnessSessionId) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
             self.live_sessions
                 .lock()
@@ -1043,7 +1083,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn prompt(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         prompt: HarnessPrompt,
     ) -> HarnessFuture<'_, HarnessStopReason> {
         Box::pin(async move {
@@ -1054,9 +1094,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                 .push(prompt.clone());
             if self
                 .busy_prompts
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                    left.checked_sub(1)
-                })
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1))
                 .is_ok()
             {
                 return Err(HarnessError::new(
@@ -1066,11 +1104,13 @@ impl HarnessAdapter for FakeConversationAdapter {
             }
             if self
                 .refresh_busy_prompts
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1))
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
                 .is_ok()
             {
                 if let Some(home) = self.abandon_refresh_in.lock().unwrap().as_deref() {
-                    crate::agent::refresh_lock::fixture::abandoned_refresh(home);
+                    ottam_agent::test_support::abandoned_refresh(home);
                 }
                 return Err(HarnessError::new(
                     HarnessErrorKind::AuthRefreshBusy,
@@ -1090,7 +1130,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                     HarnessErrorKind::SessionNotFound,
                     "simulated session loss after send",
                 )
-                .with_delivery(crate::agent::Delivery::Uncertain));
+                .with_delivery(ottam_agent::Delivery::Uncertain));
             }
             if prompt.contains("panic") {
                 panic!("simulated Chat adapter panic");
@@ -1120,10 +1160,11 @@ impl HarnessAdapter for FakeConversationAdapter {
                         None,
                     ),
                 });
-                let fixtures: Vec<Value> =
-                    serde_json::from_str(include_str!("../../agent/fixtures/session-signals.json"))
-                        .unwrap();
-                let mut signal = crate::agent::metadata::session_signal(&fixtures[5]).unwrap();
+                let fixtures: Vec<Value> = serde_json::from_str(include_str!(
+                    "../../../../ottam-acp/fixtures/session-signals.json"
+                ))
+                .unwrap();
+                let mut signal = ottam_acp::metadata::session_signal(&fixtures[5]).unwrap();
                 signal.session_id = session_id.0;
                 return Err(HarnessError::new(
                     HarnessErrorKind::PromptExecution,
@@ -1270,7 +1311,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn steer(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         prompt: HarnessPrompt,
     ) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
@@ -1299,7 +1340,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                     HarnessErrorKind::PromptExecution,
                     "simulated detached steer turn",
                 )
-                .with_delivery(crate::agent::Delivery::Detached));
+                .with_delivery(ottam_agent::Delivery::Detached));
             }
             if prompt.contains("transport-error") {
                 return Err(HarnessError::new(
@@ -1312,7 +1353,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                     HarnessErrorKind::PromptExecution,
                     "simulated turn failure after the steer was taken",
                 )
-                .with_delivery(crate::agent::Delivery::Delivered));
+                .with_delivery(ottam_agent::Delivery::Delivered));
             }
             if prompt.contains("reject-steer") {
                 return Err(HarnessError::new(
@@ -1323,7 +1364,7 @@ impl HarnessAdapter for FakeConversationAdapter {
             Ok(())
         })
     }
-    fn cancel(&self, session_id: crate::agent::HarnessSessionId) -> HarnessFuture<'_, ()> {
+    fn cancel(&self, session_id: ottam_agent::HarnessSessionId) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
             self.cancelled.cancel();
             // An agent answers the cancelled prompt after core stopped
@@ -1334,7 +1375,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                 tokio::spawn(async move {
                     release.notified().await;
                     for (sequence, update) in [
-                        HarnessUpdateKind::TurnUsage(crate::agent::HarnessTurnUsage {
+                        HarnessUpdateKind::TurnUsage(ottam_agent::HarnessTurnUsage {
                             cancelled: true,
                             ..fake_turn_usage()
                         }),
@@ -1356,7 +1397,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn cancel_out_of_turn(
         &self,
-        session_id: &crate::agent::HarnessSessionId,
+        session_id: &ottam_agent::HarnessSessionId,
     ) -> HarnessFuture<'_, ()> {
         self.out_of_turn_cancels
             .lock()
@@ -1379,8 +1420,8 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
 }
 
-fn fake_turn_usage() -> crate::agent::HarnessTurnUsage {
-    crate::agent::HarnessTurnUsage {
+fn fake_turn_usage() -> ottam_agent::HarnessTurnUsage {
+    ottam_agent::HarnessTurnUsage {
         input_tokens: 1_200,
         output_tokens: 300,
         total_tokens: 1_500,
@@ -1446,7 +1487,7 @@ fn fake_definition(id: &str) -> AgentDefinition {
 fn permission_request() -> HarnessPermissionRequest {
     HarnessPermissionRequest {
         agent_id: AgentId("codex".to_string()),
-        session_id: crate::agent::HarnessSessionId("session-1".to_string()),
+        session_id: ottam_agent::HarnessSessionId("session-1".to_string()),
         tool_call: json!({"toolCallID": "tool-1"}),
         options: vec![HarnessPermissionOption {
             option_id: "allow-once".to_string(),
@@ -1780,10 +1821,10 @@ async fn a_new_conversation_starts_from_the_last_always_allow_value() {
 
 fn question_request(
     withdrawn: tokio_util::sync::CancellationToken,
-) -> crate::agent::HarnessQuestionRequest {
-    crate::agent::HarnessQuestionRequest {
+) -> ottam_agent::HarnessQuestionRequest {
+    ottam_agent::HarnessQuestionRequest {
         agent_id: AgentId("codex".to_string()),
-        session_id: crate::agent::HarnessSessionId("session-1".to_string()),
+        session_id: ottam_agent::HarnessSessionId("session-1".to_string()),
         provider_tool_call_id: Some("tool-1".to_string()),
         title: "Codex needs your input to continue.".to_string(),
         questions: vec![
@@ -1857,7 +1898,7 @@ async fn question_broker_round_trips_answers() {
     }));
     assert_eq!(
         task.await.expect("broker task"),
-        crate::agent::HarnessQuestionOutcome::Submitted(vec![AgentQuestionAnswer {
+        ottam_agent::HarnessQuestionOutcome::Submitted(vec![AgentQuestionAnswer {
             question_id: "q0".to_string(),
             values: Vec::new(),
             other: Some("Both".to_string()),
@@ -1884,7 +1925,7 @@ async fn question_broker_reports_a_skip() {
     }));
     assert_eq!(
         task.await.expect("broker task"),
-        crate::agent::HarnessQuestionOutcome::Skipped
+        ottam_agent::HarnessQuestionOutcome::Skipped
     );
 }
 
@@ -1900,7 +1941,7 @@ async fn a_withdrawn_question_is_cancelled_in_the_client() {
     withdrawn.cancel();
     assert_eq!(
         task.await.expect("broker task"),
-        crate::agent::HarnessQuestionOutcome::Cancelled
+        ottam_agent::HarnessQuestionOutcome::Cancelled
     );
     let cancel = outbound_rx.recv().await.expect("cancel notification").frame;
     assert_eq!(cancel["method"], NOTIFICATION_CANCEL_REQUEST);
@@ -1920,7 +1961,7 @@ async fn stopping_the_session_cancels_its_question() {
     broker.cancel_session(&AgentId("codex".to_string()), "session-1");
     assert_eq!(
         task.await.expect("broker task"),
-        crate::agent::HarnessQuestionOutcome::Cancelled
+        ottam_agent::HarnessQuestionOutcome::Cancelled
     );
     let cancel = outbound_rx.recv().await.expect("cancel notification").frame;
     assert_eq!(cancel["params"]["id"], callback["id"]);
@@ -1936,7 +1977,7 @@ async fn question_broker_cancels_when_client_does_not_advertise_support() {
         broker
             .ask_question(question_request(Default::default()))
             .await,
-        crate::agent::HarnessQuestionOutcome::Cancelled
+        ottam_agent::HarnessQuestionOutcome::Cancelled
     );
     assert!(outbound_rx.try_recv().is_err());
 }
@@ -2494,7 +2535,7 @@ async fn conversation_mode_follows_the_agent_and_switches_live_sessions() {
     assert_eq!(first.session_origin, Some(SessionOrigin::New));
     assert_eq!(confirmed_mode().await.as_deref(), Some("plan"));
     let adapter = harness.adapter();
-    let session = crate::agent::HarnessSessionId(first.agent_session_id.clone().unwrap().0);
+    let session = ottam_agent::HarnessSessionId(first.agent_session_id.clone().unwrap().0);
 
     // The agent leaves plan mode on its own during the next turn.
     adapter.set_session_mode(&session, "default");
@@ -2747,7 +2788,7 @@ async fn conversation_restore_passes_mode_and_does_not_replace_session_on_config
     // session's persisted confirmed ones rather than what the load reports.
     adapter.forget_sessions();
     adapter.set_session_model(
-        &crate::agent::HarnessSessionId(prior.0.clone()),
+        &ottam_agent::HarnessSessionId(prior.0.clone()),
         Some("model-a".into()),
         Some("low".into()),
     );
@@ -2809,7 +2850,7 @@ async fn conversation_restore_passes_mode_and_does_not_replace_session_on_config
     // reports that model at another level, so only the level is switched.
     adapter.forget_sessions();
     adapter.set_session_model(
-        &crate::agent::HarnessSessionId(prior.0.clone()),
+        &ottam_agent::HarnessSessionId(prior.0.clone()),
         Some("model-b".into()),
         Some("low".into()),
     );
@@ -2912,7 +2953,7 @@ async fn conversation_session_applies_a_changed_model_before_prompting() {
 
     let error = resolve(pick("unavailable", "low")).await.unwrap_err();
     assert_eq!(error.kind, HarnessErrorKind::SelectionUnavailable);
-    let session_id = crate::agent::HarnessSessionId(prior.0.clone());
+    let session_id = ottam_agent::HarnessSessionId(prior.0.clone());
     assert_eq!(
         adapter.session_model(&session_id).0.as_deref(),
         Some("model-b"),
@@ -2941,7 +2982,7 @@ async fn conversation_run_restores_the_session_after_an_adapter_restart() {
     assert_eq!(second.session_origin, Some(SessionOrigin::Restored));
     assert_eq!(first.agent_session_id, second.agent_session_id);
     let expected =
-        crate::agent::HarnessSessionId(first.agent_session_id.clone().expect("session id").0);
+        ottam_agent::HarnessSessionId(first.agent_session_id.clone().expect("session id").0);
     assert_eq!(harness.adapter().recorded_load_calls(), vec![expected]);
     harness.bridge.shutdown().await;
 }
@@ -3270,8 +3311,8 @@ async fn restored_session_replay_is_not_recorded_as_run_output() {
     harness.bridge.shutdown().await;
 }
 
-fn async_task(id: &str, tool_call_id: Option<&str>) -> crate::agent::AsyncTaskUpdate {
-    crate::agent::AsyncTaskUpdate {
+fn async_task(id: &str, tool_call_id: Option<&str>) -> ottam_agent::AsyncTaskUpdate {
+    ottam_agent::AsyncTaskUpdate {
         async_task_id: id.into(),
         tool_call_id: tool_call_id.map(str::to_owned),
         ..Default::default()
@@ -3345,13 +3386,13 @@ async fn async_task_lifecycle_revises_the_running_runs_tool_in_either_stamp_orde
     harness.adapter().script_next_turn([
         // In-turn: spawn, stamp, progress, state.
         background_tool_call("toolu_a"),
-        HarnessUpdateKind::AsyncTaskSpawned(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskSpawned(ottam_agent::AsyncTaskUpdate {
             output_file_path: Some("/tmp/a.output".into()),
             description: Some("Start the dev server".into()),
             ..async_task("task_a", Some("toolu_a"))
         }),
         backgrounded_stamp("toolu_a", air_v1()),
-        HarnessUpdateKind::AsyncTaskProgress(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskProgress(ottam_agent::AsyncTaskUpdate {
             summary: Some("Compiled 12 modules".into()),
             ..async_task("task_a", None)
         }),
@@ -3517,7 +3558,7 @@ async fn async_task_updates_reach_the_run_that_owns_their_tool() {
             AsyncTaskState::Stopped,
             async_task("task_prior", Some("toolu_prior")),
         ),
-        HarnessUpdateKind::AsyncTaskProgress(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskProgress(ottam_agent::AsyncTaskUpdate {
             output_file_path: Some("/tmp/prior.output".into()),
             ..async_task("task_prior", None)
         }),
@@ -3535,7 +3576,7 @@ async fn async_task_updates_reach_the_run_that_owns_their_tool() {
             AsyncTaskState::Completed,
             async_task("task_held", Some("toolu_held")),
         ),
-        HarnessUpdateKind::AsyncTaskProgress(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskProgress(ottam_agent::AsyncTaskUpdate {
             output_file_path: Some("/tmp/held.output".into()),
             ..async_task("task_held", None)
         }),
@@ -3672,7 +3713,7 @@ async fn async_task_spawn_without_a_call_anchors_on_the_released_run() {
         .expect("adapter starts");
     harness.adapter().script_next_turn([
         background_tool_call("toolu_x"),
-        HarnessUpdateKind::AsyncTaskSpawned(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskSpawned(ottam_agent::AsyncTaskUpdate {
             output_file_path: Some("/tmp/x.output".into()),
             ..async_task("task_x", None)
         }),
@@ -4444,9 +4485,9 @@ async fn claude_home_harness(
     factory: Arc<FakeFactory>,
     homes: &std::path::Path,
 ) -> ContinuityHarness {
-    const CLAUDE_HOME: &[crate::agent::HomeVariable] = &[crate::agent::HomeVariable {
+    const CLAUDE_HOME: &[ottam_agent::HomeVariable] = &[ottam_agent::HomeVariable {
         name: "CLAUDE_CONFIG_DIR",
-        target: crate::agent::HomeTarget::Root,
+        target: ottam_agent::HomeTarget::Root,
     }];
     let env = chat_env().await;
     let conversation = env.create_conversation("Initial request").await;
@@ -4461,7 +4502,7 @@ async fn claude_home_harness(
     let registry = AgentRegistry::with_components(
         definitions,
         Arc::new(ReadyProbe),
-        Arc::clone(&factory) as Arc<dyn crate::agent::AdapterFactory>,
+        Arc::clone(&factory) as Arc<dyn ottam_agent::AdapterFactory>,
     )
     .with_home_root(homes.to_path_buf());
     let bridge = AgentRuntimeBridge::new_with_registry_and_regular_limit(
@@ -4485,7 +4526,7 @@ async fn claude_home_harness(
 /// or after that one resend, the failure stands.
 #[tokio::test]
 async fn a_prompt_blocked_by_an_abandoned_refresh_lock_is_resent_once() {
-    use crate::agent::refresh_lock::CLAUDE_REFRESH_LOCK;
+    use ottam_agent::CLAUDE_REFRESH_LOCK;
     let homes = tempfile::tempdir().unwrap();
     let harness = claude_home_harness(FakeFactory::new(true), homes.path()).await;
     harness.run_to_terminal("claude").await;
@@ -5830,7 +5871,7 @@ async fn completion_fence_is_not_starved_by_another_streaming_session() {
         let mut sequence = 1;
         loop {
             let _ = updates.send(HarnessUpdate {
-                session_id: crate::agent::HarnessSessionId("other-session".to_string()),
+                session_id: ottam_agent::HarnessSessionId("other-session".to_string()),
                 sequence,
                 update: HarnessUpdateKind::AgentMessageChunk("x".to_string(), None),
             });
@@ -6152,6 +6193,7 @@ async fn deferred_agent_requests_are_bounded() {
         ClientLink::new(outbound_tx),
         1,
         Arc::new(ModelCatalogService::load(None)),
+        None,
     );
 
     bridge.spawn_response(
@@ -6185,11 +6227,12 @@ async fn a_catalog_change_is_broadcast_as_engine_changed() {
         ClientLink::new(outbound_tx),
         1,
         Arc::clone(&catalog),
+        None,
     );
 
     catalog.record(
         &AgentId::new("claude"),
-        vec![crate::agent::AgentModelOption {
+        vec![ottam_agent::AgentModelOption {
             model_id: "fable".to_string(),
             display_name: "Fable".to_string(),
             ..Default::default()
@@ -6216,6 +6259,7 @@ async fn rejected_followup_launch_closes_the_pending_steer_input() {
         ClientLink::new(outbound_tx),
         1,
         Arc::new(ModelCatalogService::load(None)),
+        None,
     );
     let held_permit = bridge
         .regular_lane
@@ -6261,7 +6305,7 @@ fn source_sequence_gaps_are_emitted_only_for_the_affected_session() {
         let updates = forward_harness_update(
             &mut sequences,
             HarnessUpdate {
-                session_id: crate::agent::HarnessSessionId(session_id.to_string()),
+                session_id: ottam_agent::HarnessSessionId(session_id.to_string()),
                 sequence,
                 update: HarnessUpdateKind::AgentMessageChunk(text.to_string(), None),
             },
@@ -6295,7 +6339,11 @@ async fn attached_initialize_leaves_permission_support_untouched() {
     let (sink, mut outbound_rx) = crate::server::outbound::test_sink();
     let client_link = ClientLink::new(sink.clone());
     server.client_link = Some(client_link.clone());
-    server.agent_bridge = Some(AgentRuntimeBridge::new(sink, client_link));
+    server.agent_bridge = Some(AgentRuntimeBridge::new(
+        sink,
+        client_link,
+        home.path(),
+    ));
 
     let initialize = |methods: Vec<&str>| {
         ProtocolRequest::new(
@@ -7621,8 +7669,8 @@ async fn autonomous_follow_up_cancel_reports_a_stop_that_failed() {
     let first = harness.run_with_background_task().await;
     let session = first.agent_session_id.clone().expect("bound a session");
     *harness.adapter().out_of_turn_cancel_error.lock().unwrap() = Some(
-        crate::agent::HarnessError::new(
-            crate::agent::HarnessErrorKind::PromptExecution,
+        ottam_agent::HarnessError::new(
+            ottam_agent::HarnessErrorKind::PromptExecution,
             "Stop could not close the agent's session",
         ),
     );
@@ -8097,7 +8145,7 @@ fn native_subagent_images_and_plans_carry_their_thread() {
 #[test]
 fn subagent_message_calls_yield_their_input_once() {
     use super::native_subagents::{MessageCall, MessageCalls};
-    use crate::agent::{SubagentFollowUpTool, SubagentHandbackTool, SubagentMessageTools};
+    use ottam_agent::{SubagentFollowUpTool, SubagentHandbackTool, SubagentMessageTools};
     let tools = || SubagentMessageTools {
         handback: Some(SubagentHandbackTool {
             tool: "SubagentHandback",
@@ -8328,9 +8376,9 @@ async fn delegation_harness() -> ContinuityHarness {
         .env
         .database
         .run("test.namedAgent", |connection| {
-            crate::storage::repositories::NamedAgentRepository::insert(
+            ottam_storage::repositories::NamedAgentRepository::insert(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     id: uuid::Uuid::now_v7().to_string(),
                     name: "review-bot".into(),
                     engine_id: "codex".into(),
@@ -8354,29 +8402,29 @@ async fn delegation_harness() -> ContinuityHarness {
 trait HistoryCalls {
     async fn session_messages(
         &self,
-        caller: crate::orchestration::AgentCaller,
+        caller: ottam_orchestrator::AgentCaller,
         conversation: Option<String>,
         before: Option<u64>,
         limit: Option<u64>,
     ) -> Result<String, String>;
     async fn toolcall_output(
         &self,
-        caller: crate::orchestration::AgentCaller,
+        caller: ottam_orchestrator::AgentCaller,
         conversation: Option<String>,
         tool_call_id: String,
         offset: Option<u64>,
     ) -> Result<String, String>;
 }
 
-impl HistoryCalls for Arc<dyn crate::orchestration::Orchestrator> {
+impl HistoryCalls for Arc<dyn ottam_orchestrator::Orchestrator> {
     async fn session_messages(
         &self,
-        caller: crate::orchestration::AgentCaller,
+        caller: ottam_orchestrator::AgentCaller,
         conversation: Option<String>,
         before: Option<u64>,
         limit: Option<u64>,
     ) -> Result<String, String> {
-        let command = crate::orchestration::ReadHistory {
+        let command = ottam_orchestrator::ReadHistory {
             conversation,
             before,
             limit,
@@ -8388,12 +8436,12 @@ impl HistoryCalls for Arc<dyn crate::orchestration::Orchestrator> {
 
     async fn toolcall_output(
         &self,
-        caller: crate::orchestration::AgentCaller,
+        caller: ottam_orchestrator::AgentCaller,
         conversation: Option<String>,
         tool_call_id: String,
         offset: Option<u64>,
     ) -> Result<String, String> {
-        let command = crate::orchestration::ReadToolCall {
+        let command = ottam_orchestrator::ReadToolCall {
             conversation,
             tool_call_id,
             offset,
@@ -8417,11 +8465,11 @@ struct DelegateArgs {
 }
 
 impl DelegateArgs {
-    fn command(self) -> crate::orchestration::Delegate {
-        crate::orchestration::Delegate {
+    fn command(self) -> ottam_orchestrator::Delegate {
+        ottam_orchestrator::Delegate {
             target: match self.agent {
-                Some(agent) => crate::orchestration::DelegateTarget::Named(agent),
-                None => crate::orchestration::DelegateTarget::Agent {
+                Some(agent) => ottam_orchestrator::DelegateTarget::Named(agent),
+                None => ottam_orchestrator::DelegateTarget::Agent {
                     engine: self.engine,
                     model: self.model,
                     mode: self.mode,
@@ -8437,19 +8485,28 @@ impl DelegateArgs {
 impl ContinuityHarness {
     /// A call from the parent's agent session, which no run of this
     /// harness holds unless a test starts one on it.
-    fn caller(&self) -> crate::orchestration::AgentCaller {
-        crate::orchestration::AgentCaller {
-            workspace_id: self.env.workspace_id.clone(),
-            conversation_id: self.conversation_id.clone(),
-            agent_id: AgentId("codex".into()),
-            session_id: Some(HarnessSessionId::new("parent-session")),
-        }
+    fn caller(&self) -> ottam_orchestrator::AgentCaller {
+        self.caller_in(&self.conversation_id, "parent-session")
+    }
+
+    /// A call from `session` of `conversation_id`.
+    fn caller_in(
+        &self,
+        conversation_id: &ConversationID,
+        session: &str,
+    ) -> ottam_orchestrator::AgentCaller {
+        ottam_orchestrator::AgentCaller::for_validated_session(
+            self.env.workspace_id.clone(),
+            conversation_id.clone(),
+            AgentId("codex".into()),
+            Some(HarnessSessionId::new(session)),
+        )
     }
 
     async fn delegate(
         &self,
         prompt: &str,
-    ) -> Result<crate::orchestration::ChildName, crate::orchestration::Refusal> {
+    ) -> Result<ottam_orchestrator::ChildName, ottam_orchestrator::Refusal> {
         self.delegate_titled(None, prompt).await
     }
 
@@ -8457,7 +8514,7 @@ impl ContinuityHarness {
         &self,
         title: Option<&str>,
         prompt: &str,
-    ) -> Result<crate::orchestration::ChildName, crate::orchestration::Refusal> {
+    ) -> Result<ottam_orchestrator::ChildName, ottam_orchestrator::Refusal> {
         self.delegate_with(DelegateArgs {
             agent: Some("Review-Bot".into()),
             title: title.map(str::to_owned),
@@ -8470,7 +8527,7 @@ impl ContinuityHarness {
     async fn delegate_with(
         &self,
         request: DelegateArgs,
-    ) -> Result<crate::orchestration::ChildName, crate::orchestration::Refusal> {
+    ) -> Result<ottam_orchestrator::ChildName, ottam_orchestrator::Refusal> {
         self.bridge
             .ottam_tools()
             .delegate(self.caller(), request.command())
@@ -8610,12 +8667,12 @@ async fn a_child_copies_its_parents_always_allow_outside_bypass_mode() {
         .env
         .database
         .run("test.namedAgentMode", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     mode_id: Some("auto".into()),
                     ..named
                 },
@@ -8691,12 +8748,12 @@ async fn named_children_follow_their_agents_seed() {
         .env
         .database
         .run("test.namedAgentSeed", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     avatar_seed: Some(11),
                     ..named
                 },
@@ -8738,8 +8795,8 @@ async fn named_children_follow_their_agents_seed() {
         .env
         .database
         .run("test.childSeeds", |connection| {
-            use crate::storage::schema::conversations;
             use diesel::prelude::*;
+            use ottam_storage::schema::conversations;
             Ok(conversations::table
                 .filter(conversations::delegated_agent_name.is_not_null())
                 .select(conversations::delegated_avatar_seed)
@@ -8753,12 +8810,12 @@ async fn named_children_follow_their_agents_seed() {
         .env
         .database
         .run("test.namedAgentRename", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     name: "linter".into(),
                     avatar_seed: Some(12),
                     ..named
@@ -8803,7 +8860,7 @@ async fn an_ad_hoc_bypass_mode_needs_a_parent_that_approves() {
     let refused = harness.delegate_with(request()).await.expect_err("refused");
     assert_eq!(
         refused.kind,
-        crate::orchestration::RefusalKind::ModeNotAllowed
+        ottam_orchestrator::RefusalKind::ModeNotAllowed
     );
     assert!(
         refused
@@ -8902,12 +8959,12 @@ async fn an_omp_child_skips_plan_mode_unless_its_parent_asks() {
         .env
         .database
         .run("test.namedAgentEngine", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     engine_id: "omp".into(),
                     ..named
                 },
@@ -9041,12 +9098,12 @@ async fn a_failed_child_tells_its_parent_why() {
         .env
         .database
         .run("test.namedAgentModel", |connection| {
-            use crate::storage::repositories::NamedAgentRepository;
+            use ottam_storage::repositories::NamedAgentRepository;
             let named =
                 NamedAgentRepository::by_name(connection, "review-bot")?.expect("the named agent");
             NamedAgentRepository::update(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     model_id: Some("unavailable".into()),
                     ..named
                 },
@@ -9056,7 +9113,7 @@ async fn a_failed_child_tells_its_parent_why() {
         .expect("sets the named agent's model");
     harness.bridge.model_catalog().record(
         &AgentId::new("codex"),
-        vec![crate::agent::AgentModelOption {
+        vec![ottam_agent::AgentModelOption {
             model_id: "gpt-5".into(),
             display_name: "GPT-5".into(),
             ..Default::default()
@@ -9509,7 +9566,7 @@ async fn a_fifth_working_child_is_refused_naming_the_four() {
     let refused = harness.delegate("hold 4").await.expect_err("capped");
     assert_eq!(
         refused.kind,
-        crate::orchestration::RefusalKind::TooManyWorking
+        ottam_orchestrator::RefusalKind::TooManyWorking
     );
     let refused = refused.message;
     assert!(
@@ -9688,7 +9745,7 @@ async fn stopping_a_parent_puts_back_a_message_its_child_never_read() {
         .message_child(harness.caller(), child.0.clone(), "Also this".into())
         .await
         .expect("sends");
-    assert_eq!(delivery, crate::orchestration::Delivery::Now);
+    assert_eq!(delivery, ottam_orchestrator::Delivery::Now);
     let waiting = |harness: &ContinuityHarness| {
         let (chat, child) = (harness.env.chat.clone(), child.clone());
         async move { chat.waiting_notes(&child).await.expect("reads notes") }
@@ -9778,7 +9835,7 @@ async fn a_message_stopped_while_its_child_is_busy_waits_for_the_user() {
         .message_child(harness.caller(), child.0.clone(), "Also this".into())
         .await
         .expect("sends");
-    assert_eq!(delivery, crate::orchestration::Delivery::Now);
+    assert_eq!(delivery, ottam_orchestrator::Delivery::Now);
     harness.wait_for_prompt_offered(before).await;
     harness
         .bridge
@@ -10532,7 +10589,7 @@ async fn send_to_parent_carries_a_report_a_stopped_follow_up_put_back() {
         .message_parent(harness.child_caller(&child), "Blocked on X".into())
         .await
         .expect("sends");
-    assert_eq!(delivery, crate::orchestration::Delivery::Now);
+    assert_eq!(delivery, ottam_orchestrator::Delivery::Now);
     harness.wait_for_prompt_offered(before).await;
     let run = harness.running_run(&parent).await;
     harness
@@ -10582,7 +10639,7 @@ async fn send_to_parent_carries_a_report_a_stopped_follow_up_put_back() {
 /// children, reaches no child: the kept one is no longer its to message.
 #[tokio::test]
 async fn a_message_waiting_on_a_delete_reaches_no_kept_child() {
-    use crate::orchestration::RefusalKind;
+    use ottam_orchestrator::RefusalKind;
     let harness = delegation_harness().await;
     let parent = harness.conversation_id.clone();
     harness.delegate("Review it").await.expect("delegates");
@@ -10641,7 +10698,7 @@ async fn stopping_a_parent_holds_the_messages_it_queued_for_its_children() {
         .message_child(harness.caller(), child.0.clone(), "Also this".into())
         .await
         .expect("queues");
-    assert_eq!(delivery, crate::orchestration::Delivery::AtTurnEnd);
+    assert_eq!(delivery, ottam_orchestrator::Delivery::AtTurnEnd);
     harness
         .bridge
         .conversation
@@ -10957,12 +11014,8 @@ async fn a_parent_acknowledges_notes_without_a_reply() {
 
 impl ContinuityHarness {
     /// A call from inside delegated child `child`.
-    fn child_caller(&self, child: &ConversationID) -> crate::orchestration::AgentCaller {
-        crate::orchestration::AgentCaller {
-            conversation_id: child.clone(),
-            session_id: Some(HarnessSessionId::new("child-session")),
-            ..self.caller()
-        }
+    fn child_caller(&self, child: &ConversationID) -> ottam_orchestrator::AgentCaller {
+        self.caller_in(child, "child-session")
     }
 
     /// `conversation_id`'s notes, oldest first, with whether a prompt has
@@ -11024,7 +11077,7 @@ async fn a_message_to_an_idle_child_runs_it_and_its_reply_comes_back() {
         )
         .await
         .expect("sends");
-    assert_eq!(reply.1, crate::orchestration::Delivery::Now);
+    assert_eq!(reply.1, ottam_orchestrator::Delivery::Now);
     assert_eq!(reply.0.conversation_id, child);
     harness.wait_for_ended_runs(&child, 2).await;
     let in_child = harness.notes_in(&child).await;
@@ -11069,7 +11122,7 @@ async fn a_message_to_a_working_child_waits_for_its_turn() {
         .message_child(harness.caller(), child.0.clone(), "Also check tests".into())
         .await
         .expect("queues");
-    assert_eq!(reply.1, crate::orchestration::Delivery::AtTurnEnd);
+    assert_eq!(reply.1, ottam_orchestrator::Delivery::AtTurnEnd);
     assert_eq!(
         harness
             .env
@@ -11171,7 +11224,7 @@ async fn a_childs_message_wakes_its_parent_without_waiting_for_the_others() {
         )
         .await
         .expect("sends");
-    assert_eq!(reply, crate::orchestration::Delivery::Now);
+    assert_eq!(reply, ottam_orchestrator::Delivery::Now);
     harness
         .wait_for_ended_runs(&harness.conversation_id, 2)
         .await;
@@ -11190,10 +11243,7 @@ async fn a_childs_message_wakes_its_parent_without_waiting_for_the_others() {
         .message_parent(harness.caller(), "Hi".into())
         .await
         .expect_err("a top-level conversation has no parent");
-    assert_eq!(
-        refused.kind,
-        crate::orchestration::RefusalKind::NotDelegated
-    );
+    assert_eq!(refused.kind, ottam_orchestrator::RefusalKind::NotDelegated);
     harness.bridge.shutdown().await;
 }
 
@@ -11211,7 +11261,7 @@ async fn a_child_its_parent_stops_leaves_a_record_only() {
         .await
         .expect("stops");
     assert_eq!(reply.0.name, "review-bot");
-    assert_eq!(reply.1, crate::orchestration::ChildStop::Stopped);
+    assert_eq!(reply.1, ottam_orchestrator::ChildStop::Stopped);
     let (note, delivered) = loop {
         if let Some(note) = harness.notes_in(&harness.conversation_id).await.pop() {
             break note;
@@ -11234,7 +11284,7 @@ async fn a_child_its_parent_stops_leaves_a_record_only() {
         .expect("answers");
     assert_eq!(
         again.1,
-        crate::orchestration::ChildStop::NotWorking(crate::orchestration::ChildState::Stopped)
+        ottam_orchestrator::ChildStop::NotWorking(ottam_orchestrator::ChildState::Stopped)
     );
     let listed = harness
         .bridge
@@ -11243,7 +11293,7 @@ async fn a_child_its_parent_stops_leaves_a_record_only() {
         .await
         .expect("lists");
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].state, crate::orchestration::ChildState::Stopped);
+    assert_eq!(listed[0].state, ottam_orchestrator::ChildState::Stopped);
     harness.bridge.shutdown().await;
 }
 
@@ -11253,7 +11303,7 @@ async fn a_child_its_parent_stops_leaves_a_record_only() {
 impl ContinuityHarness {
     /// Starts a parent turn that holds until stopped, and the caller of a
     /// call its agent makes in it.
-    async fn held_parent_turn(&self) -> (ConversationRunID, crate::orchestration::AgentCaller) {
+    async fn held_parent_turn(&self) -> (ConversationRunID, ottam_orchestrator::AgentCaller) {
         let input_id = self.env.post_message(&self.conversation_id, "hold").await;
         let started = self
             .bridge
@@ -11283,11 +11333,7 @@ impl ContinuityHarness {
         })
         .await
         .expect("the turn binds a session");
-        let caller = crate::orchestration::AgentCaller {
-            session_id: Some(HarnessSessionId::new(session.0)),
-            ..self.caller()
-        };
-        (run_id, caller)
+        (run_id, self.caller_in(&self.conversation_id, &session.0))
     }
 
     /// Everything a refused command could have changed: each
@@ -11355,7 +11401,7 @@ impl ContinuityHarness {
 /// anything.
 #[tokio::test]
 async fn a_child_is_refused_a_parents_commands_and_nothing_changes() {
-    use crate::orchestration::RefusalKind;
+    use ottam_orchestrator::RefusalKind;
     let harness = delegation_harness().await;
     harness
         .delegate("Review app/Package.swift")
@@ -11415,7 +11461,7 @@ async fn a_child_is_refused_a_parents_commands_and_nothing_changes() {
 /// them by id can neither message, stop nor read them.
 #[tokio::test]
 async fn a_conversation_cannot_reach_another_parents_child() {
-    use crate::orchestration::RefusalKind;
+    use ottam_orchestrator::RefusalKind;
     let harness = delegation_harness().await;
     harness
         .delegate("Review app/Package.swift")
@@ -11426,11 +11472,7 @@ async fn a_conversation_cannot_reach_another_parents_child() {
         .wait_for_ended_runs(&harness.conversation_id, 2)
         .await;
     let other = harness.env.create_conversation("Another task").await;
-    let stranger = crate::orchestration::AgentCaller {
-        conversation_id: other.conversation_id.clone(),
-        session_id: Some(HarnessSessionId::new("other-session")),
-        ..harness.caller()
-    };
+    let stranger = harness.caller_in(&other.conversation_id, "other-session");
     let parent = harness.conversation_id.clone();
     let before = harness
         .delegation_state(&[&parent, &child, &other.conversation_id])
@@ -11449,7 +11491,7 @@ async fn a_conversation_cannot_reach_another_parents_child() {
     let read = tools
         .read_history(
             stranger,
-            crate::orchestration::ReadHistory {
+            ottam_orchestrator::ReadHistory {
                 conversation: Some(child.0.clone()),
                 ..Default::default()
             },
@@ -11471,7 +11513,7 @@ async fn a_conversation_cannot_reach_another_parents_child() {
 /// before the child starts, starts nothing; Stop's cascade waits for it.
 #[tokio::test]
 async fn a_delegate_whose_turn_stops_meanwhile_starts_nothing() {
-    use crate::orchestration::RefusalKind;
+    use ottam_orchestrator::RefusalKind;
     let harness = delegation_harness().await;
     let parent = harness.conversation_id.clone();
     let (run, caller) = harness.held_parent_turn().await;
@@ -11509,7 +11551,7 @@ async fn a_delegate_whose_turn_stops_meanwhile_starts_nothing() {
 /// stops before the message is sent, sends nothing and wakes no child.
 #[tokio::test]
 async fn a_message_whose_turn_stops_meanwhile_sends_nothing() {
-    use crate::orchestration::RefusalKind;
+    use ottam_orchestrator::RefusalKind;
     let harness = delegation_harness().await;
     let parent = harness.conversation_id.clone();
     harness.delegate("Review it").await.expect("delegates");
@@ -11547,33 +11589,23 @@ async fn a_shared_tokens_call_delegates_in_its_turn_and_after_it_settles() {
     let harness = delegation_harness().await;
     let parent = harness.conversation_id.clone();
     let (run, turn_caller) = harness.held_parent_turn().await;
-    let session = turn_caller.session_id.clone().expect("a session");
+    let session = turn_caller.session_id().cloned().expect("a session");
     let other = harness.env.create_conversation("Another chat").await;
     let workspace_id = harness.env.workspace_id.clone();
-    let shared = crate::mcp::McpCaller {
-        workspace_id: workspace_id.clone(),
-        conversation_id: other.conversation_id.clone(),
-        agent_id: AgentId("codex".into()),
-        generation: 1,
-        session_id: None,
-        shared: true,
-        sessions: vec![
-            crate::mcp::BoundSession {
-                session_id: HarnessSessionId::new("other-session"),
-                conversation_id: other.conversation_id.clone(),
-                workspace_id: workspace_id.clone(),
-            },
-            crate::mcp::BoundSession {
-                session_id: session.clone(),
-                conversation_id: parent.clone(),
-                workspace_id,
-            },
+    let shared = ottam_mcp::test_support::shared_caller(
+        workspace_id,
+        AgentId("codex".into()),
+        vec![
+            (
+                HarnessSessionId::new("other-session"),
+                other.conversation_id.clone(),
+            ),
+            (session.clone(), parent.clone()),
         ],
-        servers: Vec::new(),
-    };
+    );
     let meta = serde_json::json!({ "ai.opencode/sessionID": session.0 });
-    let attributed = || crate::mcp::agent_caller(&shared.clone().attributed(meta.as_object()));
-    assert_eq!(attributed().conversation_id, parent);
+    let attributed = || ottam_mcp::test_support::ottam_caller(&shared, meta.as_object());
+    assert_eq!(*attributed().conversation_id(), parent);
     let request = |prompt: &str| {
         DelegateArgs {
             agent: Some("review-bot".into()),
@@ -11904,9 +11936,9 @@ struct WorktreeDelegation {
 async fn add_review_bot(env: &ChatEnv) {
     env.database
         .run("test.namedAgent", |connection| {
-            crate::storage::repositories::NamedAgentRepository::insert(
+            ottam_storage::repositories::NamedAgentRepository::insert(
                 connection,
-                &crate::storage::repositories::NamedAgentRecord {
+                &ottam_storage::repositories::NamedAgentRecord {
                     id: uuid::Uuid::now_v7().to_string(),
                     name: "review-bot".into(),
                     engine_id: "codex".into(),
@@ -11924,8 +11956,8 @@ async fn add_review_bot(env: &ChatEnv) {
 }
 
 async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
-    use crate::storage::models::{ProjectId, WorkspaceId};
-    use crate::storage::repositories::ProjectRepository;
+    use ottam_storage::models::{ProjectId, WorkspaceId};
+    use ottam_storage::repositories::ProjectRepository;
     let env = chat_env().await;
     let repo = TempDir::new().expect("temporary repository");
     let primary = repo.path().canonicalize().expect("resolves the repository");
@@ -12055,7 +12087,7 @@ impl WorktreeDelegation {
         &self,
         prompt: &str,
         worktree: bool,
-    ) -> Result<crate::orchestration::ChildName, String> {
+    ) -> Result<ottam_orchestrator::ChildName, String> {
         self.harness
             .delegate_with(DelegateArgs {
                 agent: Some("review-bot".into()),
@@ -12080,7 +12112,7 @@ impl WorktreeDelegation {
     async fn remove(
         &mut self,
         child: &ConversationID,
-    ) -> Result<crate::orchestration::RemovedWorktree, String> {
+    ) -> Result<ottam_orchestrator::RemovedWorktree, String> {
         self.remove_after(child, Meanwhile::Nothing).await
     }
 
@@ -12090,7 +12122,7 @@ impl WorktreeDelegation {
         &mut self,
         child: &ConversationID,
         meanwhile: Meanwhile,
-    ) -> Result<crate::orchestration::RemovedWorktree, String> {
+    ) -> Result<ottam_orchestrator::RemovedWorktree, String> {
         let tools = self.harness.bridge.ottam_tools();
         let call = tools.remove_child_worktree(self.harness.caller(), child.0.clone());
         tokio::pin!(call);
@@ -12236,7 +12268,7 @@ impl WorktreeDelegation {
         &self,
         child: &ConversationID,
         message: &str,
-    ) -> Result<crate::orchestration::Delivery, String> {
+    ) -> Result<ottam_orchestrator::Delivery, String> {
         self.harness
             .bridge
             .ottam_tools()
@@ -12367,8 +12399,11 @@ async fn a_childs_worktree_starts_at_its_parents_commit() {
         let root = fixture.root(&child).await;
         assert_ne!(root.source_id, fixture.root(&harness.conversation_id).await.source_id);
         assert_eq!(root.worktree.expect("a worktree").base_commit, parent_head);
-        assert_eq!(git_in(Path::new(&root.canonical_path), &["rev-parse", "HEAD"]), parent_head);
-        let source_id = crate::storage::models::ProjectSourceId::try_from(
+        assert_eq!(
+            git_in(Path::new(&root.canonical_path), &["rev-parse", "HEAD"]),
+            parent_head
+        );
+        let source_id = ottam_storage::models::ProjectSourceId::try_from(
             root.source_id.expect("a source").0.as_str(),
         )
         .expect("source id");
@@ -12376,7 +12411,7 @@ async fn a_childs_worktree_starts_at_its_parents_commit() {
             .env
             .database
             .run("test.source", move |connection| {
-                crate::storage::repositories::ProjectRepository::get_source(connection, &source_id)
+                ottam_storage::repositories::ProjectRepository::get_source(connection, &source_id)
             })
             .await
             .expect("reads the source");
@@ -12411,9 +12446,9 @@ async fn a_worktree_delegation_needs_a_git_project() {
 /// top-level conversation is left holding its worktree.
 #[tokio::test]
 async fn a_child_that_cannot_be_linked_leaves_nothing_behind() {
-    use crate::storage::schema::conversations;
     use diesel::connection::SimpleConnection;
     use diesel::prelude::*;
+    use ottam_storage::schema::conversations;
 
     let fixture = worktree_delegation(ParentAt::Primary).await;
     let harness = &fixture.harness;
@@ -12593,6 +12628,68 @@ async fn removable_child(fixture: &WorktreeDelegation) -> (ConversationID, PathB
     (child, checkout)
 }
 
+/// A quit while Git removes a child's worktree still archives its source:
+/// shutdown settles the removal before the agents stop.
+#[tokio::test]
+async fn shutdown_finishes_a_parents_removal_in_flight() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let (child, checkout) = removable_child(&fixture).await;
+    let tools = fixture.harness.bridge.ottam_tools();
+    let call = tools.remove_child_worktree(fixture.harness.caller(), child.0.clone());
+    tokio::pin!(call);
+    let command = tokio::select! {
+        result = &mut call => panic!("answered before the dispatcher: {:?}", result.map(|_| ()).map_err(|refusal| refusal.message)),
+        Some(command) = fixture.commands.recv() => command,
+    };
+    // The dispatcher hands Git the folder, then the client goes away.
+    fixture.server.handle_worktree_command(command).await;
+    fixture
+        .server
+        .settle_worktree_work(&mut fixture.commands)
+        .await;
+    call.await.map_err(|refusal| refusal.message).expect("removes");
+    assert!(!checkout.exists());
+    assert_eq!(
+        fixture.root(&child).await.availability,
+        WorkingRootAvailability::Detached
+    );
+    // Nothing new starts for the rest of shutdown.
+    let error = fixture
+        .delegate("Late work", true)
+        .await
+        .expect_err("the lane is closed");
+    assert!(error.contains("busy creating or removing"), "{error}");
+    fixture.harness.bridge.shutdown().await;
+}
+
+/// Work that outlasts the settle does not hold up shutdown past its
+/// deadline, and the lane is closed to new work all the same, even once
+/// that work lets go of its slot.
+#[tokio::test]
+async fn a_settle_that_times_out_still_closes_the_lane() {
+    let mut fixture = worktree_delegation(ParentAt::Primary).await;
+    let stuck = fixture
+        .server
+        .worktree_lane
+        .as_ref()
+        .expect("a worktree lane")
+        .try_admit()
+        .expect("a free slot");
+    let started = std::time::Instant::now();
+    fixture
+        .server
+        .settle_worktree_work(&mut fixture.commands)
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    drop(stuck);
+    let error = fixture
+        .delegate("Late work", true)
+        .await
+        .expect_err("the lane is closed");
+    assert!(error.contains("busy creating or removing"), "{error}");
+    fixture.harness.bridge.shutdown().await;
+}
+
 /// Continue on a child whose worktree is being removed is refused, so no
 /// run starts in a folder Git is removing.
 #[tokio::test]
@@ -12673,7 +12770,7 @@ async fn a_dropped_removal_caller_keeps_the_folder_marked() {
         }
         // The caller is dropped here, with its command queued.
     };
-    let refused = |messaged: Result<crate::orchestration::Delivery, String>| {
+    let refused = |messaged: Result<ottam_orchestrator::Delivery, String>| {
         matches!(&messaged, Err(message) if message.contains("its worktree is being removed"))
     };
     let while_queued = fixture.message_child(&child, "Queued").await;
@@ -12747,13 +12844,10 @@ async fn a_kept_folder_delivers_the_wake_its_mark_refused() {
         .wait_for_terminal(&other, &started.run.run_id)
         .await;
     let tools = fixture.harness.bridge.ottam_tools();
+    let caller = fixture.harness.caller_in(&other, "other-session");
     tools
         .delegate(
-            crate::orchestration::AgentCaller {
-                conversation_id: other.clone(),
-                session_id: Some(HarnessSessionId::new("other-session")),
-                ..fixture.harness.caller()
-            },
+            caller,
             DelegateArgs {
                 agent: Some("review-bot".into()),
                 prompt: "pause, then report".into(),
@@ -12908,7 +13002,7 @@ async fn a_refused_removal_writes_no_recovery_ref() {
 /// disk: the parent hears that, not that it was removed, and nothing goes.
 #[tokio::test]
 async fn a_worktree_whose_project_left_is_not_called_removed() {
-    use crate::storage::models::{ProjectId, WorkspaceId};
+    use ottam_storage::models::{ProjectId, WorkspaceId};
     let mut fixture = worktree_delegation(ParentAt::Primary).await;
     let (child, checkout) = removable_child(&fixture).await;
     let project = fixture.root(&child).await.project_id.expect("a project");

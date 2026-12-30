@@ -1,18 +1,10 @@
 use super::ids::parse_attachment_id;
 use super::wire::{iso, message_to_wire};
 use super::{ensure_workspace_active, ChatService};
-use crate::agent::HarnessPromptImage;
+use ottam_agent::HarnessPromptImage;
 use crate::core_error::CoreError;
-use crate::storage::error::StorageError;
-use crate::storage::models::{
-    AttachmentKind, AttachmentMimeType, AttachmentSourceKind, ConversationAttachment,
-    ConversationAttachmentId, ConversationId, ConversationMessage, WorkspaceId,
-};
-use crate::storage::repositories::{
-    AttachmentRepository, CreateAttachmentParams, MAX_ATTACHMENT_BYTES,
-};
-use crate::storage::{ensure_workspace_paths, Database};
 use chrono::Utc;
+use diesel::sqlite::SqliteConnection;
 use ottam_protocol::{
     ConversationAttachment as WireConversationAttachment, ConversationAttachmentID,
     ConversationAttachmentKind as WireAttachmentKind,
@@ -20,7 +12,15 @@ use ottam_protocol::{
     ConversationCreateAttachmentParams, ConversationCreateAttachmentResult,
     ConversationDiscardAttachmentResult, ConversationMessage as WireConversationMessage,
 };
-use diesel::sqlite::SqliteConnection;
+use ottam_storage::error::StorageError;
+use ottam_storage::models::{
+    AttachmentKind, AttachmentMimeType, AttachmentSourceKind, ConversationAttachment,
+    ConversationAttachmentId, ConversationId, ConversationMessage, WorkspaceId,
+};
+use ottam_storage::repositories::{
+    AttachmentRepository, CreateAttachmentParams, MAX_ATTACHMENT_BYTES,
+};
+use ottam_storage::{ensure_workspace_paths, Database};
 use std::path::Path;
 
 impl ChatService {
@@ -451,12 +451,12 @@ pub(super) fn unlink_attachment_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::models::ConversationMessageId;
-    use crate::storage::repositories::{
+    use diesel::connection::{Connection, InstrumentationEvent};
+    use ottam_storage::models::ConversationMessageId;
+    use ottam_storage::repositories::{
         ConversationRepository, ConversationRootSelection, CreateConversationParams,
         InitialMessage, WorkspaceRepository,
     };
-    use diesel::connection::{Connection, InstrumentationEvent};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tempfile::TempDir;

@@ -13,19 +13,19 @@
 //! `tests/jsonl_protocol`.
 
 use super::*;
-use crate::agent::memory_harness::{
+use ottam_agent::memory_harness::{
     Gate, MemoryCall, MemoryHarness, MemoryHarnessFactory, MemoryScript,
 };
-use crate::agent::{
+use ottam_agent::{
     Delivery, HarnessCapabilities, HarnessError, HarnessErrorKind, HarnessPermissionBroker,
     HarnessPermissionOption, HarnessPermissionOptionKind, HarnessPermissionOutcome,
     HarnessPermissionRequest,
 };
-use crate::orchestration::{
-    AgentCaller, ChildName, ChildState, ChildStop, Delegate, DelegateTarget, Refusal, RefusalKind,
-};
 use crate::server::agents::attribution::DropReason;
 use crate::server::client_link::{ClientResponse, PendingClientRequests};
+use ottam_orchestrator::{
+    AgentCaller, ChildName, ChildState, ChildStop, Delegate, DelegateTarget, Refusal, RefusalKind,
+};
 use ottam_protocol::{
     ConversationStartRunResult, DelegationNote, DelegationNoteState, DelegationStopCause,
     RequestID, METHOD_AGENT_REQUEST_PERMISSION,
@@ -70,12 +70,12 @@ struct Turn {
 impl Turn {
     /// A call the turn's agent makes.
     fn caller(&self, workspace_id: &WorkspaceID) -> AgentCaller {
-        AgentCaller {
-            workspace_id: workspace_id.clone(),
-            conversation_id: self.conversation.clone(),
-            agent_id: AgentId(self.agent.into()),
-            session_id: Some(self.session.clone()),
-        }
+        AgentCaller::for_validated_session(
+            workspace_id.clone(),
+            self.conversation.clone(),
+            AgentId(self.agent.into()),
+            Some(self.session.clone()),
+        )
     }
 
     /// `(provider, session)`, which names one session across providers.
@@ -573,12 +573,12 @@ impl Orchestra {
 
     /// Core starts again over the same database with new harnesses, as
     /// after a quit or a crash, and recovers what the last one left.
-    async fn restart(self) -> (Self, crate::storage::repositories::RecoveryCounts) {
+    async fn restart(self) -> (Self, ottam_storage::repositories::RecoveryCounts) {
         let counts = self
             .env
             .database
             .run("test.recoverOnStartup", |connection| {
-                crate::storage::repositories::RunRepository::recover_on_startup(
+                ottam_storage::repositories::RunRepository::recover_on_startup(
                     connection,
                     chrono::Utc::now(),
                 )

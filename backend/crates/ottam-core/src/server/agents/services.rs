@@ -1,6 +1,6 @@
 use super::wire::core_error_from_harness;
-use crate::agent::InstallOutcome;
-use crate::agent::{
+use ottam_agent::InstallOutcome;
+use ottam_agent::{
     AdapterStatus, AgentDefinition, AgentId, AgentInstallEventSink, AgentInstallService,
     AgentRegistry, AgentRuntimeStatus as HarnessRuntimeStatus, AgentSignInService,
     CatalogChangeSink, HarnessError, HarnessErrorKind, ModelCatalogService, PlanUsageService,
@@ -285,12 +285,11 @@ impl AgentServices {
     /// How an app update's managed Node pin is going, while an older managed
     /// runtime stands in for it. Read once per `agent.list`, not per agent.
     pub(super) fn managed_runtime_update(&self) -> Option<AgentUpdateStatus> {
-        let managed = self.registry.managed_node()?;
-        managed.superseded_version()?;
+        let pin = self.registry.superseded_managed_node_pin()?;
         let install = self.runtime_install.get();
         let installing = install.is_some_and(|service| service.is_installing());
         let outcome = install.and_then(|service| service.outcome());
-        Some(update_status(managed.version(), installing, outcome))
+        Some(update_status(pin, installing, outcome))
     }
 
     pub(super) fn sign_in_service(&self) -> Result<Arc<AgentSignInService>, HarnessError> {
@@ -497,7 +496,7 @@ pub(super) fn directory_size(root: &Path) -> u64 {
 #[cfg(test)]
 mod runtime_probe_tests {
     use super::*;
-    use crate::agent::{AgentInstance, HarnessId, HomeLayout, RuntimeProbe};
+    use ottam_agent::{AgentInstance, HarnessId, HomeLayout, RuntimeProbe};
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
@@ -517,7 +516,7 @@ mod runtime_probe_tests {
             }
         }
         let probe = Arc::new(CountingProbe::default());
-        let registry = Arc::new(AgentRegistry::with_runtime_probe(probe.clone()));
+        let registry = Arc::new(crate::agent::registry_with_runtime_probe(probe.clone()));
         for harness in ["codex", "claude"] {
             for index in 0..8 {
                 registry.publish_instance(AgentInstance {
@@ -562,7 +561,7 @@ mod runtime_probe_tests {
             }
         }
         let probe = Arc::new(CountingProbe::default());
-        let registry = Arc::new(AgentRegistry::with_runtime_probe(probe.clone()));
+        let registry = Arc::new(crate::agent::registry_with_runtime_probe(probe.clone()));
         registry.load_instances(vec![AgentInstance {
             id: AgentId::new("claude.work"),
             harness_id: HarnessId("claude".into()),
@@ -633,7 +632,7 @@ mod runtime_probe_tests {
     #[tokio::test]
     async fn a_slow_probe_is_checking_and_announced_once() {
         let probe = Arc::new(ParkedCodexProbe::default());
-        let registry = Arc::new(AgentRegistry::with_runtime_probe(probe.clone()));
+        let registry = Arc::new(crate::agent::registry_with_runtime_probe(probe.clone()));
         let (announced_tx, mut announced_rx) = tokio::sync::mpsc::unbounded_channel();
         // Long enough that the harnesses which answer always make it; only
         // the parked probe ever spends the whole budget.
