@@ -291,9 +291,11 @@ build_isolated_source_app() {
   fi
   # The fixture adapter always stays debug: the scenario runtime resolves it at
   # backend/target/debug, and its own speed is not what any scenario measures.
+  # `--workspace --bin` shares the dependency builds of test-rust-core.sh.
   cargo build \
     --manifest-path "$ROOT_DIR/backend/Cargo.toml" \
-    -p ottam-test-acp
+    --workspace \
+    --bin ottam-test-acp
   mkdir -p "$SOURCE_APP_ROOT"
   "$ROOT_DIR/scripts/build-app.sh" \
     --output-root "$SOURCE_APP_ROOT" \

@@ -160,7 +160,7 @@ A `--filter` that matches nothing fails. Test logs land in
 | Swift app build | `swift build --package-path app --scratch-path .build/swift --product OttamApp -Xswiftc -warnings-as-errors` |
 | CLI or core Swift | the build above without `--product`, then `./scripts/smoke-core.sh` |
 | Rust core, focused | `./scripts/test-rust-core.sh --lib --filter <pattern>` or `--test chat_storage [--filter <pattern>]`; `--filter` alone implies `--lib` |
-| Other Rust crates | `cargo test -p <package> --quiet` from `backend/` |
+| Other Rust crates | `cargo test -p <package> --quiet` from `backend/`; the first run can build an extra dependency variant (`docs/operations/rust-targets.md`) |
 | Protocol | `cargo run --manifest-path backend/Cargo.toml -p ottam-protocol --bin generate-protocol-artifacts`, then `./scripts/check-protocol-alignment.sh` and `./scripts/build-ios.sh` |
 | Packaging, resources, signing, screenshots | `./scripts/smoke-app-bundle.sh` |
 | Test seams, `#if DEBUG` gates, release contents | `./scripts/smoke-app-bundle.sh --release` |

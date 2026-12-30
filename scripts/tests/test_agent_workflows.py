@@ -59,31 +59,59 @@ class Workflows(unittest.TestCase):
         self.write("bin/cargo", '#!/bin/bash\nprintf "%s\\n" "$*" >> calls\n' + BUILDS_PASS
                    + 'cat "$FAKE_OUTPUT"\nexit "${FAKE_STATUS:-0}"\n')
         self.write("output", "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n")
+        for path in ("ottam-core/Cargo.toml", "ottam-core/src/lib.rs", "ottam-core/tests/jsonl_protocol.rs",
+                     "ottam-storage/Cargo.toml", "ottam-storage/src/lib.rs", "ottam-storage/tests/chat_storage.rs",
+                     "a-fixture/Cargo.toml", "a-fixture/src/main.rs"):
+            (self.root / "backend/crates" / path).parent.mkdir(parents=True, exist_ok=True)
+            self.write("backend/crates/" + path, "")
+        # Core's library tests select every crate without a library, for its
+        # features, and no other crate's tests.
         self.run_cmd("scripts/test-rust-core.sh", "--filter", "two words")
         calls = self.root / "backend/calls"
         self.assertEqual(calls.read_text().splitlines(), [
-            "build --quiet -p ottam-test-mcp",
-            "test --quiet -p ottam-core --lib two words --"])
+            "build --quiet --workspace --bin ottam-test-mcp",
+            "test --quiet -p ottam-core -p a-fixture --lib two words --"])
         calls.unlink()
         self.run_cmd("scripts/test-rust-core.sh", "--test", "jsonl_protocol", "--filter", "agent")
         self.assertEqual(calls.read_text().splitlines(), [
-            "build --quiet -p ottam-test-mcp",
-            "build --quiet -p ottam-test-acp",
-            "test --quiet -p ottam-core --test jsonl_protocol agent -- --test-threads=4"])
+            "build --quiet --workspace --bin ottam-test-mcp --bin ottam-test-acp",
+            "test --quiet --workspace --test jsonl_protocol agent -- --test-threads=4"])
         calls.unlink()
-        # An integration test outside Core runs in the crate that holds it,
-        # without building Core's fixture agents.
-        (self.root / "backend/crates/ottam-storage/tests").mkdir(parents=True)
-        self.write("backend/crates/ottam-storage/tests/chat_storage.rs", "")
+        # An integration test outside Core runs without building Core's
+        # fixture agents.
         result = self.run_cmd("scripts/test-rust-core.sh", "--test", "chat_storage")
         self.assertEqual(calls.read_text().splitlines(), [
-            "test --quiet -p ottam-storage --test chat_storage --"])
+            "test --quiet --workspace --test chat_storage --"])
         self.assertIn("PASS  ottam-storage / chat_storage", result)
+        calls.unlink()
+        # `--workspace --test` would run both of two same-named tests.
+        (self.root / "backend/crates/a-fixture/tests").mkdir()
+        self.write("backend/crates/a-fixture/tests/chat_storage.rs", "")
+        result = self.run_cmd("scripts/test-rust-core.sh", "--test", "chat_storage", status=64)
+        self.assertIn("more than one crate", result)
+        self.assertIn("crates/a-fixture/tests/chat_storage.rs crates/ottam-storage/tests/chat_storage.rs", result)
+        result = self.run_cmd("scripts/test-rust-core.sh", "--test", "no_such_test", status=64)
+        self.assertIn("No integration test named 'no_such_test'", result)
+        self.assertFalse(calls.exists())
+        self.write("output", "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
+        result = self.run_cmd("scripts/test-rust-core.sh", "--test", "jsonl_protocol", "--filter", "typo", status=1)
+        self.assertIn("0 tests matched filter 'typo'", result)
         calls.unlink()
         self.env["OTTAM_TEST_VERBOSE"] = "1"
         self.env["FAKE_STATUS"] = "17"
         self.run_cmd("scripts/test-rust-core.sh", "--lib", status=17)
         self.assertNotIn("--quiet", calls.read_text())
+
+    def test_rust_gate_rejects_a_second_core_build(self):
+        self.write("bin/cargo", '#!/bin/bash\nprintf "%s\\n" "$*" >> calls\n[[ "$1" == tree ]] || exit 0\n'
+                   'case " $* " in *" --workspace "*) echo "dep v1 [a,b]" ;; *) echo "dep v1 [a] (*)" ;; esac\n')
+        for name in ("check-architecture-rules.sh", "check-diesel-schema.sh"):
+            self.write("scripts/" + name, "#!/bin/bash\n")
+        result = self.run_cmd("scripts/test-rust-core.sh", "--rust-only", status=1)
+        self.assertIn("so Core builds twice", result)
+        self.assertIn("dep v1 [a]\n", result)
+        calls = (self.root / "backend/calls").read_text().splitlines()
+        self.assertEqual([call.split()[0] for call in calls], ["tree", "tree"])
 
     def test_ci_surface_selection(self):
         spec = importlib.util.spec_from_file_location("ci_changes", ROOT / "scripts/ci/changes.py")

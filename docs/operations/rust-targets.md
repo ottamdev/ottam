@@ -60,6 +60,41 @@ filesystem layouts with a notice rather than defending against them.
 - Size counts files and dirs, and each hard-linked file once, as `du` does.
   rustc hard-links incremental work products into `deps/`.
 
+## Build variants
+
+Cargo resolves features for the packages one command selects, and each
+distinct set builds Core and its dependencies again. `test-rust-core.sh`
+therefore resolves every test against the whole workspace: integration tests
+with `--workspace --test`, fixtures with `--workspace --bin`, and Core's
+library tests by selecting Core with the crates that have no library, which
+add features but no tests. The full gate asks Cargo for both feature sets and
+fails when they differ. Integration test names must be unique across crates,
+because `--workspace --test` runs every match.
+
+`cargo test -p <package>` by hand resolves only that package's features. It
+is correct, but the first run can build another copy of the package and some
+dependencies, and later edits rebuild that copy too. For an integration test,
+`./scripts/test-rust-core.sh --test <target>` reuses the gate's build. The
+protocol tests in `check-protocol-alignment.sh` select one package the same
+way.
+
+These differences must stay:
+
+- The app's Core has no test features (`test-util`, `test-support`). The gate
+  builds it too, for the Swift integration tests.
+- The MCP fixture needs `rmcp` and `axum` features that the app must not get,
+  so building it adds one copy of those two crates without `test-util`.
+- Clippy produces check metadata, which a build cannot reuse.
+- Release and profiling builds have their own profile dirs. Fixture and test
+  features never go into them to improve reuse.
+
+Build scripts and proc macros build without debuginfo in the dev and test
+profiles. Cargo's default keeps it for a dependency the selected crates also
+link, so Diesel's macros, and Diesel, built again for selections that differ
+there. A panic in a build script still reports its own file and line, and a
+backtrace still names the functions, but not the file and line of each frame.
+Set `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=1` for one build to get them back.
+
 ## Decisions
 
 - 2026-12-28: evict only incremental data before a full clean, not whole

@@ -95,28 +95,62 @@ cargo_test() {
 }
 cd "$(dirname "${BASH_SOURCE[0]}")/../backend"
 ../scripts/prune-rust-target.sh
-if [[ -n "$selector$filter" ]]; then
-  # An integration test runs in the crate that holds it (`--test chat_storage`
-  # is ottam-storage's); the library selector is always Core's.
-  package=ottam-core
-  if [[ "$selector" == test && ! -f "crates/ottam-core/tests/$target.rs" ]]; then
-    for test_file in crates/*/tests/"$target".rs; do
-      [[ -f "$test_file" ]] || continue
-      package="${test_file#crates/}"
-      package="${package%%/*}"
-    done
+# Cargo resolves features per selection, so every test selection here resolves
+# the whole workspace's and shares one build of Core and its dependencies (see
+# docs/operations/rust-targets.md). `--lib` cannot narrow `--workspace` to
+# Core, so Core is selected with the crates that have no library: they add
+# their features and no tests.
+core_lib=(-p ottam-core)
+for manifest in crates/*/Cargo.toml; do
+  crate="${manifest%/Cargo.toml}"
+  [[ ! -f "$manifest" || -f "$crate/src/lib.rs" ]] || core_lib+=(-p "${crate##*/}")
+done
+# Sets `package` to the one crate holding an integration test. `--workspace
+# --test` runs every test of that name, so a name must be unique.
+find_test_package() {
+  local name="$1" file found=()
+  for file in crates/*/tests/"$name".rs; do
+    [[ ! -f "$file" ]] || found+=("$file")
+  done
+  case "${#found[@]}" in
+    1) package="${found[0]#crates/}"; package="${package%%/*}" ;;
+    0) echo "No integration test named '$name' in backend/crates/*/tests" >&2; exit 64 ;;
+    *) echo "Integration test '$name' is in more than one crate; rename one: ${found[*]}" >&2; exit 64 ;;
+  esac
+}
+resolved_features() {
+  cargo tree --quiet --locked "$@" -e normal,build,dev --prefix none -f '{p} [{f}]' |
+    sed 's/ (\*)$//' | LC_ALL=C sort -u
+}
+# Fails when the library selection resolves a feature set the workspace does
+# not, which would build Core and its dependents a second time.
+check_test_features() {
+  local library workspace extra
+  library="$(resolved_features "${core_lib[@]}")"
+  workspace="$(resolved_features --workspace)"
+  extra="$(LC_ALL=C comm -23 <(printf '%s\n' "$library") <(printf '%s\n' "$workspace"))"
+  if [[ -n "$extra" ]]; then
+    echo 'Core library tests resolve other features than the workspace, so Core builds twice:' >&2
+    printf '%s\n' "$extra" >&2
+    return 1
   fi
-  args=(-p "$package")
+}
+if [[ -n "$selector$filter" ]]; then
+  # `--test chat_storage` is ottam-storage's; the library selector is always
+  # Core's.
+  package=ottam-core
+  [[ "$selector" != test ]] || find_test_package "$target"
   # Only Core's tests spawn the fixture agents; its MCP upstream tests spawn
   # the fixture server from the library too. Storage runs build neither.
   if [[ "$package" == ottam-core ]]; then
-    cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-mcp
-    [[ "$selector" != test ]] || cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-acp
+    fixtures=(--bin ottam-test-mcp)
+    [[ "$selector" != test ]] || fixtures+=(--bin ottam-test-acp)
+    cargo build ${quiet[@]+"${quiet[@]}"} --workspace "${fixtures[@]}"
   fi
   if [[ "$selector" == test ]]; then
-    args+=(--test "$target")
+    args=(--workspace --test "$target")
   else
-    args+=(--lib)
+    args=("${core_lib[@]}" --lib)
   fi
   [[ -z "$filter" ]] || args+=("$filter")
   args+=(--)
@@ -127,20 +161,20 @@ fi
 echo "Checks"
 "../scripts/check-architecture-rules.sh"
 "../scripts/check-diesel-schema.sh"
-cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-test-acp -p ottam-test-mcp
+check_test_features
+cargo build ${quiet[@]+"${quiet[@]}"} --workspace --bin ottam-test-acp --bin ottam-test-mcp
 printf "\nTests\n"
 cargo_test "workspace libraries and binaries" --workspace --lib --bins
 for test_file in crates/*/tests/*.rs; do
-  package_dir="${test_file%/tests/*}"
-  package="${package_dir##*/}"
   test_target="${test_file##*/}"
   test_target="${test_target%.rs}"
+  find_test_package "$test_target"
   if [[ "$package" == "ottam-core" && "$test_target" == "jsonl_protocol" ]]; then
     continue
   fi
-  cargo_test "$package / $test_target" -p "$package" --test "$test_target"
+  cargo_test "$package / $test_target" --workspace --test "$test_target"
 done
-cargo_test "ottam-core / jsonl_protocol" -p ottam-core --test jsonl_protocol -- --test-threads=4
+cargo_test "ottam-core / jsonl_protocol" --workspace --test jsonl_protocol -- --test-threads=4
 cargo_test "workspace doctests" --workspace --doc
 printf "\nIntegration and lint\n"
 cargo build ${quiet[@]+"${quiet[@]}"} -p ottam-core
