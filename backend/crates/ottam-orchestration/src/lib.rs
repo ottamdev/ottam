@@ -23,16 +23,14 @@ use ottam_protocol::{ConversationID, ConversationRunSummary, WorkspaceID};
 /// Holding one is the authority to act as that conversation, so only an
 /// entry point that has validated the session builds one, through
 /// [`AgentCaller::for_validated_session`]; it never comes from a call's
-/// arguments.
+/// arguments. The fields are private, so no holder can turn it into another
+/// caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct AgentCaller {
-    pub workspace_id: WorkspaceID,
-    pub conversation_id: ConversationID,
-    pub agent_id: AgentId,
-    /// The calling session, which ties a call to the turn running on it.
-    /// `None` when the transport cannot name it; the call then has no turn.
-    pub session_id: Option<HarnessSessionId>,
+    workspace_id: WorkspaceID,
+    conversation_id: ConversationID,
+    agent_id: AgentId,
+    session_id: Option<HarnessSessionId>,
 }
 
 impl AgentCaller {
@@ -50,6 +48,24 @@ impl AgentCaller {
             agent_id,
             session_id,
         }
+    }
+
+    pub fn workspace_id(&self) -> &WorkspaceID {
+        &self.workspace_id
+    }
+
+    pub fn conversation_id(&self) -> &ConversationID {
+        &self.conversation_id
+    }
+
+    pub fn agent_id(&self) -> &AgentId {
+        &self.agent_id
+    }
+
+    /// The calling session, which ties a call to the turn running on it.
+    /// `None` when the transport cannot name it; the call then has no turn.
+    pub fn session_id(&self) -> Option<&HarnessSessionId> {
+        self.session_id.as_ref()
     }
 }
 

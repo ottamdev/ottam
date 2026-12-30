@@ -8486,11 +8486,20 @@ impl ContinuityHarness {
     /// A call from the parent's agent session, which no run of this
     /// harness holds unless a test starts one on it.
     fn caller(&self) -> ottam_orchestration::AgentCaller {
+        self.caller_in(&self.conversation_id, "parent-session")
+    }
+
+    /// A call from `session` of `conversation_id`.
+    fn caller_in(
+        &self,
+        conversation_id: &ConversationID,
+        session: &str,
+    ) -> ottam_orchestration::AgentCaller {
         ottam_orchestration::AgentCaller::for_validated_session(
             self.env.workspace_id.clone(),
-            self.conversation_id.clone(),
+            conversation_id.clone(),
             AgentId("codex".into()),
-            Some(HarnessSessionId::new("parent-session")),
+            Some(HarnessSessionId::new(session)),
         )
     }
 
@@ -11006,10 +11015,7 @@ async fn a_parent_acknowledges_notes_without_a_reply() {
 impl ContinuityHarness {
     /// A call from inside delegated child `child`.
     fn child_caller(&self, child: &ConversationID) -> ottam_orchestration::AgentCaller {
-        let mut caller = self.caller();
-        caller.conversation_id = child.clone();
-        caller.session_id = Some(HarnessSessionId::new("child-session"));
-        caller
+        self.caller_in(child, "child-session")
     }
 
     /// `conversation_id`'s notes, oldest first, with whether a prompt has
@@ -11327,9 +11333,7 @@ impl ContinuityHarness {
         })
         .await
         .expect("the turn binds a session");
-        let mut caller = self.caller();
-        caller.session_id = Some(HarnessSessionId::new(session.0));
-        (run_id, caller)
+        (run_id, self.caller_in(&self.conversation_id, &session.0))
     }
 
     /// Everything a refused command could have changed: each
@@ -11468,9 +11472,7 @@ async fn a_conversation_cannot_reach_another_parents_child() {
         .wait_for_ended_runs(&harness.conversation_id, 2)
         .await;
     let other = harness.env.create_conversation("Another task").await;
-    let mut stranger = harness.caller();
-    stranger.conversation_id = other.conversation_id.clone();
-    stranger.session_id = Some(HarnessSessionId::new("other-session"));
+    let stranger = harness.caller_in(&other.conversation_id, "other-session");
     let parent = harness.conversation_id.clone();
     let before = harness
         .delegation_state(&[&parent, &child, &other.conversation_id])
@@ -11587,7 +11589,7 @@ async fn a_shared_tokens_call_delegates_in_its_turn_and_after_it_settles() {
     let harness = delegation_harness().await;
     let parent = harness.conversation_id.clone();
     let (run, turn_caller) = harness.held_parent_turn().await;
-    let session = turn_caller.session_id.clone().expect("a session");
+    let session = turn_caller.session_id().cloned().expect("a session");
     let other = harness.env.create_conversation("Another chat").await;
     let workspace_id = harness.env.workspace_id.clone();
     let shared = ottam_mcp::test_support::shared_caller(
@@ -11603,7 +11605,7 @@ async fn a_shared_tokens_call_delegates_in_its_turn_and_after_it_settles() {
     );
     let meta = serde_json::json!({ "ai.opencode/sessionID": session.0 });
     let attributed = || ottam_mcp::test_support::ottam_caller(&shared, meta.as_object());
-    assert_eq!(attributed().conversation_id, parent);
+    assert_eq!(*attributed().conversation_id(), parent);
     let request = |prompt: &str| {
         DelegateArgs {
             agent: Some("review-bot".into()),
@@ -12842,9 +12844,7 @@ async fn a_kept_folder_delivers_the_wake_its_mark_refused() {
         .wait_for_terminal(&other, &started.run.run_id)
         .await;
     let tools = fixture.harness.bridge.ottam_tools();
-    let mut caller = fixture.harness.caller();
-    caller.conversation_id = other.clone();
-    caller.session_id = Some(HarnessSessionId::new("other-session"));
+    let caller = fixture.harness.caller_in(&other, "other-session");
     tools
         .delegate(
             caller,

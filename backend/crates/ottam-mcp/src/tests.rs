@@ -1846,7 +1846,7 @@ mod proxied {
                 };
                 let place = if command.worktree { " in a worktree" } else { "" };
                 Ok(ChildName {
-                    name: format!("{agent}{place} from {}", caller.conversation_id.0),
+                    name: format!("{agent}{place} from {}", caller.conversation_id().0),
                     conversation_id: ottam_protocol::ConversationID(command.prompt),
                 })
             })
@@ -1861,7 +1861,7 @@ mod proxied {
             })
         }
         fn conversation_info(&self, caller: AgentCaller) -> BoxFuture<'_, Result<String, Refusal>> {
-            Box::pin(async move { Ok(format!("Conversation: {}", caller.conversation_id.0)) })
+            Box::pin(async move { Ok(format!("Conversation: {}", caller.conversation_id().0)) })
         }
         fn message_child(
             &self,
