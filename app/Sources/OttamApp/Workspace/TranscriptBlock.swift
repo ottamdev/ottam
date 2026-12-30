@@ -538,9 +538,12 @@ final class TranscriptBlockProjector: @unchecked Sendable {
     /// is already conclusive and is parsed immediately; only one/two-character
     /// fence prefixes and unmatched inline-code spans are deferred.
     private static func shouldDeferUnstableMarkdownTail(_ source: String) -> Bool {
-        let paragraphStart = source.range(of: "\n\n", options: .backwards)?.upperBound
+        let fences = scanFences(in: source)
+        // The paragraph being written starts after the last blank line or the
+        // last closed fence, whose own backticks are not inline delimiters.
+        let blankLineEnd = source.range(of: "\n\n", options: .backwards)?.upperBound
             ?? source.startIndex
-        let tail = source[paragraphStart...]
+        let tail = source[max(blankLineEnd, fences.closedEnd)...]
         let lastLine = tail.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
         let trimmedLine = lastLine.drop(while: { $0 == " " || $0 == "\t" })
         if let delimiter = trimmedLine.first, delimiter == "`" || delimiter == "~" {
@@ -551,7 +554,14 @@ final class TranscriptBlockProjector: @unchecked Sendable {
         // Backticks inside an established fenced block are code contents, not
         // inline delimiters. Opening fences of three or more characters are
         // likewise conclusive before their language line receives a newline.
-        if unclosedFenceDelimiter(in: String(tail)) != nil { return false }
+        // The fence may have opened before the last blank line.
+        if let fence = fences.open {
+            // The parser has no block for a list item that is only a fence
+            // line, and would show the delimiters as text until its first
+            // line of code.
+            return fence.followsListMarker
+                && source[fence.openingLineEnd...].allSatisfy(\.isWhitespace)
+        }
 
         // A pipe row is a table's header only once its delimiter row has
         // landed; before that the parser would publish it as a paragraph and
@@ -687,24 +697,54 @@ final class TranscriptBlockProjector: @unchecked Sendable {
     }
 
     private static func unclosedFenceDelimiter(in source: String) -> Character? {
-        var delimiter: Character?
+        scanFences(in: source).open?.delimiter
+    }
+
+    private struct OpenFence {
+        let delimiter: Character
+        let length: Int
+        /// "- ```sh": the item's indentation, not part of the code, leads
+        /// every line of the body.
+        let followsListMarker: Bool
+        let openingLineEnd: String.Index
+    }
+
+    /// The fence still open at the end of `source`, and where the text after
+    /// the last closed one starts. As in CommonMark, a fence closes on a bare
+    /// run of its own delimiter at least as long as the opening one, so a
+    /// shorter or labelled fence inside it is code.
+    private static func scanFences(in source: String) -> (open: OpenFence?, closedEnd: String.Index) {
+        var open: OpenFence?
+        var closedEnd = source.startIndex
         for rawLine in source.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = rawLine.drop(while: { $0 == " " || $0 == "\t" })
-            if let active = delimiter {
-                if line.first == active,
-                   line.prefix(while: { $0 == active }).count >= 3 {
-                    delimiter = nil
+            var line = rawLine.drop(while: { $0 == " " || $0 == "\t" })
+            let followsListMarker = open == nil && isListMarkerLine(String(line))
+            if followsListMarker {
+                line = line.drop(while: { $0 != " " }).drop(while: { $0 == " " })
+            }
+            guard let delimiter = line.first, delimiter == "`" || delimiter == "~" else { continue }
+            let length = line.prefix(while: { $0 == delimiter }).count
+            guard length >= 3 else { continue }
+            let info = line.dropFirst(length)
+            if let fence = open {
+                if delimiter == fence.delimiter, length >= fence.length, info.allSatisfy(\.isWhitespace) {
+                    open = nil
+                    closedEnd = rawLine.endIndex < source.endIndex
+                        ? source.index(after: rawLine.endIndex) : source.endIndex
                 }
-            } else {
-                if line.hasPrefix("```") { delimiter = "`" }
-                else if line.hasPrefix("~~~") { delimiter = "~" }
+            } else if delimiter == "~" || !info.contains("`") {
+                // A backtick after a backtick run makes the line a code span.
+                open = OpenFence(
+                    delimiter: delimiter, length: length, followsListMarker: followsListMarker,
+                    openingLineEnd: rawLine.endIndex
+                )
             }
         }
-        return delimiter
+        return (open, closedEnd)
     }
 
     private static func openFenceBodyHasStarted(in source: String) -> Bool {
-        guard unclosedFenceDelimiter(in: source) != nil else { return false }
+        guard let fence = scanFences(in: source).open, !fence.followsListMarker else { return false }
         var foundOpeningFence = false
         for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
             if foundOpeningFence { return true }

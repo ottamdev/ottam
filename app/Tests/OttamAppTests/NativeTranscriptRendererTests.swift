@@ -2805,6 +2805,10 @@ struct NativeTranscriptRendererTests {
             "Intro **bold** and *italic* with `code`.\n\n- first\n- second",
             "Before ![alt](image.png) after.\n\n> quoted\n\n---",
             "```swift\nlet value = 1\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |",
+            // A blank line, or a shorter fence, does not end a fence.
+            "```js\nlet a = `x\n\ny`;\n```\n\nUse `a`.",
+            "````md\n```js\nlet a = `x`;\n```\n\nUse `a`.\n````\n\nDone.",
+            "```sh\nls\n```\n\n- ```sh\n  echo `x\n\n  pwd`\n  ```\n\nUse `a`.",
             // Plain text after a finished block starts its own block.
             "Intro.\n\n## Section 21\n\nA long wrapped sentence",
             "## Section\nText on the next line",
@@ -2901,6 +2905,93 @@ struct NativeTranscriptRendererTests {
         #expect(node.inline.runs.contains {
             $0.inlinePresentationIntent?.contains(.code) == true
         })
+    }
+
+    @Test("an open fence shows each line as it arrives, past blank lines and inner fences")
+    func openFenceNeverHoldsBackCode() throws {
+        // Every body has something prose would wait on: a backtick with no
+        // match yet, or a line that could be a table's header.
+        let fixtures: [(opening: String, body: [String])] = [
+            ("```js", ["import db from './db';", "", "const query = `", "  SELECT id", "", "  FROM users", "`;"]),
+            ("```sh", ["#!/bin/sh", "", "# one stray ` here", "echo done"]),
+            ("~~~fsharp", ["match x with", "", "| Some value -> value"]),
+            // A shorter or labelled fence is code inside this one.
+            ("````markdown", ["```js", "const name = `a", "", "b`;", "```", "", "Use `name"]),
+            ("```markdown", ["```js", "const name = `a"]),
+        ]
+        for (opening, body) in fixtures {
+            let projector = TranscriptBlockProjector()
+            var plan = [
+                TranscriptItem(id: "live", content: .markdown(opening, syntax: .full, container: nil))
+            ]
+            _ = projector.project(plan)
+            for count in 1...body.count {
+                let line = body[count - 1]
+                #expect(projector.append("\n" + line, to: "live", in: &plan))
+                // The code card leaves out the newline that ends its last line.
+                var expected = body.prefix(count).joined(separator: "\n")
+                if line.isEmpty { expected.removeLast() }
+                let update = try #require(projector.projectedUpdate(itemID: "live", relation: .turn))
+                guard case .text(let text)? = update.blocks.last?.content,
+                      case .codeBlock(_, let code)? = text.node?.kind
+                else {
+                    Issue.record("\(opening): held back at line \(count): \(line)")
+                    continue
+                }
+                #expect(code == expected, "\(opening), line \(count)")
+            }
+        }
+    }
+
+    @Test("inline code after a closed fence still waits for its closing delimiter")
+    func inlineCodeAfterClosedFenceIsDeferred() {
+        let sources = [
+            // The blank line leaves only the closing fence in the last paragraph.
+            "```js\nlet a = 1;\n\nlet b = 2;\n```\nUse ",
+            // A fence that opens on a list marker's line closes like any other.
+            "- ```sh\n  ls\n  ```\n\nUse ",
+        ]
+        for source in sources {
+            let projector = TranscriptBlockProjector()
+            var plan = [
+                TranscriptItem(id: "live", content: .markdown(source, syntax: .full, container: nil))
+            ]
+            _ = projector.project(plan)
+
+            #expect(projector.append("`value", to: "live", in: &plan))
+            #expect(projector.projectedUpdate(itemID: "live", relation: .turn)?.blocks.isEmpty == true)
+            #expect(projector.append("` now", to: "live", in: &plan))
+            #expect(projector.projectedUpdate(itemID: "live", relation: .turn)?.blocks.isEmpty == false)
+        }
+    }
+
+    @Test(
+        "a fence on a list marker's line shows its code, never its delimiters",
+        arguments: ["- ```sh", "1. ```sh", "- ~~~sh"]
+    )
+    func listMarkerFenceNeverShowsDelimiters(opening: String) throws {
+        let projector = TranscriptBlockProjector()
+        var plan = [
+            TranscriptItem(id: "live", content: .markdown("", syntax: .full, container: nil))
+        ]
+        _ = projector.project(plan)
+        for character in opening + "\n" {
+            #expect(projector.append(String(character), to: "live", in: &plan))
+            let update = projector.projectedUpdate(itemID: "live", relation: .turn)
+            for block in update?.blocks ?? [] {
+                guard case .text(let text) = block.content else { continue }
+                #expect(!text.source.contains("```") && !text.source.contains("~~~"))
+            }
+        }
+        #expect(projector.append("   ls", to: "live", in: &plan))
+        let update = try #require(projector.projectedUpdate(itemID: "live", relation: .turn))
+        guard case .text(let text)? = update.blocks.last?.content,
+              case .codeBlock(_, let code)? = text.node?.kind
+        else {
+            Issue.record("\(opening): held back its first line")
+            return
+        }
+        #expect(code.trimmingCharacters(in: .whitespaces) == "ls")
     }
 
     @Test("settling releases an unmatched inline delimiter as canonical text")
