@@ -344,10 +344,7 @@ impl AgentServer {
         // it go, so the router can exit.
         self.mcp = Some(ottam_mcp::McpService::new(
             self.mcp_servers.clone(),
-            ottam_mcp::McpRuntime::new(
-                self.mcp_servers.clone(),
-                mcp::notice_sink(outbound.clone()),
-            ),
+            mcp::notice_sink(outbound.clone()),
             ottam_mcp::redirect_port(),
         ));
         // Delegation reaches any workspace's chats, built as requests build

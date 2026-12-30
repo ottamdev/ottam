@@ -15,7 +15,7 @@ use super::managed::ManagedEndpoint;
 use super::oauth::{Finished, SignIns, StoredOAuth};
 use super::ottam::{OttamEndpoint, OTTAM_ROUTE};
 use super::proxy::{McpSessions, WeakRoutes};
-use super::runtime::{McpNotice, McpRuntime};
+use super::runtime::{McpNotice, McpNoticeSink, McpRuntime};
 use super::tokens::{GrantRequest, McpGrant, TokenScope};
 use super::upstream::McpWorkspace;
 use crate::error::{McpError, McpErrorKind};
@@ -72,12 +72,13 @@ pub struct SessionGrant<'a> {
 }
 
 impl McpService {
-    /// Sign-ins return to `redirect_port` on loopback; `0` picks a free
-    /// port for each, for tests.
-    pub fn new(servers: McpServers, runtime: McpRuntime, redirect_port: u16) -> Self {
+    /// Connections read the same `servers`, and so the same secret store, as
+    /// requests do. Sign-ins return to `redirect_port` on loopback; `0`
+    /// picks a free port for each, for tests.
+    pub fn new(servers: McpServers, sink: McpNoticeSink, redirect_port: u16) -> Self {
         Self {
+            runtime: McpRuntime::new(servers.clone(), sink),
             servers,
-            runtime,
             sign_ins: Arc::new(SignIns::new(redirect_port)),
             proxy: Arc::default(),
         }

@@ -1,9 +1,12 @@
 //! What clients see when an `mcp.*` request fails: the whole error object,
 //! so a kind, message, or flag that changes on the way out fails here.
+//!
+//! Every other MCP unit test is in the `ottam-mcp` crate, which a filter on
+//! Core's tests never runs: use `cargo test -p ottam-mcp`.
 
 use super::handle_mcp_request;
 use ottam_mcp::test_support::MemorySecretStore;
-use ottam_mcp::{McpRuntime, McpServers, McpService};
+use ottam_mcp::{McpServers, McpService};
 use ottam_protocol::{ProtocolRequest, RequestID};
 use ottam_storage::repositories::{McpServerRecord, McpServerRepository};
 use ottam_storage::Database;
@@ -22,11 +25,10 @@ impl Requests {
         let home = TempDir::new().expect("home");
         let database = Database::open_test_home(home.path().to_owned()).expect("database");
         let servers = McpServers::new(database.clone(), Arc::new(MemorySecretStore::default()));
-        let runtime = McpRuntime::new(servers.clone(), Arc::new(|_| {}));
         Self {
             _home: home,
             database,
-            service: McpService::new(servers, runtime, redirect_port),
+            service: McpService::new(servers, Arc::new(|_| {}), redirect_port),
         }
     }
 

@@ -1466,8 +1466,8 @@ mod proxied {
     use crate::secrets::MemorySecretStore;
     use crate::upstream::McpWorkspace;
     use crate::{
-        ComputerRoute, McpGrant, McpNotice, McpProxy, McpRuntime, McpServers, McpService,
-        McpTokens, SessionGrant,
+        ComputerRoute, McpGrant, McpNotice, McpProxy, McpServers, McpService, McpTokens,
+        SessionGrant,
     };
     use ottam_agent::{
         AgentDefinition, AgentId, AgentInstance, HarnessAdapter, HarnessId,
@@ -1653,11 +1653,11 @@ mod proxied {
             let servers = McpServers::new(database.clone(), Arc::new(MemorySecretStore::default()));
             let notices = Arc::new(Mutex::new(Vec::new()));
             let recorded = Arc::clone(&notices);
-            let runtime = McpRuntime::new(
-                servers.clone(),
+            let service = McpService::new(
+                servers,
                 Arc::new(move |notice| recorded.lock().unwrap().push(notice)),
+                redirect_port,
             );
-            let service = McpService::new(servers, runtime, redirect_port);
             let proxy = McpProxy::start(McpTokens::default())
                 .await
                 .expect("listens");
@@ -3219,9 +3219,7 @@ mod proxied {
     mod signing_in {
         use super::{fixture_binary, Harness, RecordingBroker};
         use crate::secrets::MemorySecretStore;
-        use crate::{
-            McpErrorKind, McpNotice, McpProxy, McpRuntime, McpServers, McpService, McpTokens,
-        };
+        use crate::{McpErrorKind, McpNotice, McpProxy, McpServers, McpService, McpTokens};
         use ottam_protocol::{
             McpServerConfig, McpServerID, McpServerStatus, McpServerTransport, McpSignInOutcome,
         };
@@ -3445,11 +3443,11 @@ mod proxied {
             );
             let notices = Arc::new(Mutex::new(Vec::new()));
             let recorded = Arc::clone(&notices);
-            let runtime = McpRuntime::new(
-                servers.clone(),
+            let relaunched = McpService::new(
+                servers,
                 Arc::new(move |notice| recorded.lock().unwrap().push(notice)),
+                0,
             );
-            let relaunched = McpService::new(servers, runtime, 0);
             let proxy = McpProxy::start(McpTokens::default())
                 .await
                 .expect("listens");

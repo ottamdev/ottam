@@ -192,7 +192,7 @@ impl Drop for McpLease {
 }
 
 impl McpRuntime {
-    pub fn new(servers: McpServers, sink: McpNoticeSink) -> Self {
+    pub(crate) fn new(servers: McpServers, sink: McpNoticeSink) -> Self {
         Self::with_idle_after(servers, sink, IDLE_STOP)
     }
 
