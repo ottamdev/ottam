@@ -777,6 +777,17 @@ fn unhandled_nothing_in_the_recorded_sessions() {
     ]
     .into_iter()
     .flat_map(|text| serde_json::from_str::<Vec<serde_json::Value>>(text).unwrap());
+    // Core's subagent transcript tests replay these turns through the
+    // decoder, which skips a frame it can't read; here such a frame fails.
+    let mut subagents: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/claude-subagents-0.85.1.json")).unwrap();
+    let subagent_turns = ["claudeAsyncParallel", "claudeSyncCancelled"]
+        .into_iter()
+        .flat_map(|turn| match subagents[turn].take() {
+            serde_json::Value::Array(frames) if !frames.is_empty() => frames,
+            _ => panic!("no recorded {turn} turn"),
+        })
+        .collect::<Vec<_>>();
     let signals = serde_json::from_str::<Vec<serde_json::Value>>(include_str!(
         "../fixtures/session-signals.json"
     ))
@@ -787,7 +798,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
                     "params": {"sessionId": "s", "update": update}})
     });
     let mut checked = 0;
-    for message in recorded.chain(signals) {
+    for message in recorded.chain(subagent_turns).chain(signals) {
         let params = &message["params"];
         let tag = params["update"]["sessionUpdate"].as_str().unwrap_or("none");
         let (method, typed) = match message["method"].as_str() {
