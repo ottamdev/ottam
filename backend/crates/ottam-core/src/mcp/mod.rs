@@ -38,7 +38,7 @@ pub(crate) use service::{McpService, SessionGrant};
 pub(crate) use tokens::{BoundSession, McpCaller};
 pub(crate) use tokens::{McpGrant, McpTokens};
 
-use crate::agent::{HarnessAdapter, McpServerEntry};
+use ottam_agent::{HarnessAdapter, McpServerEntry};
 use std::sync::Arc;
 use tokens::GrantRequest;
 

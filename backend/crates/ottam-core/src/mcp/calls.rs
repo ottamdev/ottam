@@ -7,7 +7,7 @@
 //! with no call in flight at all (SEP-2260).
 
 use super::tokens::McpCaller;
-use crate::agent::{HarnessPermissionBroker, HarnessQuestionOutcome, HarnessQuestionRequest};
+use ottam_agent::{HarnessPermissionBroker, HarnessQuestionOutcome, HarnessQuestionRequest};
 use ottam_protocol::{McpServerID, WorkspaceID};
 use futures::future::BoxFuture;
 use ottam_agent::elicitation;
@@ -202,7 +202,7 @@ pub(crate) fn declined() -> ElicitResult {
 #[cfg(test)]
 mod tests {
     use super::{CallOrigin, InFlightCalls};
-    use crate::agent::{AgentId, HarnessSessionId};
+    use ottam_agent::{AgentId, HarnessSessionId};
     use crate::mcp::tokens::McpCaller;
     use ottam_protocol::{ConversationID, WorkspaceID};
     use serde_json::{json, Value};

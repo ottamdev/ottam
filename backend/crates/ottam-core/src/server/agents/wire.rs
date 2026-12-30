@@ -1,4 +1,4 @@
-use crate::agent::{
+use ottam_agent::{
     AccountKind, AdapterLifecycleState, AdapterSource, AdapterStatus, AgentDefinition,
     AgentModelOption, AgentRuntimeStatus as HarnessRuntimeStatus, HarnessAuthMethodKind,
     HarnessAuthState, HarnessError, HarnessErrorKind, HarnessStopReason, HarnessUpdateKind,

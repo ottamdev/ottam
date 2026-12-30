@@ -13,7 +13,7 @@ use ottam_storage::Database;
 use ottam_terminal::{TerminalSpawnSpec, TerminalSpawner, TerminalWorkspaceIdentity};
 
 use super::runtime_store::WorkspaceRuntimeStore;
-use crate::agent::{
+use ottam_agent::{
     AuthTerminalFuture, AuthTerminalHost, AuthTerminalRequest, AuthTerminalRoot,
     AuthTerminalSession, HarnessError, HarnessErrorKind,
 };

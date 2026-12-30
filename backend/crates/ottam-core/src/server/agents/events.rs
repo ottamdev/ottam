@@ -1,7 +1,7 @@
 use super::attribution::{AttributionOp, Drained, SessionAttribution};
 use super::task_index::{record_lost, TaskOwner};
 use super::wire::map_update;
-use crate::agent::{
+use ottam_agent::{
     AdapterLifecycleState, AdapterStatus, AgentId, HarnessAdapter, HarnessSessionId,
     HarnessTurnUsage, HarnessUpdate, HarnessUpdateKind, HarnessUpdateReceiver,
 };

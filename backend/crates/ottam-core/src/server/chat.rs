@@ -35,7 +35,7 @@ use std::path::PathBuf;
 
 #[derive(Clone)]
 pub(super) struct ChatService {
-    registry: Option<std::sync::Arc<crate::agent::AgentRegistry>>,
+    registry: Option<std::sync::Arc<ottam_agent::AgentRegistry>>,
     database: Database,
     home: PathBuf,
     workspace_id: WorkspaceID,
@@ -47,7 +47,7 @@ pub(super) struct ChatService {
 impl ChatService {
     pub(super) fn with_registry(
         mut self,
-        registry: Option<std::sync::Arc<crate::agent::AgentRegistry>>,
+        registry: Option<std::sync::Arc<ottam_agent::AgentRegistry>>,
     ) -> Self {
         self.registry = registry;
         self

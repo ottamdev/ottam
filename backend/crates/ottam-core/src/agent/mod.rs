@@ -6,8 +6,6 @@
 mod native_test;
 mod providers;
 
-pub use ottam_agent::*;
-
 #[cfg(test)]
 pub(crate) use providers::registry_with_runtime_probe;
 pub use providers::{unattended_registry, CoreAdapterFactory};

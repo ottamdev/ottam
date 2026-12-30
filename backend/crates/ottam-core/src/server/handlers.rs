@@ -3,7 +3,7 @@ use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
 use super::runtime_store::WorkspaceRuntimeStore;
 use super::*;
-use crate::agent::AdapterLifecycleState;
+use ottam_agent::AdapterLifecycleState;
 use crate::core_error::CoreError;
 use ottam_git::diff::{
     load_git_branches, load_git_diff_snapshot, load_git_log, DiffTarget, SourceBase,
@@ -490,7 +490,7 @@ impl AgentServer {
             return error_response(request.id, -32000, "agent runtime is unavailable");
         };
         let registry = bridge.registry();
-        let agent_id = crate::agent::AgentId::new(&params.engine_id.0);
+        let agent_id = ottam_agent::AgentId::new(&params.engine_id.0);
         if let Err(error) = registry.definition(&agent_id) {
             return super::agents::harness_error_response(request.id, error);
         }
@@ -521,7 +521,7 @@ impl AgentServer {
         };
         let registry = bridge.registry();
         let catalog = bridge.model_catalog();
-        let agent_id = crate::agent::AgentId::new(&params.engine_id.0);
+        let agent_id = ottam_agent::AgentId::new(&params.engine_id.0);
         let request_id = request.id;
         bridge.spawn_response(origin, request_id.clone(), async move {
             match catalog.refresh_now(&registry, &agent_id).await {

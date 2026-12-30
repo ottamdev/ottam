@@ -11,7 +11,7 @@
 //! Nothing here names MCP or the JSONL protocol's requests, so the
 //! coordinator can move into its own crate.
 
-use crate::agent::{AgentId, HarnessSessionId};
+use ottam_agent::{AgentId, HarnessSessionId};
 use futures::future::BoxFuture;
 use ottam_protocol::{ConversationID, ConversationRunSummary, WorkspaceID};
 

@@ -1,6 +1,6 @@
 use super::instance_records;
 use super::AgentRuntimeBridge;
-use crate::agent::{detect_existing_setup, existing_setup_summary, AgentId};
+use ottam_agent::{detect_existing_setup, existing_setup_summary, AgentId};
 use crate::server::{
     outbound::ConnectionId,
     request_params::{decode_params, InvalidParamsLog},
@@ -102,7 +102,7 @@ impl AgentServer {
                         return response;
                     }
                     let detected = tokio::task::spawn_blocking(|| {
-                        crate::agent::EXISTING_SETUP_HARNESSES
+                        ottam_agent::EXISTING_SETUP_HARNESSES
                             .into_iter()
                             .map(existing_setup_summary)
                             .collect::<Vec<_>>()
@@ -278,50 +278,50 @@ async fn delete_instance(
         let _installation = installs.guard_profile_delete(&id)?;
         let signin = bridge.sign_in_service()?;
         let _signin = tokio::select! {
-            _ = operation.cancel.cancelled() => return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
+            _ = operation.cancel.cancelled() => return Err(ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
             guard = signin.guard_removal(&params.agent_id) => guard?,
         };
         let fence = catalog.fence_delete(&id);
         tokio::select! {
-            _ = operation.cancel.cancelled() => return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
+            _ = operation.cancel.cancelled() => return Err(ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
             _ = fence.wait() => {}
         }
         let _admission = tokio::select! {
-            _ = operation.cancel.cancelled() => return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
+            _ = operation.cancel.cancelled() => return Err(ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
             admission = registry.instance_admission(&id).lock_owned() => admission,
         };
         // Layout may have changed while deletion waited for sign-in/admission.
         // Revalidate under the gate before considering a filesystem mutation.
         let definition = registry.definition(&id)?;
         if params.purge && definition.existing_home().is_some() {
-            return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::Internal, "Your CLI home cannot be removed by Ottam."));
+            return Err(ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::Internal, "Your CLI home cannot be removed by Ottam."));
         }
         if registry.instance_in_use(&id).await || bridge.conversation.agent_has_live_work(&id.0) {
-            return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::Internal, "Stop this profile's active, background and child work before deleting it."));
+            return Err(ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::Internal, "Stop this profile's active, background and child work before deleting it."));
         }
         let check_id = id.0.clone();
-        database.run("agent.delete.check", move |connection| AgentInstanceRepository::check_idle(connection, &check_id)).await.map_err(|error| crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::Internal, error.to_string()))?;
+        database.run("agent.delete.check", move |connection| AgentInstanceRepository::check_idle(connection, &check_id)).await.map_err(|error| ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::Internal, error.to_string()))?;
         let refresh_lock = definition.refresh_lock_path();
         loop {
             tokio::select! {
-                _ = operation.cancel.cancelled() => return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
-                _ = crate::agent::wait_for_release(refresh_lock.as_deref()) => {}
+                _ = operation.cancel.cancelled() => return Err(ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
+                _ = ottam_agent::wait_for_release(refresh_lock.as_deref()) => {}
             }
             let stopped = tokio::select! {
-                _ = operation.cancel.cancelled() => return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
+                _ = operation.cancel.cancelled() => return Err(ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
                 result = registry.delete_adapters(&id) => result,
             };
-            match stopped { Err(error) if error.kind == crate::agent::HarnessErrorKind::AuthRefreshBusy => continue, result => { result?; break; } }
+            match stopped { Err(error) if error.kind == ottam_agent::HarnessErrorKind::AuthRefreshBusy => continue, result => { result?; break; } }
         }
         // Membership changes and purge validation share a short global boundary.
         // Waiting for probes, replay, or refresh above fences only this instance.
         let _changes = tokio::select! {
-            _ = operation.cancel.cancelled() => return Err(crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
+            _ = operation.cancel.cancelled() => return Err(ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::RequestCancelled, "Profile deletion cancelled")),
             changes = registry.lock_instance_changes() => changes,
         };
         let home = if params.purge {
             let retained = database.run("agent.delete.cli_homes", AgentInstanceRepository::retained_cli_homes).await
-                .map_err(|error| crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::Internal, error.to_string()))?;
+                .map_err(|error| ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::Internal, error.to_string()))?;
             registry.purge_home(&id, &retained)?
         } else { None };
         let deleted = id.0.clone();
@@ -333,18 +333,18 @@ async fn delete_instance(
                 return Err(ottam_storage::StorageError::new("requestCancelled", "Profile deletion cancelled"));
             }
             AgentInstanceRepository::delete(connection, &deleted)
-        }).await.map_err(|error| crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::Internal, error.to_string()))?;
+        }).await.map_err(|error| ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::Internal, error.to_string()))?;
         registry.retire_instance(&id).await;
         catalog.forget_agent(&id);
         super::services::notify_engine_changed(&bridge.outbound, &id);
         if params.purge {
             if let Some(home) = home {
                 tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(home) { Ok(()) => Ok(()), Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()), Err(error) => Err(error) }).await
-                    .map_err(|_| crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::Internal, "Profile removed, but home cleanup did not finish."))?
-                    .map_err(|_| crate::agent::HarnessError::new(crate::agent::HarnessErrorKind::Internal, "Profile removed, but its home could not be removed."))?;
+                    .map_err(|_| ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::Internal, "Profile removed, but home cleanup did not finish."))?
+                    .map_err(|_| ottam_agent::HarnessError::new(ottam_agent::HarnessErrorKind::Internal, "Profile removed, but its home could not be removed."))?;
             }
         }
-        Ok::<(), crate::agent::HarnessError>(())
+        Ok::<(), ottam_agent::HarnessError>(())
     }.await;
     match result {
         Ok(()) => success_response(request_id, AgentEmptyResult {}),
@@ -360,7 +360,7 @@ async fn add_cli_setup(
     request_id: RequestID,
     harness: String,
 ) -> Value {
-    let Some(title) = crate::agent::existing_setup(&harness).map(|setup| setup.title) else {
+    let Some(title) = ottam_agent::existing_setup(&harness).map(|setup| setup.title) else {
         return error_response(request_id, -32602, "Unsupported setup harness");
     };
     let detect = harness.clone();

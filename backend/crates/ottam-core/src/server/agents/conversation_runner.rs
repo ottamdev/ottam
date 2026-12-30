@@ -12,7 +12,7 @@ use super::wire::{
     agent_error_data, core_error_from_harness, harness_error_kind, map_stop_reason,
     sanitize_transport_message,
 };
-use crate::agent::{
+use ottam_agent::{
     AgentId, AgentRegistry, Delivery, HarnessAdapter, HarnessError, HarnessErrorKind,
     HarnessPrompt, HarnessPromptImage, HarnessSessionId, HarnessSessionState, HarnessStopReason,
     ModelSwitch, PlanUsageService, SessionConfigRequest, SteeringCapability,
@@ -1290,7 +1290,7 @@ impl ConversationRunContext {
 struct ActiveConversationRun {
     context: ConversationRunContext,
     agent_id: AgentId,
-    session_id: Option<crate::agent::HarnessSessionId>,
+    session_id: Option<ottam_agent::HarnessSessionId>,
     adapter: Option<Arc<dyn HarnessAdapter>>,
     cancel: CancellationToken,
     /// Ends an autonomous run as completed, so the user's next run can take

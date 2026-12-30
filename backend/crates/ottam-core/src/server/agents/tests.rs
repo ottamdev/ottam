@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::{
+use ottam_agent::{
     AdapterFactory, AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentLaunchSpec,
     AgentRuntimeStatus, HarnessAuthState, HarnessFuture, HarnessPermissionOption,
     HarnessPermissionOptionKind, HarnessPermissionOutcome, HarnessPermissionRequest, HarnessPrompt,
@@ -26,16 +26,16 @@ mod orchestration;
 /// (the in-process test engine) puts nothing on the wire.
 #[test]
 fn adapter_package_mirrors_the_definitions_pin() {
-    let definition = |adapter: Option<crate::agent::AdapterPackage>| AgentDefinition {
+    let definition = |adapter: Option<ottam_agent::AdapterPackage>| AgentDefinition {
         adapter,
         ..AgentDefinition::for_test("test")
     };
 
     let scoped = adapter_package(
-        &definition(Some(crate::agent::AdapterPackage {
+        &definition(Some(ottam_agent::AdapterPackage {
             name: "@agentclientprotocol/codex-acp".to_string(),
             version: "1.8.0".to_string(),
-            source: crate::agent::AdapterSource::Npm,
+            source: ottam_agent::AdapterSource::Npm,
         })),
         AgentAdapterInstallState::NotInstalled,
     )
@@ -90,14 +90,14 @@ fn agent_summary_ships_the_definitions_presentation() {
             AgentAdapterInstallState::Installed,
         )
     };
-    let full = summary(crate::agent::AgentPresentation {
+    let full = summary(ottam_agent::AgentPresentation {
         product_name: "Newcomer Code",
         vendor_name: "Newcomer Labs",
         vendor_home: Some("~/.newcomer"),
         brand: Some("newcomer"),
         account_label: "Newcomer providers",
-        sign_in_scope: crate::agent::SignInScope::Home,
-        account_kind: crate::agent::AccountKind::MultiProvider {
+        sign_in_scope: ottam_agent::SignInScope::Home,
+        account_kind: ottam_agent::AccountKind::MultiProvider {
             keyless_providers: &[],
         },
     });
@@ -121,9 +121,9 @@ fn agent_summary_ships_the_definitions_presentation() {
 #[test]
 fn model_providers_leave_out_keyless_providers() {
     let summary = |account_kind, models: &[&str]| {
-        let models: Vec<crate::agent::AgentModelOption> = models
+        let models: Vec<ottam_agent::AgentModelOption> = models
             .iter()
-            .map(|id| crate::agent::AgentModelOption {
+            .map(|id| ottam_agent::AgentModelOption {
                 model_id: id.to_string(),
                 display_name: id.to_string(),
                 ..Default::default()
@@ -142,7 +142,7 @@ fn model_providers_leave_out_keyless_providers() {
         )
         .model_providers
     };
-    let omp = crate::agent::AccountKind::MultiProvider {
+    let omp = ottam_agent::AccountKind::MultiProvider {
         keyless_providers: &["apple"],
     };
 
@@ -161,7 +161,7 @@ fn model_providers_leave_out_keyless_providers() {
     );
     assert_eq!(summary(omp, &[]), None, "never seen is unknown, not none");
     assert_eq!(
-        summary(crate::agent::AccountKind::Subscription, &["openai/gpt"]),
+        summary(ottam_agent::AccountKind::Subscription, &["openai/gpt"]),
         None
     );
 }
@@ -172,14 +172,14 @@ fn model_providers_leave_out_keyless_providers() {
 fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
     use ottam_acp::AcpFeature;
     let definition = AgentDefinition {
-        adapter: Some(crate::agent::AdapterPackage {
+        adapter: Some(ottam_agent::AdapterPackage {
             name: "@agentclientprotocol/claude-agent-acp".to_string(),
             version: "0.81.0".to_string(),
-            source: crate::agent::AdapterSource::Npm,
+            source: ottam_agent::AdapterSource::Npm,
         }),
         ..AgentDefinition::for_test("claude")
     };
-    let cached: crate::agent::ProviderFeatures =
+    let cached: ottam_agent::ProviderFeatures =
         [(AcpFeature::LoadSession, true)].into_iter().collect();
     let row = |summary: &ottam_protocol::AgentSummary, feature: &str| {
         summary
@@ -296,7 +296,7 @@ fn compatibility_agent_column_falls_back_to_the_catalog_when_stopped() {
 /// `otherFeatures`, through a real probe.
 #[tokio::test]
 async fn cores_catalog_persists_acp_features_where_older_builds_read_them() {
-    use crate::agent::memory_harness::{MemoryHarnessFactory, MemoryScript};
+    use ottam_agent::memory_harness::{MemoryHarnessFactory, MemoryScript};
     let home = tempfile::tempdir().unwrap();
     let catalog = Arc::new(super::model_catalog(home.path()));
     let mut script = MemoryScript::default();
@@ -330,7 +330,7 @@ async fn cores_catalog_persists_acp_features_where_older_builds_read_them() {
         json!({"native.checkpoint": true})
     );
 }
-use crate::agent::HarnessAdapter;
+use ottam_agent::HarnessAdapter;
 use ottam_protocol::{
     AgentEmptyResult, AgentStopReason, AgentUpdate, ConversationEventDeltaParams as WireEventDelta,
     ConversationInitialMessage, ConversationRunInputID, ConversationRunStatus,
@@ -537,7 +537,7 @@ struct FakeFactory {
     /// Shared with every adapter, so a release reaches one not yet created.
     pause_release: Arc<tokio::sync::Semaphore>,
     /// The models adapters created from now on advertise, as a probe reads.
-    offered_models: StdMutex<Vec<crate::agent::AgentModelOption>>,
+    offered_models: StdMutex<Vec<ottam_agent::AgentModelOption>>,
 }
 
 impl FakeFactory {
@@ -564,7 +564,7 @@ impl FakeFactory {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = ids
             .iter()
-            .map(|id| crate::agent::AgentModelOption {
+            .map(|id| ottam_agent::AgentModelOption {
                 model_id: (*id).to_owned(),
                 display_name: id.to_uppercase(),
                 ..Default::default()
@@ -585,7 +585,7 @@ impl AdapterFactory for FakeFactory {
         &self,
         definition: AgentDefinition,
         generation: u64,
-        _services: crate::agent::AdapterServices,
+        _services: ottam_agent::AdapterServices,
     ) -> Arc<dyn HarnessAdapter> {
         let adapter = Arc::new(FakeConversationAdapter {
             pause_release: Arc::clone(&self.pause_release),
@@ -620,9 +620,9 @@ struct FakeConversationAdapter {
     updates_tx: HarnessUpdateSender,
     next_session: AtomicU64,
     cancelled: CancellationToken,
-    live_sessions: StdMutex<Vec<crate::agent::HarnessSessionId>>,
-    deleted_sessions: StdMutex<Vec<crate::agent::HarnessSessionId>>,
-    load_calls: StdMutex<Vec<crate::agent::HarnessSessionId>>,
+    live_sessions: StdMutex<Vec<ottam_agent::HarnessSessionId>>,
+    deleted_sessions: StdMutex<Vec<ottam_agent::HarnessSessionId>>,
+    load_calls: StdMutex<Vec<ottam_agent::HarnessSessionId>>,
     loaded_modes: StdMutex<Vec<Option<String>>>,
     prompts: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
@@ -656,7 +656,7 @@ struct FakeConversationAdapter {
     /// Sessions core asked to stop working on their own.
     out_of_turn_cancels: StdMutex<Vec<String>>,
     /// What such a Stop answers instead of success, and how long it takes.
-    out_of_turn_cancel_error: StdMutex<Option<crate::agent::HarnessError>>,
+    out_of_turn_cancel_error: StdMutex<Option<ottam_agent::HarnessError>>,
     out_of_turn_cancel_delay: StdMutex<Duration>,
     /// Each session's mode, as the actor would track it.
     session_modes: StdMutex<HashMap<String, String>>,
@@ -728,7 +728,7 @@ impl FakeConversationAdapter {
 
     fn set_session_model(
         &self,
-        session_id: &crate::agent::HarnessSessionId,
+        session_id: &ottam_agent::HarnessSessionId,
         model_id: Option<String>,
         thought_level_id: Option<String>,
     ) {
@@ -738,7 +738,7 @@ impl FakeConversationAdapter {
             .insert(session_id.0.clone(), (model_id, thought_level_id));
     }
 
-    fn session_model(&self, session_id: &crate::agent::HarnessSessionId) -> SessionModel {
+    fn session_model(&self, session_id: &ottam_agent::HarnessSessionId) -> SessionModel {
         self.session_models
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -754,7 +754,7 @@ impl FakeConversationAdapter {
             .clone()
     }
 
-    fn set_session_mode(&self, session_id: &crate::agent::HarnessSessionId, mode_id: &str) {
+    fn set_session_mode(&self, session_id: &ottam_agent::HarnessSessionId, mode_id: &str) {
         self.session_modes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -791,14 +791,14 @@ impl FakeConversationAdapter {
             .clear();
     }
 
-    fn recorded_load_calls(&self) -> Vec<crate::agent::HarnessSessionId> {
+    fn recorded_load_calls(&self) -> Vec<ottam_agent::HarnessSessionId> {
         self.load_calls
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
 
-    fn recorded_deleted_sessions(&self) -> Vec<crate::agent::HarnessSessionId> {
+    fn recorded_deleted_sessions(&self) -> Vec<ottam_agent::HarnessSessionId> {
         self.deleted_sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -833,7 +833,7 @@ impl FakeConversationAdapter {
             .clone()
     }
 
-    fn remember_session(&self, session_id: &crate::agent::HarnessSessionId) {
+    fn remember_session(&self, session_id: &ottam_agent::HarnessSessionId) {
         self.live_sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -860,9 +860,9 @@ impl HarnessAdapter for FakeConversationAdapter {
                 session_id: session_id.clone(),
                 cwd: PathBuf::from("/tmp/fake"),
                 state: if self.sessions_busy.load(Ordering::Relaxed) {
-                    crate::agent::HarnessSessionState::Prompting
+                    ottam_agent::HarnessSessionState::Prompting
                 } else {
-                    crate::agent::HarnessSessionState::Active
+                    ottam_agent::HarnessSessionState::Active
                 },
                 last_error: None,
                 current_mode_id: self
@@ -912,7 +912,7 @@ impl HarnessAdapter for FakeConversationAdapter {
         &self,
         cwd: PathBuf,
         config: SessionConfigRequest,
-    ) -> HarnessFuture<'_, crate::agent::HarnessSessionId> {
+    ) -> HarnessFuture<'_, ottam_agent::HarnessSessionId> {
         Box::pin(async move {
             self.new_session_cwds
                 .lock()
@@ -930,7 +930,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                 ));
             }
             let id = self.next_session.fetch_add(1, Ordering::Relaxed);
-            let session_id = crate::agent::HarnessSessionId(format!(
+            let session_id = ottam_agent::HarnessSessionId(format!(
                 "fake-{}-session-{id}",
                 self.definition.agent_id.0
             ));
@@ -971,7 +971,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn load_session(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         _cwd: PathBuf,
     ) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
@@ -1008,7 +1008,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn load_session_with_mode(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         cwd: PathBuf,
         mode_id: Option<String>,
     ) -> HarnessFuture<'_, ()> {
@@ -1025,7 +1025,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn apply_mode(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         mode_id: String,
     ) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
@@ -1045,7 +1045,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn apply_model(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         switch: ModelSwitch,
     ) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
@@ -1068,7 +1068,7 @@ impl HarnessAdapter for FakeConversationAdapter {
             Ok(())
         })
     }
-    fn delete_session(&self, session_id: crate::agent::HarnessSessionId) -> HarnessFuture<'_, ()> {
+    fn delete_session(&self, session_id: ottam_agent::HarnessSessionId) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
             self.live_sessions
                 .lock()
@@ -1083,7 +1083,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn prompt(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         prompt: HarnessPrompt,
     ) -> HarnessFuture<'_, HarnessStopReason> {
         Box::pin(async move {
@@ -1130,7 +1130,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                     HarnessErrorKind::SessionNotFound,
                     "simulated session loss after send",
                 )
-                .with_delivery(crate::agent::Delivery::Uncertain));
+                .with_delivery(ottam_agent::Delivery::Uncertain));
             }
             if prompt.contains("panic") {
                 panic!("simulated Chat adapter panic");
@@ -1311,7 +1311,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn steer(
         &self,
-        session_id: crate::agent::HarnessSessionId,
+        session_id: ottam_agent::HarnessSessionId,
         prompt: HarnessPrompt,
     ) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
@@ -1340,7 +1340,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                     HarnessErrorKind::PromptExecution,
                     "simulated detached steer turn",
                 )
-                .with_delivery(crate::agent::Delivery::Detached));
+                .with_delivery(ottam_agent::Delivery::Detached));
             }
             if prompt.contains("transport-error") {
                 return Err(HarnessError::new(
@@ -1353,7 +1353,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                     HarnessErrorKind::PromptExecution,
                     "simulated turn failure after the steer was taken",
                 )
-                .with_delivery(crate::agent::Delivery::Delivered));
+                .with_delivery(ottam_agent::Delivery::Delivered));
             }
             if prompt.contains("reject-steer") {
                 return Err(HarnessError::new(
@@ -1364,7 +1364,7 @@ impl HarnessAdapter for FakeConversationAdapter {
             Ok(())
         })
     }
-    fn cancel(&self, session_id: crate::agent::HarnessSessionId) -> HarnessFuture<'_, ()> {
+    fn cancel(&self, session_id: ottam_agent::HarnessSessionId) -> HarnessFuture<'_, ()> {
         Box::pin(async move {
             self.cancelled.cancel();
             // An agent answers the cancelled prompt after core stopped
@@ -1375,7 +1375,7 @@ impl HarnessAdapter for FakeConversationAdapter {
                 tokio::spawn(async move {
                     release.notified().await;
                     for (sequence, update) in [
-                        HarnessUpdateKind::TurnUsage(crate::agent::HarnessTurnUsage {
+                        HarnessUpdateKind::TurnUsage(ottam_agent::HarnessTurnUsage {
                             cancelled: true,
                             ..fake_turn_usage()
                         }),
@@ -1397,7 +1397,7 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
     fn cancel_out_of_turn(
         &self,
-        session_id: &crate::agent::HarnessSessionId,
+        session_id: &ottam_agent::HarnessSessionId,
     ) -> HarnessFuture<'_, ()> {
         self.out_of_turn_cancels
             .lock()
@@ -1420,8 +1420,8 @@ impl HarnessAdapter for FakeConversationAdapter {
     }
 }
 
-fn fake_turn_usage() -> crate::agent::HarnessTurnUsage {
-    crate::agent::HarnessTurnUsage {
+fn fake_turn_usage() -> ottam_agent::HarnessTurnUsage {
+    ottam_agent::HarnessTurnUsage {
         input_tokens: 1_200,
         output_tokens: 300,
         total_tokens: 1_500,
@@ -1487,7 +1487,7 @@ fn fake_definition(id: &str) -> AgentDefinition {
 fn permission_request() -> HarnessPermissionRequest {
     HarnessPermissionRequest {
         agent_id: AgentId("codex".to_string()),
-        session_id: crate::agent::HarnessSessionId("session-1".to_string()),
+        session_id: ottam_agent::HarnessSessionId("session-1".to_string()),
         tool_call: json!({"toolCallID": "tool-1"}),
         options: vec![HarnessPermissionOption {
             option_id: "allow-once".to_string(),
@@ -1821,10 +1821,10 @@ async fn a_new_conversation_starts_from_the_last_always_allow_value() {
 
 fn question_request(
     withdrawn: tokio_util::sync::CancellationToken,
-) -> crate::agent::HarnessQuestionRequest {
-    crate::agent::HarnessQuestionRequest {
+) -> ottam_agent::HarnessQuestionRequest {
+    ottam_agent::HarnessQuestionRequest {
         agent_id: AgentId("codex".to_string()),
-        session_id: crate::agent::HarnessSessionId("session-1".to_string()),
+        session_id: ottam_agent::HarnessSessionId("session-1".to_string()),
         provider_tool_call_id: Some("tool-1".to_string()),
         title: "Codex needs your input to continue.".to_string(),
         questions: vec![
@@ -1898,7 +1898,7 @@ async fn question_broker_round_trips_answers() {
     }));
     assert_eq!(
         task.await.expect("broker task"),
-        crate::agent::HarnessQuestionOutcome::Submitted(vec![AgentQuestionAnswer {
+        ottam_agent::HarnessQuestionOutcome::Submitted(vec![AgentQuestionAnswer {
             question_id: "q0".to_string(),
             values: Vec::new(),
             other: Some("Both".to_string()),
@@ -1925,7 +1925,7 @@ async fn question_broker_reports_a_skip() {
     }));
     assert_eq!(
         task.await.expect("broker task"),
-        crate::agent::HarnessQuestionOutcome::Skipped
+        ottam_agent::HarnessQuestionOutcome::Skipped
     );
 }
 
@@ -1941,7 +1941,7 @@ async fn a_withdrawn_question_is_cancelled_in_the_client() {
     withdrawn.cancel();
     assert_eq!(
         task.await.expect("broker task"),
-        crate::agent::HarnessQuestionOutcome::Cancelled
+        ottam_agent::HarnessQuestionOutcome::Cancelled
     );
     let cancel = outbound_rx.recv().await.expect("cancel notification").frame;
     assert_eq!(cancel["method"], NOTIFICATION_CANCEL_REQUEST);
@@ -1961,7 +1961,7 @@ async fn stopping_the_session_cancels_its_question() {
     broker.cancel_session(&AgentId("codex".to_string()), "session-1");
     assert_eq!(
         task.await.expect("broker task"),
-        crate::agent::HarnessQuestionOutcome::Cancelled
+        ottam_agent::HarnessQuestionOutcome::Cancelled
     );
     let cancel = outbound_rx.recv().await.expect("cancel notification").frame;
     assert_eq!(cancel["params"]["id"], callback["id"]);
@@ -1977,7 +1977,7 @@ async fn question_broker_cancels_when_client_does_not_advertise_support() {
         broker
             .ask_question(question_request(Default::default()))
             .await,
-        crate::agent::HarnessQuestionOutcome::Cancelled
+        ottam_agent::HarnessQuestionOutcome::Cancelled
     );
     assert!(outbound_rx.try_recv().is_err());
 }
@@ -2535,7 +2535,7 @@ async fn conversation_mode_follows_the_agent_and_switches_live_sessions() {
     assert_eq!(first.session_origin, Some(SessionOrigin::New));
     assert_eq!(confirmed_mode().await.as_deref(), Some("plan"));
     let adapter = harness.adapter();
-    let session = crate::agent::HarnessSessionId(first.agent_session_id.clone().unwrap().0);
+    let session = ottam_agent::HarnessSessionId(first.agent_session_id.clone().unwrap().0);
 
     // The agent leaves plan mode on its own during the next turn.
     adapter.set_session_mode(&session, "default");
@@ -2788,7 +2788,7 @@ async fn conversation_restore_passes_mode_and_does_not_replace_session_on_config
     // session's persisted confirmed ones rather than what the load reports.
     adapter.forget_sessions();
     adapter.set_session_model(
-        &crate::agent::HarnessSessionId(prior.0.clone()),
+        &ottam_agent::HarnessSessionId(prior.0.clone()),
         Some("model-a".into()),
         Some("low".into()),
     );
@@ -2850,7 +2850,7 @@ async fn conversation_restore_passes_mode_and_does_not_replace_session_on_config
     // reports that model at another level, so only the level is switched.
     adapter.forget_sessions();
     adapter.set_session_model(
-        &crate::agent::HarnessSessionId(prior.0.clone()),
+        &ottam_agent::HarnessSessionId(prior.0.clone()),
         Some("model-b".into()),
         Some("low".into()),
     );
@@ -2953,7 +2953,7 @@ async fn conversation_session_applies_a_changed_model_before_prompting() {
 
     let error = resolve(pick("unavailable", "low")).await.unwrap_err();
     assert_eq!(error.kind, HarnessErrorKind::SelectionUnavailable);
-    let session_id = crate::agent::HarnessSessionId(prior.0.clone());
+    let session_id = ottam_agent::HarnessSessionId(prior.0.clone());
     assert_eq!(
         adapter.session_model(&session_id).0.as_deref(),
         Some("model-b"),
@@ -2982,7 +2982,7 @@ async fn conversation_run_restores_the_session_after_an_adapter_restart() {
     assert_eq!(second.session_origin, Some(SessionOrigin::Restored));
     assert_eq!(first.agent_session_id, second.agent_session_id);
     let expected =
-        crate::agent::HarnessSessionId(first.agent_session_id.clone().expect("session id").0);
+        ottam_agent::HarnessSessionId(first.agent_session_id.clone().expect("session id").0);
     assert_eq!(harness.adapter().recorded_load_calls(), vec![expected]);
     harness.bridge.shutdown().await;
 }
@@ -3311,8 +3311,8 @@ async fn restored_session_replay_is_not_recorded_as_run_output() {
     harness.bridge.shutdown().await;
 }
 
-fn async_task(id: &str, tool_call_id: Option<&str>) -> crate::agent::AsyncTaskUpdate {
-    crate::agent::AsyncTaskUpdate {
+fn async_task(id: &str, tool_call_id: Option<&str>) -> ottam_agent::AsyncTaskUpdate {
+    ottam_agent::AsyncTaskUpdate {
         async_task_id: id.into(),
         tool_call_id: tool_call_id.map(str::to_owned),
         ..Default::default()
@@ -3386,13 +3386,13 @@ async fn async_task_lifecycle_revises_the_running_runs_tool_in_either_stamp_orde
     harness.adapter().script_next_turn([
         // In-turn: spawn, stamp, progress, state.
         background_tool_call("toolu_a"),
-        HarnessUpdateKind::AsyncTaskSpawned(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskSpawned(ottam_agent::AsyncTaskUpdate {
             output_file_path: Some("/tmp/a.output".into()),
             description: Some("Start the dev server".into()),
             ..async_task("task_a", Some("toolu_a"))
         }),
         backgrounded_stamp("toolu_a", air_v1()),
-        HarnessUpdateKind::AsyncTaskProgress(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskProgress(ottam_agent::AsyncTaskUpdate {
             summary: Some("Compiled 12 modules".into()),
             ..async_task("task_a", None)
         }),
@@ -3558,7 +3558,7 @@ async fn async_task_updates_reach_the_run_that_owns_their_tool() {
             AsyncTaskState::Stopped,
             async_task("task_prior", Some("toolu_prior")),
         ),
-        HarnessUpdateKind::AsyncTaskProgress(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskProgress(ottam_agent::AsyncTaskUpdate {
             output_file_path: Some("/tmp/prior.output".into()),
             ..async_task("task_prior", None)
         }),
@@ -3576,7 +3576,7 @@ async fn async_task_updates_reach_the_run_that_owns_their_tool() {
             AsyncTaskState::Completed,
             async_task("task_held", Some("toolu_held")),
         ),
-        HarnessUpdateKind::AsyncTaskProgress(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskProgress(ottam_agent::AsyncTaskUpdate {
             output_file_path: Some("/tmp/held.output".into()),
             ..async_task("task_held", None)
         }),
@@ -3713,7 +3713,7 @@ async fn async_task_spawn_without_a_call_anchors_on_the_released_run() {
         .expect("adapter starts");
     harness.adapter().script_next_turn([
         background_tool_call("toolu_x"),
-        HarnessUpdateKind::AsyncTaskSpawned(crate::agent::AsyncTaskUpdate {
+        HarnessUpdateKind::AsyncTaskSpawned(ottam_agent::AsyncTaskUpdate {
             output_file_path: Some("/tmp/x.output".into()),
             ..async_task("task_x", None)
         }),
@@ -4485,9 +4485,9 @@ async fn claude_home_harness(
     factory: Arc<FakeFactory>,
     homes: &std::path::Path,
 ) -> ContinuityHarness {
-    const CLAUDE_HOME: &[crate::agent::HomeVariable] = &[crate::agent::HomeVariable {
+    const CLAUDE_HOME: &[ottam_agent::HomeVariable] = &[ottam_agent::HomeVariable {
         name: "CLAUDE_CONFIG_DIR",
-        target: crate::agent::HomeTarget::Root,
+        target: ottam_agent::HomeTarget::Root,
     }];
     let env = chat_env().await;
     let conversation = env.create_conversation("Initial request").await;
@@ -4502,7 +4502,7 @@ async fn claude_home_harness(
     let registry = AgentRegistry::with_components(
         definitions,
         Arc::new(ReadyProbe),
-        Arc::clone(&factory) as Arc<dyn crate::agent::AdapterFactory>,
+        Arc::clone(&factory) as Arc<dyn ottam_agent::AdapterFactory>,
     )
     .with_home_root(homes.to_path_buf());
     let bridge = AgentRuntimeBridge::new_with_registry_and_regular_limit(
@@ -4526,7 +4526,7 @@ async fn claude_home_harness(
 /// or after that one resend, the failure stands.
 #[tokio::test]
 async fn a_prompt_blocked_by_an_abandoned_refresh_lock_is_resent_once() {
-    use crate::agent::CLAUDE_REFRESH_LOCK;
+    use ottam_agent::CLAUDE_REFRESH_LOCK;
     let homes = tempfile::tempdir().unwrap();
     let harness = claude_home_harness(FakeFactory::new(true), homes.path()).await;
     harness.run_to_terminal("claude").await;
@@ -5871,7 +5871,7 @@ async fn completion_fence_is_not_starved_by_another_streaming_session() {
         let mut sequence = 1;
         loop {
             let _ = updates.send(HarnessUpdate {
-                session_id: crate::agent::HarnessSessionId("other-session".to_string()),
+                session_id: ottam_agent::HarnessSessionId("other-session".to_string()),
                 sequence,
                 update: HarnessUpdateKind::AgentMessageChunk("x".to_string(), None),
             });
@@ -6232,7 +6232,7 @@ async fn a_catalog_change_is_broadcast_as_engine_changed() {
 
     catalog.record(
         &AgentId::new("claude"),
-        vec![crate::agent::AgentModelOption {
+        vec![ottam_agent::AgentModelOption {
             model_id: "fable".to_string(),
             display_name: "Fable".to_string(),
             ..Default::default()
@@ -6305,7 +6305,7 @@ fn source_sequence_gaps_are_emitted_only_for_the_affected_session() {
         let updates = forward_harness_update(
             &mut sequences,
             HarnessUpdate {
-                session_id: crate::agent::HarnessSessionId(session_id.to_string()),
+                session_id: ottam_agent::HarnessSessionId(session_id.to_string()),
                 sequence,
                 update: HarnessUpdateKind::AgentMessageChunk(text.to_string(), None),
             },
@@ -7669,8 +7669,8 @@ async fn autonomous_follow_up_cancel_reports_a_stop_that_failed() {
     let first = harness.run_with_background_task().await;
     let session = first.agent_session_id.clone().expect("bound a session");
     *harness.adapter().out_of_turn_cancel_error.lock().unwrap() = Some(
-        crate::agent::HarnessError::new(
-            crate::agent::HarnessErrorKind::PromptExecution,
+        ottam_agent::HarnessError::new(
+            ottam_agent::HarnessErrorKind::PromptExecution,
             "Stop could not close the agent's session",
         ),
     );
@@ -8145,7 +8145,7 @@ fn native_subagent_images_and_plans_carry_their_thread() {
 #[test]
 fn subagent_message_calls_yield_their_input_once() {
     use super::native_subagents::{MessageCall, MessageCalls};
-    use crate::agent::{SubagentFollowUpTool, SubagentHandbackTool, SubagentMessageTools};
+    use ottam_agent::{SubagentFollowUpTool, SubagentHandbackTool, SubagentMessageTools};
     let tools = || SubagentMessageTools {
         handback: Some(SubagentHandbackTool {
             tool: "SubagentHandback",
@@ -9104,7 +9104,7 @@ async fn a_failed_child_tells_its_parent_why() {
         .expect("sets the named agent's model");
     harness.bridge.model_catalog().record(
         &AgentId::new("codex"),
-        vec![crate::agent::AgentModelOption {
+        vec![ottam_agent::AgentModelOption {
             model_id: "gpt-5".into(),
             display_name: "GPT-5".into(),
             ..Default::default()

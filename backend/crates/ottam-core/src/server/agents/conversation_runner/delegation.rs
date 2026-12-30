@@ -15,7 +15,7 @@
 //! child, delivered the same way when that conversation is idle.
 
 use super::{ConversationRunContext, ConversationRunCoordinator};
-use crate::agent::{AgentDefinition, AgentId, ModelCatalogService};
+use ottam_agent::{AgentDefinition, AgentId, ModelCatalogService};
 use crate::core_error::CoreError;
 use crate::orchestration::{
     AgentCaller, ChildListing, ChildName, ChildState, ChildStop, ChildrenOnDelete, Delegate,
@@ -222,7 +222,7 @@ pub(in crate::server::agents) struct Delegation {
     /// Where the next delivery waits, once it has read the notes it
     /// carries and before it posts them, for tests to order a race.
     #[cfg(test)]
-    delivery_pause: StdMutex<Option<Arc<crate::agent::memory_harness::Gate>>>,
+    delivery_pause: StdMutex<Option<Arc<ottam_agent::memory_harness::Gate>>>,
     /// The notes each delivering run's input carries, until the run sends
     /// its prompt or ends without sending it.
     carried: StdMutex<HashMap<ConversationRunInputID, Vec<WaitingNote>>>,
@@ -726,7 +726,7 @@ impl ConversationRunCoordinator {
     #[cfg(test)]
     pub(in crate::server::agents) fn pause_next_delivery(
         &self,
-        gate: Arc<crate::agent::memory_harness::Gate>,
+        gate: Arc<ottam_agent::memory_harness::Gate>,
     ) {
         *self
             .delegation
@@ -736,7 +736,7 @@ impl ConversationRunCoordinator {
     }
 
     #[cfg(test)]
-    fn take_delivery_pause(&self) -> Option<Arc<crate::agent::memory_harness::Gate>> {
+    fn take_delivery_pause(&self) -> Option<Arc<ottam_agent::memory_harness::Gate>> {
         self.delegation
             .delivery_pause
             .lock()

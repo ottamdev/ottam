@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::HarnessPermissionFuture;
+use ottam_agent::HarnessPermissionFuture;
 use crate::mcp::McpCaller;
 use ottam_protocol::WorkspaceID;
 use std::collections::BTreeMap;

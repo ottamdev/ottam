@@ -4,7 +4,7 @@
 
 use super::request_params::{decode_params, InvalidParamsLog};
 use super::responses::{core_error_response, error_response, success_response};
-use crate::agent::{AgentId, AgentRegistry};
+use ottam_agent::{AgentId, AgentRegistry};
 use crate::core_error::CoreError;
 use chrono::{TimeZone, Utc};
 use ottam_protocol::{

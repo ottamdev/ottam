@@ -1,7 +1,7 @@
 //! The runs the computer-use consent gate asks in.
 
 use super::ConversationRunCoordinator;
-use crate::agent::{AgentId, HarnessSessionId};
+use ottam_agent::{AgentId, HarnessSessionId};
 use crate::server::computer_use::{ConsentRun, ConsentRuns};
 use ottam_protocol::ConversationRunID;
 use std::sync::{Arc, Weak};

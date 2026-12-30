@@ -1,7 +1,7 @@
 use super::ids::parse_attachment_id;
 use super::wire::{iso, message_to_wire};
 use super::{ensure_workspace_active, ChatService};
-use crate::agent::HarnessPromptImage;
+use ottam_agent::HarnessPromptImage;
 use crate::core_error::CoreError;
 use chrono::Utc;
 use diesel::sqlite::SqliteConnection;

@@ -1,13 +1,14 @@
 use super::client_link::ClientLink;
 use super::deferred::{DeferredLane, DeferredResponseTasks};
 use super::outbound::{ConnectionId, OutboundSink};
-use crate::agent::{
-    AdapterServices, AgentDefinition, AgentId, AgentInstallService, AgentRegistry,
-    AgentSignInService, AuthEventSink, AuthTerminalHost, CoreAdapterFactory, HarnessAuthState,
-    HarnessError, HarnessErrorKind, HarnessPermissionBroker, ModelCatalogService,
-    RuntimeInstallService, SignedInSink,
-};
+use crate::agent::CoreAdapterFactory;
 use crate::core_error::CoreError;
+use ottam_agent::{
+    AdapterServices, AgentDefinition, AgentId, AgentInstallService, AgentRegistry,
+    AgentSignInService, AuthEventSink, AuthTerminalHost, HarnessAuthState, HarnessError,
+    HarnessErrorKind, HarnessPermissionBroker, ModelCatalogService, RuntimeInstallService,
+    SignedInSink,
+};
 
 use super::chat::ChatService;
 use ottam_protocol::{
@@ -278,7 +279,7 @@ impl AgentRuntimeBridge {
         self.services.model_catalog()
     }
 
-    pub(super) fn plan_usage(&self) -> &Arc<crate::agent::PlanUsageService> {
+    pub(super) fn plan_usage(&self) -> &Arc<ottam_agent::PlanUsageService> {
         self.conversation.plan_usage()
     }
 
@@ -361,7 +362,7 @@ impl AgentRuntimeBridge {
         let catalog = self.model_catalog();
         let registry = self.registry();
         let signed_in: SignedInSink = Arc::new(move |agent_id| {
-            let agent = crate::agent::AgentId(agent_id.0.clone());
+            let agent = ottam_agent::AgentId(agent_id.0.clone());
             catalog.forget_attempt(&agent);
             catalog.forget_auth_state(&agent);
             catalog.forget_live_observations(&agent);
@@ -427,7 +428,7 @@ impl AgentRuntimeBridge {
     #[cfg(test)]
     pub(super) async fn ensure_forwarder(
         self: &Arc<Self>,
-        adapter: Arc<dyn crate::agent::HarnessAdapter>,
+        adapter: Arc<dyn ottam_agent::HarnessAdapter>,
     ) {
         self.forwarders.ensure(adapter).await;
     }

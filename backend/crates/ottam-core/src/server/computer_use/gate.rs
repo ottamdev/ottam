@@ -7,7 +7,7 @@
 //! user answers.
 
 use super::{AppVerdict, ComputerUse, DESKTOP_RULE};
-use crate::agent::{
+use ottam_agent::{
     AgentId, HarnessPermissionBroker, HarnessPermissionOption, HarnessPermissionOptionKind,
     HarnessPermissionOutcome, HarnessPermissionRequest, HarnessSessionId,
 };

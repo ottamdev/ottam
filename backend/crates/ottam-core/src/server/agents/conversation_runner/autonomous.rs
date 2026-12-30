@@ -17,12 +17,12 @@ use super::{
     wait_for_conversation_worker, ActiveConversationRun, ConversationRunCompletionGuard,
     ConversationRunContext, ConversationRunCoordinator, CONVERSATION_CANCEL_GRACE_PERIOD,
 };
-use crate::agent::{
+use ottam_agent::{
     AdapterLifecycleState, AdapterStatus, AgentId, HarnessAdapter, HarnessError, HarnessErrorKind,
     HarnessSessionId,
 };
 #[cfg(not(test))]
-use crate::agent::OUT_OF_TURN_STOP_BUDGET;
+use ottam_agent::OUT_OF_TURN_STOP_BUDGET;
 use crate::core_error::CoreError;
 use crate::server::agents::attribution::{
     AttributionOp, DropReason, FollowUpJoin, OpenRequest, RunEnd, SessionKey,
@@ -75,7 +75,7 @@ const FOLLOW_UP_BLOCKED: &str = "followUpBlocked";
 
 /// How long a cancel waits to tell the agent to stop its cycle. A plain
 /// cancel answers at once; one that closes the agent's sessions answers
-/// within [`crate::agent::OUT_OF_TURN_STOP_BUDGET`]. The wait ends before the
+/// within [`ottam_agent::OUT_OF_TURN_STOP_BUDGET`]. The wait ends before the
 /// cancel grace aborts the worker, so a failed close still ends the run.
 #[cfg(not(test))]
 const OUT_OF_TURN_CANCEL_WAIT: Duration = Duration::from_secs(4);

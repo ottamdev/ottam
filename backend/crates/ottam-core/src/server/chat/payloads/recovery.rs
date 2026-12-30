@@ -1,6 +1,6 @@
 //! On-demand replay has no coordinator, publication sink, or execution requests.
 use super::*;
-use crate::agent::{AgentId, AgentRegistry, HarnessAdapter, HarnessSessionId, HarnessUpdateKind};
+use ottam_agent::{AgentId, AgentRegistry, HarnessAdapter, HarnessSessionId, HarnessUpdateKind};
 use std::{path::PathBuf, sync::OnceLock, time::Duration};
 use tokio::sync::Semaphore;
 
@@ -50,8 +50,8 @@ async fn load_with<
             Output = Result<
                 (
                     Arc<dyn HarnessAdapter>,
-                    Result<crate::agent::AdapterStatus, String>,
-                    Option<crate::agent::ReplayAdmission>,
+                    Result<ottam_agent::AdapterStatus, String>,
+                    Option<ottam_agent::ReplayAdmission>,
                 ),
                 String,
             >,
@@ -153,10 +153,10 @@ async fn load_with<
                     // The registry tracks this adapter alongside chat adapters.
                     loop {
                         match adapter.shutdown().await {
-                            Err(error) if matches!(error.kind, crate::agent::HarnessErrorKind::AuthRefreshBusy | crate::agent::HarnessErrorKind::RequestCancelled) => {
+                            Err(error) if matches!(error.kind, ottam_agent::HarnessErrorKind::AuthRefreshBusy | ottam_agent::HarnessErrorKind::RequestCancelled) => {
                                 tokio::time::sleep(Duration::from_millis(100)).await;
                             }
-                            Err(_) if matches!(adapter.status().borrow().lifecycle, crate::agent::AdapterLifecycleState::Starting | crate::agent::AdapterLifecycleState::Ready | crate::agent::AdapterLifecycleState::Stopping) => {
+                            Err(_) if matches!(adapter.status().borrow().lifecycle, ottam_agent::AdapterLifecycleState::Starting | ottam_agent::AdapterLifecycleState::Ready | ottam_agent::AdapterLifecycleState::Stopping) => {
                                 tokio::time::sleep(Duration::from_millis(100)).await;
                             }
                             _ => break,

@@ -1,6 +1,6 @@
 use super::wire::core_error_from_harness;
-use crate::agent::InstallOutcome;
-use crate::agent::{
+use ottam_agent::InstallOutcome;
+use ottam_agent::{
     AdapterStatus, AgentDefinition, AgentId, AgentInstallEventSink, AgentInstallService,
     AgentRegistry, AgentRuntimeStatus as HarnessRuntimeStatus, AgentSignInService,
     CatalogChangeSink, HarnessError, HarnessErrorKind, ModelCatalogService, PlanUsageService,
@@ -496,7 +496,7 @@ pub(super) fn directory_size(root: &Path) -> u64 {
 #[cfg(test)]
 mod runtime_probe_tests {
     use super::*;
-    use crate::agent::{AgentInstance, HarnessId, HomeLayout, RuntimeProbe};
+    use ottam_agent::{AgentInstance, HarnessId, HomeLayout, RuntimeProbe};
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 

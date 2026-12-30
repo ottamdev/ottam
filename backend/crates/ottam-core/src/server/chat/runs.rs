@@ -11,7 +11,7 @@ use super::wire::{
     stop_reason_value, RunRequestOptions,
 };
 use super::ChatService;
-use crate::agent::HarnessPromptImage;
+use ottam_agent::HarnessPromptImage;
 use crate::core_error::CoreError;
 use chrono::Utc;
 use diesel::sqlite::SqliteConnection;

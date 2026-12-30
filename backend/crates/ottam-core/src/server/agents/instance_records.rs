@@ -4,7 +4,7 @@
 //! `existing_setup`. Core converts here, and every instance read or write goes
 //! through these functions.
 
-use crate::agent::{existing_setup, AgentId, AgentInstance, HarnessId, HomeLayout};
+use ottam_agent::{existing_setup, AgentId, AgentInstance, HarnessId, HomeLayout};
 use diesel::SqliteConnection;
 use ottam_storage::repositories::{
     AgentInstanceRecord, AgentInstanceRepository, ExistingSetupPolicy, ExistingSetups,
@@ -103,7 +103,7 @@ pub(crate) fn add_existing(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::EXISTING_SETUP_HARNESSES;
+    use ottam_agent::EXISTING_SETUP_HARNESSES;
     use std::collections::BTreeMap;
 
     /// The runtime's home and storage's record must serialize alike: rows
