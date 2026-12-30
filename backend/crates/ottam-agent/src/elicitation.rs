@@ -26,7 +26,8 @@ pub struct Form {
     pub session_id: String,
     pub tool_call_id: Option<String>,
     pub title: String,
-    pub questions: Vec<AgentQuestion>,
+    /// Paired with `fields` by position, so callers can't reorder them.
+    questions: Vec<AgentQuestion>,
     fields: Vec<Field>,
 }
 
@@ -383,6 +384,10 @@ fn wording(key: &str, property: &Value, message: &str, alone: bool) -> (Option<S
 }
 
 impl Form {
+    pub fn questions(&self) -> &[AgentQuestion] {
+        &self.questions
+    }
+
     /// The `accept` content for `answers`, keyed back to the adapter's
     /// properties. Values the form didn't offer are dropped; an unanswered
     /// question is omitted.

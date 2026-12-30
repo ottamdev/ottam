@@ -894,7 +894,7 @@ async fn run_acp_backend(context: BackendContext) -> Result<(), HarnessError> {
                         session_id,
                         provider_tool_call_id: form.tool_call_id.clone(),
                         title,
-                        questions: form.questions.clone(),
+                        questions: form.questions().to_vec(),
                         withdrawn: withdrawn.clone(),
                     };
                     let broker = Arc::clone(&question_broker);

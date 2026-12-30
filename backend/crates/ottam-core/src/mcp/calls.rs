@@ -183,7 +183,7 @@ pub(crate) async fn ask(
             session_id,
             provider_tool_call_id: form.tool_call_id.clone(),
             title: form.title.clone(),
-            questions: form.questions.clone(),
+            questions: form.questions().to_vec(),
             withdrawn: origin.cancelled.clone(),
         })
         .await;
