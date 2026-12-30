@@ -59,9 +59,10 @@ did not ship. Test seams in Core (test agents, the adapter-install and Node
 download overrides, the in-memory secret store, ACP wire logging) are
 `cfg(test_seams)`: on in every debug build, and in optimized builds only with
 the `test-seams` feature that `build-app.sh --profile` passes
-(`backend/crates/ottam-core/build.rs`), which carries over to the agent
-runtime's own seams (`backend/crates/ottam-agent/build.rs`). Its in-memory
-harness is behind `test-support`, which only dev-dependencies enable. UI-test
+(`backend/crates/ottam-core/build.rs`), which carries over to the seams of the
+agent runtime and the ACP adapter (each crate's `build.rs`). The runtime's
+in-memory harness and the adapter's recording decoder are behind
+`test-support`, which only dev-dependencies enable. UI-test
 hooks and the core-path override in the app are `#if DEBUG`, and a release
 app launches only the core in its own bundle. `scripts/check-release-seams.sh` proves the absence on a
 built bundle. `OTTAM_NODE` and `OTTAM_ATTACH` are user settings and stay.
@@ -89,12 +90,28 @@ The harness-neutral agent runtime lives in the `ottam-agent` library
 build and test without ACP, storage or Core. It depends on no Ottam crate
 but `ottam-protocol` (`scripts/check-architecture-rules.sh` guards the
 manifest). Core injects what names a provider or a store: the
-`AdapterFactory` that builds harnesses (`agent/providers.rs`, ACP today),
+`AdapterFactory` that builds harnesses (`agent/providers.rs`),
 the resolved Ottam home, the terminal a sign-in runs in, and which feature
 names the model catalog persists in its older field. Core converts storage
-records (`server/agents/instance_records.rs`) and wire responses. Until ACP
-has its own crate, Core's `agent` module re-exports the runtime beside the
-ACP provider.
+records (`server/agents/instance_records.rs`) and wire responses. The runtime
+also holds what adapters and Core share: the counts of unhandled agent
+traffic (`diagnostics.rs`), one set per process, and the form parser
+(`elicitation.rs`), which Core's MCP client uses too.
+
+## ACP Adapter
+
+The ACP harness adapter lives in the `ottam-acp` library (decided
+2026-12-29), so its protocol tests build without storage, MCP or Core. It
+depends on `ottam-agent` and `ottam-protocol` alone among Ottam crates, and
+Core does not use the ACP SDK (`scripts/check-architecture-rules.sh` guards
+both). Core's factory constructs the adapter; beyond that Core reads only what
+ACP payloads mean (`ottam-acp/src/metadata.rs`) and the capability matrix.
+
+Stopping work outside a turn crosses crates, so its deadlines are ordered:
+the contract's budget (`OUT_OF_TURN_STOP_BUDGET`, `ottam-agent/src/harness.rs`)
+is shorter than the runner's wait, which is shorter than its cancel grace. The
+runner asserts this whenever Core compiles outside its unit tests. Those tests
+shorten each crate's own value, never the contract's.
 
 ## Review Diffs
 

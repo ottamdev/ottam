@@ -18,13 +18,16 @@ user-invocable: true
 
 ## SDK
 
-- Follow the SDK's own migration notes, then let the compiler find the rest.
-  Check that every unstable feature core enables still exists.
+- The SDK is pinned in `backend/crates/ottam-acp/Cargo.toml`, the only crate
+  that uses it. Follow the SDK's own migration notes, then let the compiler
+  find the rest. Check that every unstable feature the crate enables still
+  exists, and that `AcpFeature::sdk_status` still mirrors them.
 - Re-read whatever core builds by hand around the SDK (process spawning and
   teardown, unhandled traffic, client capabilities). A new SDK may now own
   that code, or may have changed what it does.
-- The recorded fixtures must replay unchanged. Refresh the third-party
-  notices.
+- The recorded fixtures (`backend/crates/ottam-acp/fixtures/`) must replay
+  unchanged: `cargo test -p ottam-acp` from `backend/`, then Core's transcript
+  tests. Refresh the third-party notices.
 - Run a real chat, quit, and check that no adapter process outlives the app.
 
 ## Each adapter

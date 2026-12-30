@@ -66,6 +66,13 @@ reject "a terminal dependency on Core, storage, harnesses, ACP, or MCP" \
 reject "an agent runtime dependency on Core, storage, ACP, or MCP" \
   '^(ottam-(core|storage|acp)|agent-client-protocol|rmcp|diesel)' \
   backend/crates/ottam-agent/Cargo.toml
+# The ACP adapter depends on the runtime's contract, never the reverse, and
+# it alone uses the ACP SDK.
+reject "an ACP adapter dependency on Core, storage, or MCP" \
+  '^[[:space:]]*"?(ottam-(core|storage|git|terminal|mcp|test-)|rmcp|diesel)' \
+  backend/crates/ottam-acp/Cargo.toml
+reject "the ACP SDK in Core" 'agent[-_]client[-_]protocol' \
+  "$CORE/Cargo.toml" "$CORE/src" "$CORE/tests"
 # One Core process serves every window; only the app runtime builds its client.
 reject "Core client construction outside OttamAppRuntime" \
   'OttamCoreProcessClient[[:space:]]*\(' app/Sources/OttamApp \
