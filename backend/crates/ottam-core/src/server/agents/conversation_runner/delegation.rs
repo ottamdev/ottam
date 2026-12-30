@@ -26,7 +26,7 @@ use crate::server::chat::{
 use crate::server::text::excerpt;
 use crate::server::worktrees::{HeldCheckout, RemovalMark, SoleRemoval, WorktreeHost};
 use futures::future::BoxFuture;
-use ottam_orchestration::{
+use ottam_orchestrator::{
     AgentCaller, ChildListing, ChildName, ChildState, ChildStop, ChildrenOnDelete, Delegate,
     DelegateTarget, DelegationTargets, Delivery, NotesDelivered, Orchestrator, ReadHistory,
     ReadToolCall, Refusal, RefusalKind, RemovedWorktree, Role,

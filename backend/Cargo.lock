@@ -1671,7 +1671,7 @@ dependencies = [
  "ottam-agent",
  "ottam-git",
  "ottam-mcp",
- "ottam-orchestration",
+ "ottam-orchestrator",
  "ottam-protocol",
  "ottam-storage",
  "ottam-terminal",
@@ -1723,7 +1723,7 @@ dependencies = [
  "getrandom 0.2.17",
  "libc",
  "ottam-agent",
- "ottam-orchestration",
+ "ottam-orchestrator",
  "ottam-protocol",
  "ottam-storage",
  "reqwest 0.13.5",
@@ -1740,7 +1740,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ottam-orchestration"
+name = "ottam-orchestrator"
 version = "26.12.4"
 dependencies = [
  "futures",

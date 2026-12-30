@@ -301,7 +301,7 @@ impl AgentRuntimeBridge {
     }
 
     /// What the proxy's `ottam` path answers with.
-    pub(super) fn ottam_tools(&self) -> Arc<dyn ottam_orchestration::Orchestrator> {
+    pub(super) fn ottam_tools(&self) -> Arc<dyn ottam_orchestrator::Orchestrator> {
         self.conversation.ottam_tools()
     }
 
@@ -599,10 +599,10 @@ impl AgentRuntimeBridge {
     > {
         let children = match children {
             ottam_protocol::ConversationDeleteChildren::Keep => {
-                ottam_orchestration::ChildrenOnDelete::Keep
+                ottam_orchestrator::ChildrenOnDelete::Keep
             }
             ottam_protocol::ConversationDeleteChildren::Delete => {
-                ottam_orchestration::ChildrenOnDelete::Delete
+                ottam_orchestrator::ChildrenOnDelete::Delete
             }
         };
         self.conversation

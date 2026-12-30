@@ -1797,7 +1797,7 @@ mod proxied {
     }
 
     use futures::future::BoxFuture;
-    use ottam_orchestration::{
+    use ottam_orchestrator::{
         AgentCaller, ChildListing, ChildName, ChildStop, Delegate, DelegateTarget,
         DelegationTargets, Delivery, Orchestrator, ReadHistory, ReadToolCall, Refusal,
         RemovedWorktree, Role,

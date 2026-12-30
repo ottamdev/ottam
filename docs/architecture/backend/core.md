@@ -115,7 +115,7 @@ shorten each crate's own value, never the contract's.
 
 ## Orchestration
 
-The `ottam-orchestration` library holds the delegation contract alone
+The `ottam-orchestrator` library holds the delegation contract alone
 (decided 2026-12-29): the commands, their typed outcomes and refusals, and
 the `Orchestrator` trait an agent's calls reach, so an entry point can call
 orchestration without depending on Core or converting between twin types.

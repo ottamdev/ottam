@@ -23,7 +23,7 @@ use futures::future::BoxFuture;
 use ottam_agent::{
     AgentId, HarnessAdapter, HarnessPermissionBroker, HomeLayout, McpConnections, McpServerEntry,
 };
-use ottam_orchestration::Orchestrator;
+use ottam_orchestrator::Orchestrator;
 use ottam_protocol::{
     ConversationID, McpImportCandidatesResult, McpImportSource, McpServerConfig, McpServerID,
     McpServerState, McpServerStatus, McpServerSummary, McpServerTransport, McpSignInFinishedParams,

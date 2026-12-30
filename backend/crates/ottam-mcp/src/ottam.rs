@@ -14,7 +14,7 @@
 use super::proxy::McpEndpoint;
 use super::tokens::McpCaller;
 use futures::future::BoxFuture;
-use ottam_orchestration::{
+use ottam_orchestrator::{
     AgentCaller, ChildListing, ChildName, ChildState, ChildStop, Delegate, DelegateTarget,
     DelegationTargets, Delivery, Orchestrator, ReadHistory, ReadToolCall, Refusal, RemovedWorktree,
     Role,

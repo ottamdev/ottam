@@ -23,7 +23,7 @@ use ottam_agent::{
 };
 use crate::server::agents::attribution::DropReason;
 use crate::server::client_link::{ClientResponse, PendingClientRequests};
-use ottam_orchestration::{
+use ottam_orchestrator::{
     AgentCaller, ChildName, ChildState, ChildStop, Delegate, DelegateTarget, Refusal, RefusalKind,
 };
 use ottam_protocol::{

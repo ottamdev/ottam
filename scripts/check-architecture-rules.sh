@@ -78,9 +78,9 @@ reject "the ACP SDK in Core" 'agent[-_]client[-_]protocol' \
   "$CORE/Cargo.toml" "$CORE/src" "$CORE/tests"
 # The orchestration contract names what is asked, never who carries or stores
 # it: Core implements it, and entry points such as MCP call it.
-reject "an orchestration dependency on Core, storage, ACP, or MCP" \
+reject "an orchestrator dependency on Core, storage, ACP, or MCP" \
   "$DEPENDENCY(ottam-(core|storage|acp|mcp)|agent-client-protocol|rmcp|diesel)" \
-  backend/crates/ottam-orchestration/Cargo.toml
+  backend/crates/ottam-orchestrator/Cargo.toml
 # MCP carries tool calls: Core hands it storage, the toolchain and the
 # orchestrator, and it never reaches back into Core, a harness or SQL.
 reject "an MCP dependency on Core, ACP, or Diesel" \

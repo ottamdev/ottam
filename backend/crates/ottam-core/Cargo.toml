@@ -18,7 +18,7 @@ ottam-acp = { path = "../ottam-acp" }
 ottam-agent = { path = "../ottam-agent" }
 ottam-git = { path = "../ottam-git" }
 ottam-mcp = { path = "../ottam-mcp" }
-ottam-orchestration = { path = "../ottam-orchestration" }
+ottam-orchestrator = { path = "../ottam-orchestrator" }
 ottam-protocol = { path = "../ottam-protocol" }
 ottam-storage = { path = "../ottam-storage" }
 ottam-terminal = { path = "../ottam-terminal" }

@@ -3,7 +3,7 @@
 //! `docs/architecture/backend/mcp.md`.
 //!
 //! Core supplies what this crate does not own: the open database, the secret
-//! store, the [`Orchestrator`](ottam_orchestration::Orchestrator) behind
+//! store, the [`Orchestrator`](ottam_orchestrator::Orchestrator) behind
 //! Ottam's own tools, the broker questions go to, and computer use's driver
 //! route and [`ComputerConsent`]. A caller's identity comes only from a live
 //! session token, so [`McpCaller`] cannot be built outside this crate.
@@ -79,7 +79,7 @@ impl McpSessions {
 pub mod test_support {
     use crate::tokens::{BoundSession, McpCaller};
     use ottam_agent::{AgentId, HarnessSessionId};
-    use ottam_orchestration::AgentCaller;
+    use ottam_orchestrator::AgentCaller;
     use ottam_protocol::{ConversationID, WorkspaceID};
     use serde_json::{Map, Value};
 
