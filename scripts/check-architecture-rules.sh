@@ -52,24 +52,27 @@ require "repository-owned startup recovery" 'RunRepository::recover_on_startup' 
   "$CORE/src/server/mod.rs"
 reject "bootstrap-owned run recovery SQL" 'UPDATE[[:space:]]+conversation_runs' \
   backend/crates/ottam-storage/src/database.rs
+# Precedes a crate's name in a manifest: its own key, or the `package` of a
+# renamed dependency.
+DEPENDENCY="(^[[:space:]]*[\"']?|package[\"']?[[:space:]]*=[[:space:]]*[\"'])"
 # Storage owns persistence alone: it never depends on Core, the agent
 # runtime, ACP, MCP, or the wire protocol.
 reject "a storage dependency on Core, harnesses, or the protocol" \
-  '^(ottam-|agent-client-protocol|rmcp)' backend/crates/ottam-storage/Cargo.toml
+  "$DEPENDENCY(ottam-|agent-client-protocol|rmcp)" backend/crates/ottam-storage/Cargo.toml
 # Terminals reach a client only through `TerminalEvents`: the crate never
 # depends on Core, storage, the agent runtime, ACP, or MCP.
 reject "a terminal dependency on Core, storage, harnesses, ACP, or MCP" \
-  '^(ottam-(core|storage|git|agent|test-)|agent-client-protocol|rmcp)' \
+  "$DEPENDENCY(ottam-(core|storage|git|agent|test-)|agent-client-protocol|rmcp)" \
   backend/crates/ottam-terminal/Cargo.toml
 # The agent runtime names no provider and no store: Core injects ACP and
 # converts storage records.
 reject "an agent runtime dependency on Core, storage, ACP, or MCP" \
-  '^(ottam-(core|storage|acp)|agent-client-protocol|rmcp|diesel)' \
+  "$DEPENDENCY(ottam-(core|storage|acp)|agent-client-protocol|rmcp|diesel)" \
   backend/crates/ottam-agent/Cargo.toml
 # The ACP adapter depends on the runtime's contract, never the reverse, and
 # it alone uses the ACP SDK.
 reject "an ACP adapter dependency on Core, storage, or MCP" \
-  '^[[:space:]]*"?(ottam-(core|storage|git|terminal|mcp|test-)|rmcp|diesel)' \
+  "$DEPENDENCY(ottam-(core|storage|git|terminal|mcp|test-)|rmcp|diesel)" \
   backend/crates/ottam-acp/Cargo.toml
 reject "the ACP SDK in Core" 'agent[-_]client[-_]protocol' \
   "$CORE/Cargo.toml" "$CORE/src" "$CORE/tests"
