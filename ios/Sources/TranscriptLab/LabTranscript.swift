@@ -145,8 +145,9 @@ struct LabSpeed: Hashable {
     /// what a network does, not measured. Otherwise each comes alone, evenly.
     var isUneven = false
     /// The least time between two updates of the screen. Core sends text every
-    /// 33 ms, and so does the Mac app show it.
-    var secondsBetweenUpdates = 1.0 / 30
+    /// 33 ms and the Mac app shows it as often; a third of that costs less and
+    /// leaves time to see the fade.
+    var secondsBetweenUpdates = 1.0 / 10
     /// How many tokens are there from the start, for a reply already long.
     var head = 0
 

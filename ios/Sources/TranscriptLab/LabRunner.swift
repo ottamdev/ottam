@@ -37,7 +37,7 @@ struct LabOptions {
     var scenario = LabScenario.open
     var isAnimated = true
     var speed = LabSpeed()
-    var fade = LabFade.today
+    var fade = LabFade.sweep
     /// Whether text blocks that follow each other are one row.
     var merges: Bool { text == .run && container == .collection }
     /// How much of the reply to stream when open, in seconds; all of it if nil.

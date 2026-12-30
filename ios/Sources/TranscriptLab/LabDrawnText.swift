@@ -139,7 +139,7 @@ enum LabFade: String, CaseIterable {
     /// 0.3 s from nothing, a word at a time over the time until the next update.
     case sweep
 
-    static var current = LabFade.today
+    static var current = LabFade.sweep
 
     var name: String {
         switch self {
