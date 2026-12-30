@@ -311,6 +311,24 @@ plutil -insert CFBundleShortVersionString -string 26.11.0 "$app/Contents/Info.pl
 plutil -insert CFBundleVersion -string 26.11.0 "$app/Contents/Info.plist"
 printf 'not code\n' > "$app/Contents/Resources/notes.txt"
 
+# The seam check needs the main executable, under whatever name the bundle
+# gives it, and ottam-core; another helper stands in for neither.
+check_seams() {
+  /bin/bash "$repo_root/scripts/check-release-seams.sh" "$app"
+}
+expect_status 0 "No test seams" check_seams
+for name in Ottam ottam-core; do
+  mv "$app/Contents/MacOS/$name" "$test_root/$name"
+  expect_status 66 "no executable '$name'" check_seams
+  mv "$test_root/$name" "$app/Contents/MacOS/$name"
+done
+plutil -replace CFBundleExecutable -string "Ottam Dev" "$app/Contents/Info.plist"
+expect_status 66 "no executable 'Ottam Dev'" check_seams
+mv "$app/Contents/MacOS/Ottam" "$app/Contents/MacOS/Ottam Dev"
+expect_status 0 "No test seams" check_seams
+mv "$app/Contents/MacOS/Ottam Dev" "$app/Contents/MacOS/Ottam"
+plutil -replace CFBundleExecutable -string Ottam "$app/Contents/Info.plist"
+
 verify() {
   /bin/bash "$verifier/scripts/verify-release-app.sh" "$app" "$@"
 }

@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn claude_session_update_reads_unified_windows_as_percent() {
         // Captured from claude-agent-acp 0.85.1
-        // (Core's agent/fixtures/claude-native-subagents-0.85.1.json).
+        // (`ottam-acp/fixtures/claude-native-subagents-0.85.1.json`).
         let payload = json!({"sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": {
             "_claude/rateLimit": {"status": "allowed", "resetsAt": 1791690000,
                 "rateLimitType": "five_hour", "overageStatus": "allowed",

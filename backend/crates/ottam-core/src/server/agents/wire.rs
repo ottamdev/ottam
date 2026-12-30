@@ -1,11 +1,12 @@
-use crate::agent::{
-    compatibility, AccountKind, AcpFeatureGroup, AdapterLifecycleState, AdapterSource,
-    AdapterStatus, AgentDefinition, AgentModelOption, AgentRuntimeStatus as HarnessRuntimeStatus,
-    ClientSupport, FeatureCompatibility, HarnessAuthMethodKind, HarnessAuthState, HarnessError,
-    HarnessErrorKind, HarnessStopReason, HarnessUpdateKind, ProviderFeatures, RuntimeAvailability,
-    RuntimeSource, SdkStatus, SignInScope, SteeringCapability as HarnessSteeringCapability,
+use ottam_agent::{
+    AccountKind, AdapterLifecycleState, AdapterSource, AdapterStatus, AgentDefinition,
+    AgentModelOption, AgentRuntimeStatus as HarnessRuntimeStatus, HarnessAuthMethodKind,
+    HarnessAuthState, HarnessError, HarnessErrorKind, HarnessStopReason, HarnessUpdateKind,
+    ProviderFeatures, RuntimeAvailability, RuntimeSource, SignInScope,
+    SteeringCapability as HarnessSteeringCapability,
 };
 use crate::core_error::CoreError;
+use ottam_acp::{compatibility, AcpFeatureGroup, ClientSupport, FeatureCompatibility, SdkStatus};
 use ottam_protocol::{
     AgentAccountKind, AgentAdapterInstallState, AgentAdapterPackage, AgentAdapterSource,
     AgentAdapterStatus, AgentAuthMethod, AgentAuthMethodKind, AgentAuthState,

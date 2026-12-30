@@ -12,18 +12,18 @@ use super::wire::{
     agent_error_data, core_error_from_harness, harness_error_kind, map_stop_reason,
     sanitize_transport_message,
 };
-use crate::agent::{
+use ottam_agent::{
     AgentId, AgentRegistry, Delivery, HarnessAdapter, HarnessError, HarnessErrorKind,
     HarnessPrompt, HarnessPromptImage, HarnessSessionId, HarnessSessionState, HarnessStopReason,
     ModelSwitch, PlanUsageService, SessionConfigRequest, SteeringCapability,
 };
 use crate::core_error::CoreError;
-use crate::diagnostics::{record_unhandled, shape};
 use crate::mcp::{McpGrant, McpService, SessionGrant};
 use crate::server::attention::Attention;
 use crate::server::chat::{BeginRunRecord, ChatService, ConfirmedSelection, PutBack};
 use crate::server::deferred::DeferredLane;
 use crate::server::outbound::OutboundSink;
+use ottam_agent::diagnostics::{record_unhandled, shape};
 use ottam_protocol::{
     AgentSessionID, AgentStopReason, AgentUpdate, ConversationCancelRunResult,
     ConversationDeleteResult, ConversationEventKind, ConversationHistoryReplay, ConversationID,
@@ -624,12 +624,12 @@ impl ConversationRunCoordinator {
             payload,
         } = &mut update
         {
-            if crate::agent::metadata::has_unknown_extensions(payload) {
+            if ottam_acp::metadata::has_unknown_extensions(payload) {
                 record_unhandled(&agent_id.0, "extension", || shape(&payload["_meta"]));
             }
             self.plan_usage.record_session_update(agent_id, payload);
-            if let Some(mut signal) = crate::agent::metadata::session_signal(payload) {
-                crate::agent::reword_refresh_lock_failure(&mut signal);
+            if let Some(mut signal) = ottam_acp::metadata::session_signal(payload) {
+                ottam_acp::reword_refresh_lock_failure(&mut signal);
                 signal.session_id = format!("{}:{}", agent_id.0, session_id.0);
                 if context.recorder.queue_signal(signal).await.is_err() {
                     tracing::warn!("Session signal recorder closed");
@@ -1290,7 +1290,7 @@ impl ConversationRunContext {
 struct ActiveConversationRun {
     context: ConversationRunContext,
     agent_id: AgentId,
-    session_id: Option<crate::agent::HarnessSessionId>,
+    session_id: Option<ottam_agent::HarnessSessionId>,
     adapter: Option<Arc<dyn HarnessAdapter>>,
     cancel: CancellationToken,
     /// Ends an autonomous run as completed, so the user's next run can take

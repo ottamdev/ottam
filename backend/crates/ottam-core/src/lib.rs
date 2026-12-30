@@ -2,7 +2,6 @@
 
 pub mod agent;
 pub mod core_error;
-mod diagnostics;
 pub mod git;
 pub mod home;
 pub mod logging;

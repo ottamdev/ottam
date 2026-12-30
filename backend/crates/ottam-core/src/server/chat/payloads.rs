@@ -119,7 +119,7 @@ pub(in crate::server::chat) fn is_file_change(
 /// Whether a tool payload is an Oh-My-Pi device run (`DEVICE_CALL_STAMP`).
 pub(in crate::server::chat) fn is_device_call(payload: &Value) -> bool {
     payload
-        .get(crate::agent::DEVICE_CALL_STAMP)
+        .get(ottam_acp::DEVICE_CALL_STAMP)
         .and_then(Value::as_bool)
         == Some(true)
 }

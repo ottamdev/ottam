@@ -7,12 +7,12 @@ use super::adapter::AcpHarnessAdapter;
 use super::features::AcpFeature;
 use super::session_config::SessionConfigSetter;
 use super::steering::{steering_capability, SteerOutcome, SteerResponse};
-use crate::agent::*;
 use agent_client_protocol::v1::schema::{
     ContentBlock, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
     SetSessionConfigOptionRequest, StopReason,
 };
 use agent_client_protocol::ErrorCode;
+use ottam_agent::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -187,7 +187,7 @@ fn recorded_agy_session_offers_families_efforts_and_a_terminal_login() {
     let login = ottam_agent::test_support::select_auth_method(
         &methods,
         None,
-        crate::agent::SignInProof::Session,
+        ottam_agent::SignInProof::Session,
     )
     .unwrap();
     assert_eq!(login.method_id, "terminal-login");
@@ -599,7 +599,7 @@ fn native_subagent_frames_decode_for_both_adapters() {
 
 #[test]
 fn unhandled_session_updates_are_labeled_and_never_forwarded() {
-    use crate::diagnostics::unhandled_count;
+    use ottam_agent::diagnostics::unhandled_count;
     use serde_json::json;
     let agent = "unhandled-updates-test";
     let decode = |params: serde_json::Value| super::protocol::decode_session_update(agent, &params);
@@ -634,7 +634,7 @@ fn unhandled_session_updates_are_labeled_and_never_forwarded() {
 
 #[test]
 fn unhandled_fields_are_recorded_and_the_update_still_forwarded() {
-    use crate::diagnostics::unhandled_count;
+    use ottam_agent::diagnostics::unhandled_count;
     let agent = "unhandled-fields-test";
     let params = serde_json::json!({"sessionId": "s", "update": {
         "sessionUpdate": "agent_message_chunk",
@@ -657,8 +657,8 @@ fn unhandled_fields_are_recorded_and_the_update_still_forwarded() {
 #[test]
 fn unhandled_fields_excuse_defaults_only_where_the_sdk_omits_them() {
     use super::protocol::{is_omitted_default, to_json};
-    use crate::diagnostics::dropped_paths;
     use agent_client_protocol::v1::schema::SessionNotification;
+    use ottam_agent::diagnostics::dropped_paths;
     use serde_json::json;
     let dropped = |params: serde_json::Value| {
         let tag = params["update"]["sessionUpdate"]
@@ -716,7 +716,7 @@ fn write_fixture_recording_inputs() {
                 )
             })
             .collect();
-    let agents: serde_json::Map<String, serde_json::Value> = super::super::built_in_definitions()
+    let agents: serde_json::Map<String, serde_json::Value> = ottam_agent::built_in_definitions()
         .into_iter()
         .map(|definition| {
             let binary = definition
@@ -742,7 +742,7 @@ fn write_fixture_recording_inputs() {
                 "command": launch.command,
                 "arguments": launch.arguments,
                 "environment": launch.environment.iter().cloned().collect::<BTreeMap<_, _>>(),
-                "unset": crate::agent::definition_unset_variables(&definition),
+                "unset": ottam_agent::definition_unset_variables(&definition),
                 "version": definition.adapter.as_ref().map(|adapter| adapter.version.clone()),
                 "binary": binary,
                 "managed": managed.remove(&definition.agent_id.0),
@@ -763,11 +763,11 @@ fn write_fixture_recording_inputs() {
 #[test]
 fn unhandled_nothing_in_the_recorded_sessions() {
     use super::protocol::{is_omitted_default, to_json};
-    use crate::diagnostics::dropped_paths;
     use agent_client_protocol::v1::schema::{
         CancelRequestNotification, CreateElicitationRequest, RequestPermissionRequest,
         SessionNotification,
     };
+    use ottam_agent::diagnostics::dropped_paths;
     let recorded = [
         include_str!("../fixtures/codex-acp-2.18.0.json"),
         include_str!("../fixtures/claude-agent-acp-0.119.2.json"),
@@ -777,6 +777,17 @@ fn unhandled_nothing_in_the_recorded_sessions() {
     ]
     .into_iter()
     .flat_map(|text| serde_json::from_str::<Vec<serde_json::Value>>(text).unwrap());
+    // Core's subagent transcript tests replay these turns through the
+    // decoder, which skips a frame it can't read; here such a frame fails.
+    let mut subagents: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/claude-subagents-0.85.1.json")).unwrap();
+    let subagent_turns = ["claudeAsyncParallel", "claudeSyncCancelled"]
+        .into_iter()
+        .flat_map(|turn| match subagents[turn].take() {
+            serde_json::Value::Array(frames) if !frames.is_empty() => frames,
+            _ => panic!("no recorded {turn} turn"),
+        })
+        .collect::<Vec<_>>();
     let signals = serde_json::from_str::<Vec<serde_json::Value>>(include_str!(
         "../fixtures/session-signals.json"
     ))
@@ -787,7 +798,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
                     "params": {"sessionId": "s", "update": update}})
     });
     let mut checked = 0;
-    for message in recorded.chain(signals) {
+    for message in recorded.chain(subagent_turns).chain(signals) {
         let params = &message["params"];
         let tag = params["update"]["sessionUpdate"].as_str().unwrap_or("none");
         let (method, typed) = match message["method"].as_str() {
@@ -802,7 +813,7 @@ fn unhandled_nothing_in_the_recorded_sessions() {
                 ),
             ),
             Some(method @ "elicitation/create") => {
-                if let Err(refusal) = super::elicitation::parse(params) {
+                if let Err(refusal) = ottam_agent::elicitation::parse_form(params, false) {
                     panic!("core can't show a recorded form ({refusal:?}): {params}");
                 }
                 (
@@ -1570,13 +1581,13 @@ fn cancellation_only_notifies_for_a_live_prompting_session() {
     let dead = shared.is_prompting(&session_id).expect_err("dead session");
     assert_eq!(dead.kind, HarnessErrorKind::AdapterDead);
     // A local check: nothing went on the wire.
-    assert_eq!(dead.delivery, crate::agent::Delivery::Refused);
+    assert_eq!(dead.delivery, ottam_agent::Delivery::Refused);
     assert_eq!(
         shared
             .begin_prompt(&session_id)
             .expect_err("dead session")
             .delivery,
-        crate::agent::Delivery::Refused
+        ottam_agent::Delivery::Refused
     );
     assert_eq!(
         shared
@@ -2006,7 +2017,7 @@ async fn shutdown_lets_a_cancelled_prompt_answer_before_closing() {
 async fn restored_session_without_options_keeps_picker_and_offers_new_conversation_recovery() {
     let connection = ScriptedCommandConnection::default();
     let shared = command_loop_shared();
-    let cached = crate::agent::AgentSessionSelects {
+    let cached = ottam_agent::AgentSessionSelects {
         default_mode_id: Some("auto".into()),
         ..Default::default()
     };
@@ -2095,7 +2106,7 @@ fn background_children_shared() -> Arc<SharedState> {
         update_sequences: Mutex::new(BTreeMap::new()),
         announced_commands: Mutex::new(BTreeMap::new()),
         child_sessions: Some(super::child_sessions::ChildSessions::new(
-            crate::agent::ChildSessionTags {
+            ottam_agent::ChildSessionTags {
                 meta_key: "opencode/child-session",
                 control_tool: "subagent",
                 name: "description",
@@ -2300,14 +2311,11 @@ async fn an_unanswered_stop_close_fails_within_the_budget() {
         })
         .await
         .unwrap();
-    let error = tokio::time::timeout(
-        crate::agent::OUT_OF_TURN_STOP_BUDGET * 2,
-        stop_response,
-    )
-    .await
-    .expect("the Stop answers within the budget")
-    .unwrap()
-    .expect_err("the Stop failed");
+    let error = tokio::time::timeout(super::actor::OUT_OF_TURN_STOP_BUDGET * 2, stop_response)
+        .await
+        .expect("the Stop answers within the budget")
+        .unwrap()
+        .expect_err("the Stop failed");
     assert!(error.message.contains("timed out"), "{error:?}");
     assert_eq!(shared.sessions().len(), 1, "the root is still held");
     stop_command_loop(&command_tx, task).await;
@@ -2898,7 +2906,7 @@ async fn unexpected_backend_exit_fails_prompt_and_marks_sessions_dead() {
         .expect_err("prompt should fail when backend exits");
     assert_eq!(error.kind, HarnessErrorKind::AdapterExited);
     // The prompt was on the wire when the agent went away.
-    assert_eq!(error.delivery, crate::agent::Delivery::Uncertain);
+    assert_eq!(error.delivery, ottam_agent::Delivery::Uncertain);
 
     let mut status = adapter.status();
     while status.borrow().lifecycle != AdapterLifecycleState::Dead {
@@ -2914,7 +2922,7 @@ async fn unexpected_backend_exit_fails_prompt_and_marks_sessions_dead() {
         .await
         .expect_err("dead adapter");
     assert_eq!(late.kind, HarnessErrorKind::AdapterDead);
-    assert_eq!(late.delivery, crate::agent::Delivery::Refused);
+    assert_eq!(late.delivery, ottam_agent::Delivery::Refused);
 }
 
 #[tokio::test]
@@ -3051,8 +3059,8 @@ async fn shutdown_forcibly_closes_a_backend_that_acks_but_does_not_exit() {
 fn test_definition() -> AgentDefinition {
     let definition = AgentDefinition::for_test("fake");
     AgentDefinition {
-        terminal_login_reveal: crate::agent::TerminalLoginReveal::WhenStuck,
-        launch: crate::agent::AgentLaunchSpec {
+        terminal_login_reveal: ottam_agent::TerminalLoginReveal::WhenStuck,
+        launch: ottam_agent::AgentLaunchSpec {
             command: "fake".to_string(),
             ..definition.launch.clone()
         },
@@ -3062,11 +3070,11 @@ fn test_definition() -> AgentDefinition {
 
 fn existing_claude_definition(home: &std::path::Path) -> AgentDefinition {
     let mut definition = test_definition();
-    definition.instance = Some(crate::agent::AgentInstance {
+    definition.instance = Some(ottam_agent::AgentInstance {
         id: definition.agent_id.clone(),
-        harness_id: crate::agent::HarnessId("claude".into()),
+        harness_id: ottam_agent::HarnessId("claude".into()),
         label: "Claude — Your setup".into(),
-        home: crate::agent::HomeLayout::Existing {
+        home: ottam_agent::HomeLayout::Existing {
             path: home.into(),
             environment: BTreeMap::from([("CLAUDE_CONFIG_DIR".into(), None)]),
         },
@@ -3083,7 +3091,7 @@ async fn existing_claude_refresh_lock_refuses_shutdown_without_changing_live_ada
         Arc::new(ScriptedBackend::default()),
     );
     adapter.start().await.unwrap();
-    let lock = home.path().join(super::super::CLAUDE_REFRESH_LOCK);
+    let lock = home.path().join(ottam_agent::CLAUDE_REFRESH_LOCK);
     std::fs::create_dir(&lock).unwrap();
     let error = adapter.shutdown().await.unwrap_err();
     assert_eq!(error.kind, HarnessErrorKind::AuthRefreshBusy);
@@ -3250,7 +3258,7 @@ async fn existing_claude_refresh_started_during_shutdown_preserves_process_past_
 }
 
 fn context_lock(home: &std::path::Path) -> PathBuf {
-    home.join(super::super::CLAUDE_REFRESH_LOCK)
+    home.join(ottam_agent::CLAUDE_REFRESH_LOCK)
 }
 
 #[tokio::test]

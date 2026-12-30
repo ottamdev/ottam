@@ -20,13 +20,13 @@ pub(super) struct SharedChild {
 impl SharedChild {
     pub(super) async fn finish(&mut self) -> Result<(), Error> {
         let child = self.child.as_mut().expect("live child");
-        super::super::wait_for_release(Some(&self.refresh_lock)).await;
+        ottam_agent::wait_for_release(Some(&self.refresh_lock)).await;
         let terminated = tokio::time::timeout(Duration::from_secs(2), child.status())
             .await
             .is_err();
         if terminated {
             // A refresh may start during the ordinary exit grace period.
-            super::super::wait_for_release(Some(&self.refresh_lock)).await;
+            ottam_agent::wait_for_release(Some(&self.refresh_lock)).await;
             terminate_group(child);
         }
         let status = child.status().await.map_err(Error::into_internal_error)?;
@@ -125,7 +125,7 @@ impl Drop for SharedChild {
         // During runtime teardown, inability to spawn leaves the process alive.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                super::super::wait_for_release(Some(&path)).await;
+                ottam_agent::wait_for_release(Some(&path)).await;
                 terminate_group(&mut child);
                 let _ = child.status().await;
             });
@@ -183,7 +183,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let pid_file = home.path().join("pid");
         let signalled = home.path().join("signalled");
-        let lock = home.path().join(super::super::super::CLAUDE_REFRESH_LOCK);
+        let lock = home.path().join(ottam_agent::CLAUDE_REFRESH_LOCK);
         let agent = AcpAgent::new(agent_client_protocol::AcpAgentConfig::new("/bin/sh").args([
             "-c".to_string(),
             "trap 'echo term > \"$2\"; exit 0' TERM; echo $$ > \"$1\"; cat >/dev/null; sleep 0.3".to_string(),
@@ -267,7 +267,7 @@ mod tests {
     #[tokio::test]
     async fn shared_child_destructor_waits_for_refresh_after_supervisor_cancellation() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join(super::super::super::CLAUDE_REFRESH_LOCK);
+        let path = home.path().join(ottam_agent::CLAUDE_REFRESH_LOCK);
         std::fs::create_dir(&path).unwrap();
         let agent =
             AcpAgent::new(agent_client_protocol::AcpAgentConfig::new("/bin/sleep").args(["60"]));
@@ -293,7 +293,7 @@ mod tests {
     #[tokio::test]
     async fn shared_child_rechecks_refresh_started_during_exit_grace() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join(super::super::super::CLAUDE_REFRESH_LOCK);
+        let path = home.path().join(ottam_agent::CLAUDE_REFRESH_LOCK);
         let agent =
             AcpAgent::new(agent_client_protocol::AcpAgentConfig::new("/bin/sleep").args(["60"]));
         let (_stdin, _stdout, _stderr, child) = spawn_group(&agent).unwrap();

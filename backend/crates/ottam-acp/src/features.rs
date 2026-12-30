@@ -5,7 +5,7 @@
 //! last re-swept at 1.26.1 (`agent-client-protocol` 5.10): the method-name constants,
 //! the `SessionUpdate` variants, the agent and client request/notification
 //! enums, the capability structs, and the vendor `_meta` namespaces
-//! `crate::agent::metadata` already knows. Re-run that sweep when the
+//! `crate::metadata` already knows. Re-run that sweep when the
 //! `agent-client-protocol` pin moves. `initialize` itself is not a row:
 //! there is no ACP client without it.
 //!
@@ -18,8 +18,8 @@
 //! later spec flips a row here and the wire follows. Nothing infers support
 //! from which code paths happen to consume an update.
 
-use crate::agent::ProviderFeatures;
 use agent_client_protocol::v1::schema::{AuthMethod, InitializeResponse};
+use ottam_agent::ProviderFeatures;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -485,7 +485,7 @@ impl AcpFeature {
     }
 
     /// The SDK layer. Feature names are cargo features of the schema crate;
-    /// `enabled` mirrors `agent-client-protocol` in `ottam-core/Cargo.toml`.
+    /// `enabled` mirrors `agent-client-protocol` in `ottam-acp/Cargo.toml`.
     /// `agent-client-protocol` 5.10 (schema 1.26.1) forwards every v1 unstable
     /// feature. Auth status, speed config category, session titles, and
     /// session options are stable there.
@@ -825,7 +825,7 @@ pub(super) fn advertised_features(
         .as_ref()
         .is_some_and(|meta| meta.contains_key("authStatus"));
     let steering = super::steering::steering_capability(initialization.meta.as_ref())
-        == crate::agent::SteeringCapability::Native;
+        == ottam_agent::SteeringCapability::Native;
     let terminal_auth = initialization
         .auth_methods
         .iter()

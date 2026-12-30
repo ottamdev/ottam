@@ -8,18 +8,17 @@ publish = false
 [features]
 # Keeps the test seams in an optimized build (see `build.rs`); debug builds
 # always have them. Never enabled for a release bundle. Carries over to the
-# agent runtime's own seams.
-test-seams = ["ottam-agent/test-seams"]
+# seams of the agent runtime and the ACP adapter.
+test-seams = ["ottam-agent/test-seams", "ottam-acp/test-seams"]
 
 [dependencies]
-agent-client-protocol = { version = "5.10", features = ["process", "unstable_session_fork"] }
-async-process = "2"
 async-trait = "0.1"
 # The MCP proxy's HTTP routing: one rmcp service per `/mcp/<server>` path on
 # the loopback listener. Only HTTP/1 on Tokio; agents connect over loopback.
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ottam-acp = { path = "../ottam-acp" }
 ottam-agent = { path = "../ottam-agent" }
 ottam-git = { path = "../ottam-git" }
 ottam-protocol = { path = "../ottam-protocol" }
@@ -87,6 +86,7 @@ core-foundation = "0.10"
 # Turns off SQLite's memory statistics before the unit-test binary's first
 # connection; see `test_sqlite`.
 ctor = "=1.0.13"
+ottam-acp = { path = "../ottam-acp", features = ["test-support"] }
 ottam-agent = { path = "../ottam-agent", features = ["test-support"] }
 ottam-storage = { path = "../ottam-storage", features = ["test-support"] }
 tempfile = "3"

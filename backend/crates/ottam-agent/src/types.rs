@@ -310,7 +310,7 @@ impl AgentDefinition {
 /// session, and the tool call that launches a child. OpenCode's
 /// `_meta["opencode/child-session"] {id, parentID, depth, title}` beside its
 /// `subagent` tool, whose `description` is the child's title. Core rewrites
-/// them into native subagent sessions (`agent/acp/child_sessions.rs`).
+/// them into native subagent sessions (`ottam-acp`'s `child_sessions.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildSessionTags {
     pub meta_key: &'static str,

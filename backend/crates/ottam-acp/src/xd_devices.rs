@@ -7,7 +7,7 @@
 //! change. This rewrites them as what they are; the caption omp wrote for
 //! the call stays its title. Only Oh-My-Pi's updates and permission requests
 //! pass through it.
-use crate::agent::HarnessUpdateKind;
+use ottam_agent::HarnessUpdateKind;
 use serde_json::Value;
 
 const SCHEME: &str = "xd://";
@@ -15,7 +15,7 @@ const SCHEME: &str = "xd://";
 /// Marks a call this rewrites as a device run: its `rawInput` is the device's
 /// arguments, never a file change, whatever omp captions it or the device is
 /// called (not every device is an `mcp__` tool).
-pub(crate) const DEVICE_CALL_STAMP: &str = "ottamDeviceCall";
+pub const DEVICE_CALL_STAMP: &str = "ottamDeviceCall";
 
 /// Rewrites the tool call a session update carries; see [`rewrite`].
 pub(super) fn rewrite_update(update: HarnessUpdateKind) -> HarnessUpdateKind {

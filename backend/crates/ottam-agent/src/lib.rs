@@ -12,6 +12,10 @@ mod adapter_install;
 mod agent_install_service;
 mod auth;
 mod catalog_probe;
+pub mod diagnostics;
+/// Forms as questions, shared by the harness adapters and Core's MCP client,
+/// whose upstream servers send the same forms.
+pub mod elicitation;
 mod harness;
 mod instances;
 mod launch_env;

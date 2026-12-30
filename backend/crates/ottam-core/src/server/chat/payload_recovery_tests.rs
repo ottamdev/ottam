@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::*;
+use ottam_agent::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::watch;
 // Paused runtimes must not advance replay deadlines while another test's

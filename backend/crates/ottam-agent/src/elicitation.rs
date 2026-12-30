@@ -22,11 +22,12 @@ const OMP_OTHER_SUFFIX: &str = "__other";
 
 /// A form core can show.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Form {
-    pub(crate) session_id: String,
-    pub(crate) tool_call_id: Option<String>,
-    pub(crate) title: String,
-    pub(crate) questions: Vec<AgentQuestion>,
+pub struct Form {
+    pub session_id: String,
+    pub tool_call_id: Option<String>,
+    pub title: String,
+    /// Paired with `fields` by position, so callers can't reorder them.
+    questions: Vec<AgentQuestion>,
     fields: Vec<Field>,
 }
 
@@ -58,7 +59,7 @@ struct Other {
 
 /// Why a request isn't a form core can show. The label is the diagnostic's.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Refusal {
+pub enum Refusal {
     /// URL mode, or a mode the schema doesn't know.
     NotForm,
     /// Scoped to a request rather than a session: nothing to route it by.
@@ -68,7 +69,7 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
-    pub(crate) fn label(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Self::NotForm => "elicitation:mode",
             Self::NoSession => "elicitation:scope",
@@ -78,12 +79,12 @@ impl Refusal {
 }
 
 #[cfg(test)]
-pub(super) fn parse(params: &Value) -> Result<Form, Refusal> {
+fn parse(params: &Value) -> Result<Form, Refusal> {
     parse_form(params, false)
 }
 
 /// `omp_other`: pair `<key>__other` companions, for oh-my-pi's forms.
-pub(crate) fn parse_form(params: &Value, omp_other: bool) -> Result<Form, Refusal> {
+pub fn parse_form(params: &Value, omp_other: bool) -> Result<Form, Refusal> {
     if params.get("mode").and_then(Value::as_str) != Some("form") {
         return Err(Refusal::NotForm);
     }
@@ -383,10 +384,14 @@ fn wording(key: &str, property: &Value, message: &str, alone: bool) -> (Option<S
 }
 
 impl Form {
+    pub fn questions(&self) -> &[AgentQuestion] {
+        &self.questions
+    }
+
     /// The `accept` content for `answers`, keyed back to the adapter's
     /// properties. Values the form didn't offer are dropped; an unanswered
     /// question is omitted.
-    pub(crate) fn content(&self, answers: &[AgentQuestionAnswer]) -> Map<String, Value> {
+    pub fn content(&self, answers: &[AgentQuestionAnswer]) -> Map<String, Value> {
         let mut content = Map::new();
         for (question, field) in self.questions.iter().zip(&self.fields) {
             let Some(answer) = answers
@@ -485,15 +490,15 @@ fn offers(kind: &AgentQuestionKind, value: &str) -> bool {
     options(kind).iter().any(|option| option.value == value)
 }
 
-pub(crate) fn accept(content: Map<String, Value>) -> Value {
+pub fn accept(content: Map<String, Value>) -> Value {
     json!({"action": "accept", "content": content})
 }
 
-pub(crate) fn decline() -> Value {
+pub fn decline() -> Value {
     json!({"action": "decline"})
 }
 
-pub(crate) fn cancel() -> Value {
+pub fn cancel() -> Value {
     json!({"action": "cancel"})
 }
 

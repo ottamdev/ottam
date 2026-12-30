@@ -126,7 +126,7 @@ pub(super) fn harness_engine(
             // ACP does not say when a mode change takes effect. claude-agent-acp
             // forwards it to the running query; codex-acp reads its mode only
             // when a turn starts. Unknown agents get the next-turn wording.
-            if definition.harness_id() == crate::agent::CLAUDE_AGENT_ID {
+            if definition.harness_id() == ottam_agent::CLAUDE_AGENT_ID {
                 capabilities.push(EngineCapability::LiveModeChange);
             }
             if definition.permission_bypass_mode().is_none() {
@@ -175,7 +175,7 @@ pub(super) fn harness_engine(
     }
 }
 
-fn engine_select_option(option: crate::agent::AgentSelectOption) -> EngineSelectOption {
+fn engine_select_option(option: ottam_agent::AgentSelectOption) -> EngineSelectOption {
     EngineSelectOption {
         id: option.id,
         display_name: option.display_name,
@@ -194,7 +194,7 @@ pub(super) fn engine_auth_method(method: &HarnessAuthMethod) -> AgentAuthMethod 
     }
 }
 
-use crate::agent::{
+use ottam_agent::{
     AdapterLifecycleState, AdapterStatus, AgentDefinition, AgentModelOption, AgentModelSelects,
     AgentRuntimeStatus, AgentSessionSelects, HarnessAuthMethod, HarnessAuthMethodKind,
     HarnessAuthState, RuntimeAvailability,
@@ -278,11 +278,11 @@ mod tests {
     fn an_instance_engine_names_its_product_once() {
         let named = |label: &str| {
             let mut definition = definition();
-            definition.instance = Some(crate::agent::AgentInstance {
-                id: crate::agent::AgentId::new("codex.profile"),
-                harness_id: crate::agent::HarnessId("codex".into()),
+            definition.instance = Some(ottam_agent::AgentInstance {
+                id: ottam_agent::AgentId::new("codex.profile"),
+                harness_id: ottam_agent::HarnessId("codex".into()),
                 label: label.into(),
-                home: crate::agent::HomeLayout::Managed,
+                home: ottam_agent::HomeLayout::Managed,
             });
             harness_engine(
                 definition,
@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn per_model_selects_prefer_live_observations_over_the_cache() {
         let levels = |id: &str| AgentModelSelects {
-            thought_levels: vec![crate::agent::AgentSelectOption {
+            thought_levels: vec![ottam_agent::AgentSelectOption {
                 id: id.into(),
                 display_name: id.into(),
                 ..Default::default()

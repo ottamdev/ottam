@@ -3,7 +3,7 @@ use super::conversation_runner::{
     ConversationPermissionControl, ConversationRunContext, FollowUpAttribution,
 };
 use crate::server::attention::{AskGuard, AskInfo, Attention};
-use crate::agent::{
+use ottam_agent::{
     AgentId, HarnessPermissionBroker, HarnessPermissionFuture, HarnessPermissionOutcome,
     HarnessPermissionRequest, HarnessQuestionFuture, HarnessQuestionOutcome,
     HarnessQuestionRequest,
@@ -271,19 +271,19 @@ impl HarnessPermissionBroker for ServerPermissionBroker {
                         option_id: option.option_id,
                         name: option.name,
                         kind: match option.kind {
-                            crate::agent::HarnessPermissionOptionKind::AllowOnce => {
+                            ottam_agent::HarnessPermissionOptionKind::AllowOnce => {
                                 AgentPermissionOptionKind::AllowOnce
                             }
-                            crate::agent::HarnessPermissionOptionKind::AllowAlways => {
+                            ottam_agent::HarnessPermissionOptionKind::AllowAlways => {
                                 AgentPermissionOptionKind::AllowAlways
                             }
-                            crate::agent::HarnessPermissionOptionKind::RejectOnce => {
+                            ottam_agent::HarnessPermissionOptionKind::RejectOnce => {
                                 AgentPermissionOptionKind::RejectOnce
                             }
-                            crate::agent::HarnessPermissionOptionKind::RejectAlways => {
+                            ottam_agent::HarnessPermissionOptionKind::RejectAlways => {
                                 AgentPermissionOptionKind::RejectAlways
                             }
-                            crate::agent::HarnessPermissionOptionKind::Other => {
+                            ottam_agent::HarnessPermissionOptionKind::Other => {
                                 AgentPermissionOptionKind::Other
                             }
                         },
@@ -430,12 +430,12 @@ impl HarnessPermissionBroker for ServerPermissionBroker {
 /// The request's allow-once option, when its conversation always allows tool
 /// actions. Without one, the request goes to the user.
 async fn auto_allow_option(
-    options: &[crate::agent::HarnessPermissionOption],
+    options: &[ottam_agent::HarnessPermissionOption],
     context: &super::conversation_runner::ConversationRunContext,
 ) -> Option<String> {
     let option = options
         .iter()
-        .find(|option| option.kind == crate::agent::HarnessPermissionOptionKind::AllowOnce)?;
+        .find(|option| option.kind == ottam_agent::HarnessPermissionOptionKind::AllowOnce)?;
     context
         .always_allow_tool_actions()
         .await

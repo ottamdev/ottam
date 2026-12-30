@@ -7,10 +7,10 @@
 //! with no call in flight at all (SEP-2260).
 
 use super::tokens::McpCaller;
-use crate::agent::elicitation;
-use crate::agent::{HarnessPermissionBroker, HarnessQuestionOutcome, HarnessQuestionRequest};
+use ottam_agent::{HarnessPermissionBroker, HarnessQuestionOutcome, HarnessQuestionRequest};
 use ottam_protocol::{McpServerID, WorkspaceID};
 use futures::future::BoxFuture;
+use ottam_agent::elicitation;
 use rmcp::model::{ElicitRequestParams, ElicitResult, ElicitationAction};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -183,7 +183,7 @@ pub(crate) async fn ask(
             session_id,
             provider_tool_call_id: form.tool_call_id.clone(),
             title: form.title.clone(),
-            questions: form.questions.clone(),
+            questions: form.questions().to_vec(),
             withdrawn: origin.cancelled.clone(),
         })
         .await;
@@ -202,7 +202,7 @@ pub(crate) fn declined() -> ElicitResult {
 #[cfg(test)]
 mod tests {
     use super::{CallOrigin, InFlightCalls};
-    use crate::agent::{AgentId, HarnessSessionId};
+    use ottam_agent::{AgentId, HarnessSessionId};
     use crate::mcp::tokens::McpCaller;
     use ottam_protocol::{ConversationID, WorkspaceID};
     use serde_json::{json, Value};

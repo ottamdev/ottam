@@ -14,11 +14,18 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 pub type HarnessFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, HarnessError>> + Send + 'a>>;
 pub type HarnessPermissionFuture<'a> =
     Pin<Box<dyn Future<Output = HarnessPermissionOutcome> + Send + 'a>>;
+
+/// The longest [`HarnessAdapter::cancel_out_of_turn`] may take before the
+/// adapter gives up and fails it. Core's runner waits longer than this and
+/// less than its cancel grace, so a slow stop still reaches the run; the
+/// runner asserts that order.
+pub const OUT_OF_TURN_STOP_BUDGET: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterLifecycleState {
@@ -387,7 +394,7 @@ pub enum HarnessUpdateKind {
 }
 
 /// A prompt answer's token counts, as its legacy `usage` object gives them
-/// (decoded in `agent/acp/prompt.rs`). What they cover depends on the agent
+/// (decoded in `ottam-acp`'s `prompt.rs`). What they cover depends on the agent
 /// ([`AgentDefinition::turn_usage_scope`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessTurnUsage {
@@ -484,7 +491,7 @@ pub trait HarnessPermissionBroker: Send + Sync {
 pub type HarnessQuestionFuture<'a> =
     Pin<Box<dyn Future<Output = HarnessQuestionOutcome> + Send + 'a>>;
 
-/// An agent's form, normalized into questions (`agent/acp/elicitation.rs`).
+/// An agent's form, normalized into questions ([`crate::elicitation`]).
 #[derive(Debug, Clone)]
 pub struct HarnessQuestionRequest {
     pub agent_id: AgentId,

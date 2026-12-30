@@ -7,7 +7,7 @@
 //! that sign-in.
 
 use super::config::validate;
-use crate::agent::{detect_existing_setup, read_config, HomeLayout, MAX_CONFIG_BYTES};
+use ottam_agent::{detect_existing_setup, read_config, HomeLayout, MAX_CONFIG_BYTES};
 use crate::core_error::CoreError;
 use ottam_protocol::{
     McpConfigValue, McpImportCandidate, McpImportCandidatesResult, McpImportSkipped,

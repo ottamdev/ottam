@@ -137,7 +137,7 @@ number, so keep the headings and numbering stable. Paths are under
    follow-up opens and drains the buffer. This covers the releasing run's
    own window, since its `Release` precedes finalization. Overflow drops as
    `conversation_busy`. Every drop increments a bounded counter keyed by
-   agent and reason (`crate::diagnostics`); `closed_run` is keyed by the
+   agent and reason (`ottam_agent::diagnostics`); `closed_run` is keyed by the
    transcript. `after_end`, `unattributed`, and `closed_run` content warns
    at powers of two; `after_cancel`, `detached_steer`, and metadata log at
    debug; replay is silent.

@@ -1933,10 +1933,11 @@ mod tests {
         chat.record_transcript_update(&conversation, &run, text("before", None))
             .await
             .unwrap();
-        let fixtures: Vec<Value> =
-            serde_json::from_str(include_str!("../../agent/fixtures/session-signals.json"))
-                .unwrap();
-        let mut retry = crate::agent::metadata::session_signal(&fixtures[3]).unwrap();
+        let fixtures: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../ottam-acp/fixtures/session-signals.json"
+        ))
+        .unwrap();
+        let mut retry = ottam_acp::metadata::session_signal(&fixtures[3]).unwrap();
         retry.session_id = "claude:session".into();
         let saved = chat
             .record_session_signal(&conversation, &run, retry.clone())
@@ -1976,7 +1977,7 @@ mod tests {
         assert!(chat
             .record_session_signal(&conversation, &run, retry.clone())
             .is_none());
-        let mut terminal = crate::agent::metadata::session_signal(&fixtures[5]).unwrap();
+        let mut terminal = ottam_acp::metadata::session_signal(&fixtures[5]).unwrap();
         terminal.session_id = retry.session_id.clone();
         chat.record_session_signal(&conversation, &run, terminal)
             .unwrap();
@@ -2013,7 +2014,7 @@ mod tests {
             .await
             .unwrap();
         let legacy = |retry| {
-            let mut signal = crate::agent::metadata::session_signal(&serde_json::json!({"_meta":{"codex":{"error":{"message":"Service unavailable", "willRetry":retry}}}})).unwrap();
+            let mut signal = ottam_acp::metadata::session_signal(&serde_json::json!({"_meta":{"codex":{"error":{"message":"Service unavailable", "willRetry":retry}}}})).unwrap();
             signal.session_id = "codex:session".into();
             signal
         };

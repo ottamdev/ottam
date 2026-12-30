@@ -13,10 +13,10 @@
 //! `tests/jsonl_protocol`.
 
 use super::*;
-use crate::agent::memory_harness::{
+use ottam_agent::memory_harness::{
     Gate, MemoryCall, MemoryHarness, MemoryHarnessFactory, MemoryScript,
 };
-use crate::agent::{
+use ottam_agent::{
     Delivery, HarnessCapabilities, HarnessError, HarnessErrorKind, HarnessPermissionBroker,
     HarnessPermissionOption, HarnessPermissionOptionKind, HarnessPermissionOutcome,
     HarnessPermissionRequest,

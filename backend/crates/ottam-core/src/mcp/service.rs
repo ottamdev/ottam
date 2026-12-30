@@ -19,7 +19,7 @@ use super::proxy::{McpSessions, WeakRoutes};
 use super::runtime::{McpNotice, McpRuntime};
 use super::tokens::{GrantRequest, McpGrant, TokenScope};
 use super::upstream::McpWorkspace;
-use crate::agent::{
+use ottam_agent::{
     AgentId, HarnessAdapter, HarnessPermissionBroker, HomeLayout, McpConnections, McpServerEntry,
 };
 use crate::core_error::CoreError;

@@ -1,11 +1,4 @@
 use super::features::{air_capabilities, client_supports, AcpFeature};
-use crate::agent::unset_variables;
-use crate::agent::{
-    AgentDefinition, AsyncTaskUpdate, Delivery, HarnessAuthMethod, HarnessAuthMethodKind,
-    HarnessAuthTerminalCommand, HarnessError, HarnessErrorKind, HarnessPermissionOutcome,
-    HarnessPrompt, HarnessSessionId, HarnessStopReason, HarnessUpdateKind,
-};
-use crate::diagnostics::{dropped_paths, record_unhandled, shape};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthMethodTerminal, ClientCapabilities, ContentBlock,
@@ -14,6 +7,13 @@ use agent_client_protocol::v1::schema::{
     SessionNotification, SessionUpdate, StopReason, SubagentCapabilities, TextContent,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, ErrorCode};
+use ottam_agent::diagnostics::{dropped_paths, record_unhandled, shape};
+use ottam_agent::unset_variables;
+use ottam_agent::{
+    AgentDefinition, AsyncTaskUpdate, Delivery, HarnessAuthMethod, HarnessAuthMethodKind,
+    HarnessAuthTerminalCommand, HarnessError, HarnessErrorKind, HarnessPermissionOutcome,
+    HarnessPrompt, HarnessSessionId, HarnessStopReason, HarnessUpdateKind,
+};
 use serde_json::Value;
 
 pub(super) const CLIENT_NAME: &str = "ottam";
@@ -207,7 +207,7 @@ pub(super) fn validate_permission_outcome(
         }
         HarnessPermissionOutcome::Selected { option_id } => {
             tracing::warn!(
-                target: "ottam_core::agent",
+                target: "ottam_acp",
                 option_id = %option_id,
                 "permission broker selected an unknown option; cancelling"
             );
@@ -229,7 +229,7 @@ pub(super) fn normalize_update(update: &SessionUpdate) -> HarnessUpdateKind {
     if let SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk) =
         update
     {
-        let metadata = crate::agent::metadata::transcript_metadata(&to_json(chunk));
+        let metadata = crate::metadata::transcript_metadata(&to_json(chunk));
         if metadata != Default::default() {
             if let Some(text) = text_chunk(&chunk.content) {
                 return HarnessUpdateKind::RichMessageChunk {
@@ -606,9 +606,7 @@ fn refused_before_queueing(error: &agent_client_protocol::Error) -> bool {
 /// Ottam's message on a blocked-refresh failure the adapter publishes
 /// outside a turn: one with no active turn to attach to, or one restored with
 /// its session.
-pub(crate) fn reword_refresh_lock_failure(
-    signal: &mut ottam_protocol::ConversationSessionSignal,
-) {
+pub fn reword_refresh_lock_failure(signal: &mut ottam_protocol::ConversationSessionSignal) {
     if let Some(failure) = signal
         .failure
         .as_mut()
@@ -856,14 +854,14 @@ mod tests {
     fn terminal_metadata_distinguishes_failure_warning_and_cancellation() {
         let fixtures: Vec<Value> =
             serde_json::from_str(include_str!("../fixtures/session-signals.json")).unwrap();
-        let failure = crate::agent::metadata::session_signal(&fixtures[5]);
+        let failure = crate::metadata::session_signal(&fixtures[5]);
         // Decoded as `observed_prompt` decodes a real answer.
         let answer: super::super::prompt::PromptAnswer = serde_json::from_value(
             serde_json::json!({"stopReason":"end_turn","_meta":fixtures[5]["_meta"]}),
         )
         .unwrap();
         assert_eq!(
-            crate::agent::metadata::session_signal(&serde_json::json!({"_meta": answer.meta})),
+            crate::metadata::session_signal(&serde_json::json!({"_meta": answer.meta})),
             failure
         );
         let error = map_observed_prompt((StopReason::EndTurn, failure.clone())).unwrap_err();
@@ -873,13 +871,13 @@ mod tests {
             map_observed_prompt((StopReason::Cancelled, failure)).unwrap(),
             HarnessStopReason::Cancelled
         );
-        let warning = crate::agent::metadata::session_signal(&fixtures[3]);
+        let warning = crate::metadata::session_signal(&fixtures[3]);
         assert_eq!(
             map_observed_prompt((StopReason::EndTurn, warning)).unwrap(),
             HarnessStopReason::EndTurn
         );
         for retry in [Value::Null, Value::Bool(false)] {
-            let legacy = crate::agent::metadata::session_signal(&serde_json::json!({
+            let legacy = crate::metadata::session_signal(&serde_json::json!({
                 "_meta": {"codex": {"error": {"message": "Observed error", "willRetry": retry}}}
             }));
             assert!(legacy
@@ -1046,7 +1044,7 @@ mod tests {
     /// included, may follow tool actions.
     #[test]
     fn only_errors_before_any_work_refuse_the_input() {
-        use crate::agent::Delivery;
+        use ottam_agent::Delivery;
         let delivery = |error: agent_client_protocol::Error| {
             (
                 map_prompt_execution_error(&error).delivery,
@@ -1095,7 +1093,7 @@ mod tests {
     /// (`RequestError.internalError(undefined, SESSION_ENDED_MESSAGE)`).
     #[test]
     fn claude_refusals_before_queueing_are_refused() {
-        use crate::agent::Delivery;
+        use ottam_agent::Delivery;
         let not_found: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
             "code": -32002,
             "message": "Resource not found",
@@ -1158,7 +1156,7 @@ mod tests {
                           processes or sign in again",
             },
         }}}});
-        let signal = crate::agent::metadata::session_signal(&response);
+        let signal = crate::metadata::session_signal(&response);
         let error = refresh_lock_turn(StopReason::EndTurn, signal.as_ref(), true).unwrap();
         let mapped = map_prompt_execution_error(&error);
         assert_eq!(mapped.kind, HarnessErrorKind::AuthRefreshBusy);
@@ -1166,16 +1164,16 @@ mod tests {
         assert!(mapped.terminal_signal.is_none(), "the CLI's text is not the last report");
         // The report came after the agent took the prompt: once the model has
         // run, tools may have too, so the prompt must not go out again.
-        assert_eq!(mapped.delivery, crate::agent::Delivery::Uncertain);
+        assert_eq!(mapped.delivery, ottam_agent::Delivery::Uncertain);
         let before_work = refresh_lock_turn(StopReason::EndTurn, signal.as_ref(), false).unwrap();
         assert_eq!(
             map_prompt_execution_error(&before_work).delivery,
-            crate::agent::Delivery::Refused
+            ottam_agent::Delivery::Refused
         );
         assert!(refresh_lock_turn(StopReason::Cancelled, signal.as_ref(), true).is_none());
         let fixtures: Vec<Value> =
             serde_json::from_str(include_str!("../fixtures/session-signals.json")).unwrap();
-        let other = crate::agent::metadata::session_signal(&fixtures[5]);
+        let other = crate::metadata::session_signal(&fixtures[5]);
         assert!(refresh_lock_turn(StopReason::EndTurn, other.as_ref(), true).is_none());
         // Published outside a turn, it is reworded rather than dropped.
         let mut published = signal.unwrap();

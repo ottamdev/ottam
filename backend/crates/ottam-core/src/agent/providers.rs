@@ -1,11 +1,11 @@
 //! Core's choice of harness implementations. The registry and everything
-//! above it see only [`crate::agent::AdapterFactory`]; this is the one place
+//! above it see only [`ottam_agent::AdapterFactory`]; this is the one place
 //! that names a concrete provider.
 
-use super::acp::AcpHarnessAdapter;
 #[cfg(test_seams)]
 use super::native_test::NativeTestAdapter;
-use crate::agent::{
+use ottam_acp::AcpHarnessAdapter;
+use ottam_agent::{
     AdapterFactory, AdapterServices, AgentDefinition, AgentRegistry, HarnessAdapter,
 };
 use std::sync::Arc;
@@ -23,7 +23,7 @@ impl AdapterFactory for CoreAdapterFactory {
         services: AdapterServices,
     ) -> Arc<dyn HarnessAdapter> {
         #[cfg(test_seams)]
-        if definition.agent_id.0 == crate::agent::TEST_NATIVE_AGENT_ID {
+        if definition.agent_id.0 == ottam_agent::TEST_NATIVE_AGENT_ID {
             return Arc::new(NativeTestAdapter::new(definition, generation));
         }
         Arc::new(AcpHarnessAdapter::with_generation_and_permission_broker(
@@ -47,10 +47,10 @@ pub fn unattended_registry() -> AgentRegistry {
 /// The built-in agents over Core's providers, checked with `probe`.
 #[cfg(test)]
 pub(crate) fn registry_with_runtime_probe(
-    probe: Arc<dyn crate::agent::RuntimeProbe>,
+    probe: Arc<dyn ottam_agent::RuntimeProbe>,
 ) -> AgentRegistry {
     AgentRegistry::with_components(
-        crate::agent::built_in_definitions(),
+        ottam_agent::built_in_definitions(),
         probe,
         Arc::new(CoreAdapterFactory),
     )

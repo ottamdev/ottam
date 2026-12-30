@@ -1,0 +1,35 @@
+[package]
+name = "ottam-acp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Keeps the ACP wire log's opt-in in an optimized build (see `build.rs`);
+# debug builds always have it. Core's `test-seams` feature turns this on; a
+# release bundle never does.
+test-seams = []
+# The `session/update` decoder for Core's transcript tests. Only
+# dev-dependencies enable it; a release core never links it.
+test-support = []
+
+[dependencies]
+# Features here are mirrored by `AcpFeature::sdk_status`.
+agent-client-protocol = { version = "5.10", features = ["process", "unstable_session_fork"] }
+async-process = "2"
+base64 = "0.22"
+futures = "0.3"
+libc = "0.2"
+ottam-agent = { path = "../ottam-agent" }
+ottam-protocol = { path = "../ottam-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+ottam-agent = { path = "../ottam-agent", features = ["test-support"] }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }

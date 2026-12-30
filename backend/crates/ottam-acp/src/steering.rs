@@ -12,9 +12,9 @@
 //!   settled turn it starts a detached turn of its own and answers
 //!   `startedNewTurn`. It is also the only one that answers `failed`.
 
-use crate::agent::{HarnessError, HarnessErrorKind, SteeringCapability};
 use agent_client_protocol::v1::schema::{ContentBlock, Meta};
 use agent_client_protocol::ErrorCode;
+use ottam_agent::{HarnessError, HarnessErrorKind, SteeringCapability};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 

@@ -20,7 +20,7 @@
 //! `_meta`.
 
 use super::runtime::McpLease;
-use crate::agent::{
+use ottam_agent::{
     AgentId, HarnessAdapter, HarnessSessionId, HarnessSessionState, HarnessSessionSummary,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

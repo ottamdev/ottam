@@ -1,5 +1,7 @@
 //! Bounded diagnostics for agent traffic core cannot use. They hold labels
-//! and payload shapes only, never provider values.
+//! and payload shapes only, never provider values. They live here because
+//! the harness adapters and Core both record into them, and one process
+//! keeps one set of counts.
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -17,14 +19,14 @@ static UNHANDLED: LazyLock<BoundedCounts> = LazyLock::new(Default::default);
 /// misbehaving stream cannot grow memory; later keys collapse into
 /// `("overflow", "other")`.
 #[derive(Default)]
-pub(crate) struct BoundedCounts {
+pub struct BoundedCounts {
     counts: StdMutex<HashMap<(String, String), u64>>,
 }
 
 impl BoundedCounts {
     /// Counts one occurrence and returns the key it landed under with its new
     /// count. Callers log only when [`is_log_point`] holds for that count.
-    pub(crate) fn record(&self, agent: &str, kind: &str) -> ((String, String), u64) {
+    pub fn record(&self, agent: &str, kind: &str) -> ((String, String), u64) {
         let mut counts = self
             .counts
             .lock()
@@ -40,8 +42,8 @@ impl BoundedCounts {
         (key, *count)
     }
 
-    #[cfg(test)]
-    pub(crate) fn count(&self, agent: &str, kind: &str) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn count(&self, agent: &str, kind: &str) -> u64 {
         self.counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -53,7 +55,7 @@ impl BoundedCounts {
 
 /// Log only at powers of two, so a high-volume stream cannot grow logs
 /// linearly with its updates.
-pub(crate) fn is_log_point(count: u64) -> bool {
+pub fn is_log_point(count: u64) -> bool {
     count.is_power_of_two()
 }
 
@@ -62,7 +64,7 @@ pub(crate) fn is_log_point(count: u64) -> bool {
 /// case shares one message, so `Unhandled agent traffic` finds them all in
 /// the backend log. `shape` runs only when the warn does, and must name keys
 /// and types, never values: see [`shape`] and [`dropped_paths`].
-pub(crate) fn record_unhandled(agent: &str, label: &str, shape: impl FnOnce() -> String) {
+pub fn record_unhandled(agent: &str, label: &str, shape: impl FnOnce() -> String) {
     let ((agent, label), occurrences) = UNHANDLED.record(agent, label);
     if is_log_point(occurrences) {
         let shape = shape();
@@ -71,15 +73,15 @@ pub(crate) fn record_unhandled(agent: &str, label: &str, shape: impl FnOnce() ->
     }
 }
 
-#[cfg(test)]
-pub(crate) fn unhandled_count(agent: &str, label: &str) -> u64 {
+#[cfg(any(test, feature = "test-support"))]
+pub fn unhandled_count(agent: &str, label: &str) -> u64 {
     UNHANDLED.count(agent, label)
 }
 
 /// A value's keys and JSON types, never its values: `{a:str,b:[{c:num}]}`.
 /// Objects nested deeper than [`MAX_SHAPE_DEPTH`] print as `{…}`, an array
 /// shows only its first item, and the result is capped at [`MAX_SHAPE_CHARS`].
-pub(crate) fn shape(value: &Value) -> String {
+pub fn shape(value: &Value) -> String {
     let mut shape = String::new();
     write_shape(value, MAX_SHAPE_DEPTH, &mut shape);
     capped(shape)
@@ -129,7 +131,7 @@ fn write_shape(value: &Value, depth: usize, out: &mut String) {
 /// `(path, value)` that `omitted_default` says the model leaves out as its
 /// default. Array items are compared pairwise and named `field[]`; an array the
 /// model shortened, by skipping items it couldn't parse, is named whole.
-pub(crate) fn dropped_paths(
+pub fn dropped_paths(
     raw: &Value,
     typed: &Value,
     omitted_default: &dyn Fn(&str, &Value) -> bool,

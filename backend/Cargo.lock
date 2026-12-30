@@ -1616,6 +1616,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ottam-acp"
+version = "26.12.4"
+dependencies = [
+ "agent-client-protocol",
+ "async-process",
+ "base64 0.22.1",
+ "futures",
+ "libc",
+ "ottam-agent",
+ "ottam-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "ottam-agent"
 version = "26.12.4"
 dependencies = [
@@ -1639,8 +1658,6 @@ dependencies = [
 name = "ottam-core"
 version = "26.12.4"
 dependencies = [
- "agent-client-protocol",
- "async-process",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -1653,6 +1670,7 @@ dependencies = [
  "hex",
  "libc",
  "libsqlite3-sys",
+ "ottam-acp",
  "ottam-agent",
  "ottam-git",
  "ottam-protocol",

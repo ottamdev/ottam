@@ -1,7 +1,7 @@
 use super::proxy::McpEndpoint;
 use super::tokens::{GrantRequest, McpCaller, TokenScope};
 use super::{McpProxy, McpTokens};
-use crate::agent::{
+use ottam_agent::{
     AdapterStatus, AgentDefinition, AgentId, HarnessAdapter, HarnessError, HarnessErrorKind,
     HarnessFuture, HarnessPrompt, HarnessSessionId, HarnessSessionState, HarnessSessionSummary,
     HarnessStopReason, HarnessUpdateReceiver, HarnessUpdateSender, SessionConfigRequest,
@@ -1123,21 +1123,21 @@ mod runtime {
             .await
             .expect("acquires");
         let adapter = super::SessionsAdapter::new();
-        let erased: Arc<dyn crate::agent::HarnessAdapter> = adapter.clone();
+        let erased: Arc<dyn ottam_agent::HarnessAdapter> = adapter.clone();
         let tokens = crate::mcp::McpTokens::default();
         let grant = tokens.mint(
             &erased,
             crate::mcp::tokens::GrantRequest {
                 workspace_id: workspace.id.clone(),
                 conversation_id: ottam_protocol::ConversationID("chat".into()),
-                agent_id: crate::agent::AgentId::new("agent"),
+                agent_id: ottam_agent::AgentId::new("agent"),
                 scope: crate::mcp::tokens::TokenScope::Session,
                 leases: vec![(server.clone(), lease)],
                 unleased: Vec::new(),
             },
         );
-        adapter.set_session("s1", crate::agent::HarnessSessionState::Active);
-        grant.bind(crate::agent::HarnessSessionId::new("s1"));
+        adapter.set_session("s1", ottam_agent::HarnessSessionState::Active);
+        grant.bind(ottam_agent::HarnessSessionId::new("s1"));
         harness
             .until_status(&server, McpServerStatus::Running)
             .await;
@@ -1149,7 +1149,7 @@ mod runtime {
             "a live session keeps its servers"
         );
 
-        adapter.set_session("s1", crate::agent::HarnessSessionState::Dead);
+        adapter.set_session("s1", ottam_agent::HarnessSessionState::Dead);
         tokens.sweep();
         harness
             .until_status(&server, McpServerStatus::NotStarted)
@@ -1164,7 +1164,7 @@ mod runtime {
         let second = harness.add(local("second", &[])).await;
         let (alpha, beta) = (harness.workspace("alpha"), harness.workspace("beta"));
         let adapter = super::SessionsAdapter::new();
-        let erased: Arc<dyn crate::agent::HarnessAdapter> = adapter.clone();
+        let erased: Arc<dyn ottam_agent::HarnessAdapter> = adapter.clone();
         let tokens = crate::mcp::McpTokens::default();
         let mint = |server: &McpServerID, workspace: &McpWorkspace, lease, chat: &str| {
             tokens.mint(
@@ -1172,7 +1172,7 @@ mod runtime {
                 crate::mcp::tokens::GrantRequest {
                     workspace_id: workspace.id.clone(),
                     conversation_id: ottam_protocol::ConversationID(chat.into()),
-                    agent_id: crate::agent::AgentId::new("agent"),
+                    agent_id: ottam_agent::AgentId::new("agent"),
                     scope: crate::mcp::tokens::TokenScope::Directory(PathBuf::from("/work/app")),
                     leases: vec![(server.clone(), lease)],
                     unleased: Vec::new(),
@@ -1180,8 +1180,8 @@ mod runtime {
             )
         };
         let lease = harness.runtime.acquire(&first, &alpha).await.unwrap();
-        adapter.set_session("s1", crate::agent::HarnessSessionState::Active);
-        mint(&first, &alpha, lease, "chat-a").bind(crate::agent::HarnessSessionId::new("s1"));
+        adapter.set_session("s1", ottam_agent::HarnessSessionState::Active);
+        mint(&first, &alpha, lease, "chat-a").bind(ottam_agent::HarnessSessionId::new("s1"));
 
         // A session that never opened gives back what it was leased.
         let lease = harness.runtime.acquire(&second, &beta).await.unwrap();
@@ -1195,14 +1195,14 @@ mod runtime {
             .await;
 
         let lease = harness.runtime.acquire(&second, &beta).await.unwrap();
-        adapter.set_session("s2", crate::agent::HarnessSessionState::Active);
-        mint(&second, &beta, lease, "chat-b").bind(crate::agent::HarnessSessionId::new("s2"));
+        adapter.set_session("s2", ottam_agent::HarnessSessionState::Active);
+        mint(&second, &beta, lease, "chat-b").bind(ottam_agent::HarnessSessionId::new("s2"));
         harness
             .until_status(&second, McpServerStatus::Running)
             .await;
 
         // The token outlives one workspace's session, but not its leases.
-        adapter.set_session("s2", crate::agent::HarnessSessionState::Dead);
+        adapter.set_session("s2", ottam_agent::HarnessSessionState::Dead);
         tokens.sweep();
         harness
             .until_status(&second, McpServerStatus::NotStarted)
@@ -1213,7 +1213,7 @@ mod runtime {
             "the other workspace's session keeps its servers"
         );
 
-        adapter.set_session("s1", crate::agent::HarnessSessionState::Dead);
+        adapter.set_session("s1", ottam_agent::HarnessSessionState::Dead);
         tokens.sweep();
         harness
             .until_status(&first, McpServerStatus::NotStarted)
@@ -1439,7 +1439,7 @@ mod runtime {
 /// Agents on proxy paths backed by the fixture server.
 mod proxied {
     use super::SessionsAdapter;
-    use crate::agent::{
+    use ottam_agent::{
         AgentDefinition, AgentId, AgentInstance, HarnessAdapter, HarnessId,
         HarnessPermissionBroker, HarnessPermissionFuture, HarnessPermissionOutcome,
         HarnessPermissionRequest, HarnessQuestionFuture, HarnessQuestionOutcome,
@@ -1709,7 +1709,7 @@ mod proxied {
                 .await
                 .expect("entries");
             // Bound, the token lives as long as the adapter's session.
-            grant.bind(crate::agent::HarnessSessionId::new(session));
+            grant.bind(ottam_agent::HarnessSessionId::new(session));
             let entry = entries
                 .iter()
                 .find(|entry| entry.name == server)
@@ -1954,7 +1954,7 @@ mod proxied {
         let caller = crate::mcp::McpCaller {
             workspace_id: ottam_protocol::WorkspaceID("alpha".into()),
             conversation_id: ottam_protocol::ConversationID("child".into()),
-            agent_id: crate::agent::AgentId("opencode".into()),
+            agent_id: ottam_agent::AgentId("opencode".into()),
             generation: 1,
             session_id: None,
             shared: true,

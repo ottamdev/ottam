@@ -135,7 +135,7 @@ impl super::super::ChatService {
                         .agent_id
                         .ok_or_else(|| "Original agent identifier is unavailable".to_owned())?;
                     if registry
-                        .definition(&crate::agent::AgentId(agent.clone()))
+                        .definition(&ottam_agent::AgentId(agent.clone()))
                         .is_err()
                     {
                         return Err("This agent was removed".into());
