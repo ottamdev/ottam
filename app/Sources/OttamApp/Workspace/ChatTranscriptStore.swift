@@ -9,7 +9,9 @@ final class ChatTranscriptStore {
     private(set) var conversationID: ConversationID?
     @ObservationIgnored private var visibleBodyIDs: Set<String> = []
     private(set) var coreInstanceID: CoreInstanceID?
-    private(set) var sequence: UInt64 = 0
+    /// Not observed: it changes with every delta, and a view tracking it
+    /// would redraw per delta instead of per display tick.
+    @ObservationIgnored private(set) var sequence: UInt64 = 0
     private(set) var captureProblems: [ConversationRunID: String] = [:]
     private(set) var captureGaps: [ConversationRunID: [TranscriptCoverage]] = [:]
     private(set) var sessionStates: [ConversationRunID: ConversationSessionState] = [:]
@@ -193,8 +195,12 @@ final class ChatTranscriptStore {
         let captureChanged = delta.sequence >= sequence && mergeCapture(delta.capture)
         let sessionsChanged = delta.sequence >= sequence && mergeSessions(delta.sessionStates, sequence: delta.sequence)
         let current = delta.sequence >= sequence
-        let backgroundChanged = current && mergeCounts(delta.backgroundTasks.map { ($0.runID, $0.live) }, into: &backgroundTasks)
-        let subagentsChanged = current && mergeCounts(delta.subagentThreads.map { ($0.runID, $0.live) }, into: &subagentThreads)
+        let background = current ? Self.counts(backgroundTasks, revisedBy: delta.backgroundTasks.map { ($0.runID, $0.live) }) : nil
+        if let background { backgroundTasks = background }
+        let subagents = current ? Self.counts(subagentThreads, revisedBy: delta.subagentThreads.map { ($0.runID, $0.live) }) : nil
+        if let subagents { subagentThreads = subagents }
+        let backgroundChanged = background != nil
+        let subagentsChanged = subagents != nil
         let tasksChanged = backgroundChanged || subagentsChanged
         // A thread's store hears every row's text; only its own counts.
         let appends = threadScope == nil ? delta.bodyAppends : delta.bodyAppends.filter { items[$0.itemID] != nil }
@@ -241,17 +247,15 @@ final class ChatTranscriptStore {
         return changed
     }
 
-    /// A delta names only the runs whose count changed, zero included.
-    private func mergeCounts(_ counts: [(ConversationRunID, Int)], into store: inout [ConversationRunID: Int]) -> Bool {
-        var didChange = false
-        for (runID, count) in counts {
-            let live = count > 0 ? count : nil
-            if store[runID] != live {
-                store[runID] = live
-                didChange = true
-            }
-        }
-        return didChange
+    /// A delta names only the runs whose count changed, zero included. Nil
+    /// when nothing changes, so the caller writes the observed property only
+    /// then: passing it `inout` notifies its observers on every delta.
+    private static func counts(
+        _ current: [ConversationRunID: Int], revisedBy counts: [(ConversationRunID, Int)]
+    ) -> [ConversationRunID: Int]? {
+        var revised = current
+        for (runID, count) in counts { revised[runID] = count > 0 ? count : nil }
+        return revised == current ? nil : revised
     }
 
     func endSessionActivity(_ runID: ConversationRunID) {
@@ -293,7 +297,7 @@ final class ChatTranscriptStore {
             reset()
             conversationID = selected
         }
-        coreInstanceID = instance
+        if coreInstanceID != instance { coreInstanceID = instance }
     }
 
     /// Rescan every position page after a sequence gap. Concurrent requests

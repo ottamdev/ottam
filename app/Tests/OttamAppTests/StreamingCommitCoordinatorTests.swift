@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import OttamInstrumentation
 import OttamBackendClient
 import Testing
@@ -167,6 +168,61 @@ struct StreamingCommitCoordinatorTests {
             #expect(coordinator.view === view)
             #expect(coordinator.structuralRate == 15)
             coordinator.invalidate()
+        }
+    }
+
+    @Test("a streaming-text delta notifies no observer until the display drain")
+    func textDeltaLeavesObserversAlone() throws {
+        try windowed { window, view in
+            let screen = try #require(NSScreen.screens.first)
+            window.setFrameOrigin(screen.frame.origin)
+            let store = ChatTranscriptStore()
+            let conversation = TranscriptFixture.conversationID
+            let run = ConversationRunID("run-1")
+            store.merge(.init(coreInstanceID: .init("core"), sequence: 1,
+                items: [TranscriptFixture.item("text", body: "A")],
+                backgroundTasks: [.init(runID: run, live: 1)]), conversationID: conversation)
+            store.streamCommits.startIfNeeded(on: view)
+            _ = try #require(store.streamCommits.displayLink)
+            defer { store.streamCommits.invalidate() }
+            store.publishLiveText = { true }
+
+            // Everything a view can track. A property left out here can bring
+            // back a redraw per delta.
+            let observed: [(String, () -> Void)] = [
+                ("conversationID", { _ = store.conversationID }),
+                ("coreInstanceID", { _ = store.coreInstanceID }),
+                ("captureProblems", { _ = store.captureProblems }),
+                ("captureGaps", { _ = store.captureGaps }),
+                ("sessionStates", { _ = store.sessionStates }),
+                ("backgroundTasks", { _ = store.backgroundTasks }),
+                ("subagentThreads", { _ = store.subagentThreads }),
+                ("items", { _ = store.items }),
+                ("bodies", { _ = store.bodies }),
+                ("bodyErrors", { _ = store.bodyErrors }),
+                ("nextCursor", { _ = store.nextCursor }),
+                ("threadScope", { _ = store.threadScope }),
+            ]
+            final class Notified: @unchecked Sendable { var names: [String] = [] }
+            let notified = Notified()
+            for (name, read) in observed {
+                withObservationTracking(read) { notified.names.append(name) }
+            }
+
+            _ = store.merge(ConversationTranscriptDeltaParams(workspaceID: .init("workspace"),
+                conversationID: conversation, coreInstanceID: .init("core"), sequence: 2,
+                items: [TranscriptFixture.item("text", revision: 2, body: "AB")], bodyAppends: []))
+            #expect(notified.names == [])
+            store.streamCommits.drainStructural?()
+            #expect(notified.names == [], "the mounted transcript took the text; no view redraws for it")
+            #expect(store.bodies["text"] == "AB")
+
+            // A count that really changes still reaches observers at once.
+            _ = store.merge(ConversationTranscriptDeltaParams(workspaceID: .init("workspace"),
+                conversationID: conversation, coreInstanceID: .init("core"), sequence: 3,
+                items: [], bodyAppends: [], backgroundTasks: [.init(runID: run, live: 0)]))
+            #expect(notified.names.contains("backgroundTasks"))
+            #expect(store.backgroundTasks.isEmpty)
         }
     }
 
