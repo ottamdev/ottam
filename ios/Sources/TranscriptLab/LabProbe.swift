@@ -61,7 +61,8 @@ final class LabProbe {
             "cpuPercent": 100 * cpu / seconds,
             "frameHz": typical > 0 ? 1 / typical : 0,
             "hitchMsPerSecond": 1_000 * late.reduce(0, +) / seconds,
-            "missedFrames": Double(late.count),
+            // One long gap can miss several.
+            "missedFrames": typical > 0 ? late.reduce(0) { $0 + ($1 / typical).rounded() } : 0,
             "worstFrameMs": 1_000 * (gaps.max() ?? 0),
             "turnP50Ms": percentile(0.5),
             "turnP95Ms": percentile(0.95),

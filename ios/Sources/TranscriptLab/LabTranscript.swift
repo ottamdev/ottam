@@ -77,7 +77,13 @@ final class LabTranscript {
     @ObservationIgnored private(set) var prepended = 0
 
     func prepend(_ rows: [LabRowData]) async {
-        let added = await Self.measured(rows, metrics)
+        var used: LabNativeMetrics
+        var added: [LabBlock]
+        // Again if the phone was turned, or the text size changed, meanwhile.
+        repeat {
+            used = metrics
+            added = await Self.measured(rows, used)
+        } while used != metrics
         blocks.insert(contentsOf: added, at: 0)
         prepended += rows.count
         onChange?(.prepend(rows.count))
@@ -215,9 +221,24 @@ final class LabStreamer {
         self.link = link
     }
 
-    func finish() async {
+    /// Waits for the last token. Cancelling stops the stream and throws.
+    func finish() async throws {
+        await withTaskCancellationHandler {
+            guard link != nil else { return }
+            await withCheckedContinuation { finished = $0 }
+        } onCancel: {
+            Task { @MainActor in stop() }
+        }
+        try Task.checkCancellation()
+    }
+
+    func stop() {
         guard link != nil else { return }
-        await withCheckedContinuation { finished = $0 }
+        link?.invalidate()
+        link = nil
+        transcript.isRunning = false
+        finished?.resume()
+        finished = nil
     }
 
     private func show(_ parsed: LabBackgroundParser.Result) {
@@ -248,11 +269,7 @@ final class LabStreamer {
             parser.submit(tokens[delivered..<due].joined())
             delivered = due
         } else if delivered == tokens.count {
-            link?.invalidate()
-            link = nil
-            transcript.isRunning = false
-            finished?.resume()
-            finished = nil
+            stop()
         }
     }
 }

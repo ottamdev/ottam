@@ -182,11 +182,13 @@ class SelectionCase: XCTestCase {
     /// Drags the end handle and says what is selected then.
     @MainActor
     func dragEnd(to y: Double, holding seconds: Double = 0) -> String {
-        guard let to = selection?.to else { return "" }
-        point(to.x, to.y + 8).press(
-            forDuration: 0.1, thenDragTo: point(330, y), withVelocity: .default, thenHoldForDuration: seconds
-        )
-        return selection?.text ?? ""
+        if let to = selection?.to {
+            point(to.x, to.y + 8).press(
+                forDuration: 0.1, thenDragTo: point(330, y), withVelocity: .default, thenHoldForDuration: seconds
+            )
+        }
+        XCTAssertFalse(selected.isEmpty, "nothing is selected after dragging the handle")
+        return selected
     }
 
     @MainActor var selected: String { selection?.text ?? "" }
@@ -276,6 +278,21 @@ final class SelectionWhileStreamingTests: SelectionCase {
         sleep(1)
         shoot("4 back again")
         XCTAssertEqual(selected, text)
+    }
+
+    /// A link that closes drops its brackets and address, which moves the words.
+    @MainActor func testLinkCloses() {
+        // The reply is there up to "Quoted: see [the anchor". The rest is slow.
+        open(["-lab-head", "1250", "-lab-speed", "1.5"])
+        let link = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'see [the anchor'")).firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5), "no unfinished link on screen")
+        point(185, link.frame.midY).press(forDuration: 0.8)
+        XCTAssertEqual(selected, "anchor")
+        shoot("1 link is open")
+        let closed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'see the anchor for'")).firstMatch
+        XCTAssertTrue(closed.waitForExistence(timeout: 30), "the link did not close")
+        shoot("2 link has closed")
+        XCTAssertEqual(selected, "anchor")
     }
 
     /// Holding a handle at the bottom edge scrolls and keeps selecting.

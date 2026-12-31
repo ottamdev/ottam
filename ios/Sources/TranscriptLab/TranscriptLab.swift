@@ -74,6 +74,8 @@ struct LabRunView: View {
                 }
             }
         }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .task { await runner.run() }
     }
 }

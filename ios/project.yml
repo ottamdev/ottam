@@ -178,6 +178,8 @@ schemes:
         OttamLabUITests: [test]
     run:
       config: Profile
+    profile:
+      config: Profile
     test:
       config: Profile
       targets:

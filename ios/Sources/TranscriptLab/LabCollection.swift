@@ -162,6 +162,7 @@ final class LabCollectionCoordinator: NSObject, UICollectionViewDataSource, UICo
         guard metrics != transcript.metrics else { return }
         // Rows that change from here on are laid out for the new metrics.
         transcript.metrics = metrics
+        arriving = [:]
         let blocks = transcript.blocks
         let versions = blocks.map(\.version)
         Task {

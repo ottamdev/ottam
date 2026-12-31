@@ -110,6 +110,28 @@ struct LabSelectionDocument {
         return part.map { Place(id: $0.block.id, offset: min(offset - $0.start, $0.text.length)) }
     }
 
+    /// Where the characters `range` covered in `old` are now, or nil if none are
+    /// left. Text that arrives can also change what came before it: a link that
+    /// closes drops its brackets and address.
+    func range(of range: NSRange, in old: LabSelectionDocument) -> NSRange? {
+        func offset(_ place: Place?) -> Int? {
+            guard let place, let before = old.parts.first(where: { $0.block.id == place.id }),
+                  let now = parts.first(where: { $0.block.id == place.id }), now.kind != .skipped else { return nil }
+            return now.start + Self.moved(place.offset, from: before.text, to: now.text)
+        }
+        guard let from = offset(old.place(at: range.location)), let to = offset(old.place(at: NSMaxRange(range))), from < to
+        else { return nil }
+        return NSRange(location: from, length: to - from)
+    }
+
+    /// Text grows at its end, and markup that closes only takes characters away,
+    /// so an offset is now how many of the characters before it are left.
+    private static func moved(_ offset: Int, from old: NSString, to new: NSString) -> Int {
+        var left = 0
+        for index in 0..<offset where left < new.length && old.character(at: index) == new.character(at: left) { left += 1 }
+        return left
+    }
+
     /// What copying gives: blocks a blank line apart, list items on their own
     /// lines with their markers. Words inside one item come without its marker.
     func copied(_ range: NSRange) -> String {
@@ -268,12 +290,20 @@ final class LabSelectionView: UIView {
     /// The transcript changed. The selection keeps its words, wherever they are now.
     func update() {
         guard let old = document, let first = old.parts.first else { return }
+        let before = range
         let blocks = transcript.blocks
         let row = blocks.indices.contains(old.firstRow) && blocks[old.firstRow] === first.block
             ? old.firstRow : blocks.firstIndex { $0 === first.block }
         document = row.flatMap { LabSelectionDocument(around: $0, in: blocks, reusing: old) }
         // An end that turned into a card, or was taken back, leaves nothing to hold.
-        if range == nil { clear() }
+        guard let document, let before, let now = document.range(of: before, in: old) else { return clear() }
+        switch drag {
+        case .words(let word): drag = .words(document.range(of: word, in: old) ?? now)
+        case .handle(let fixed, let grab):
+            drag = .handle(fixed: fixed == before.location ? now.location : NSMaxRange(now), grab: grab)
+        case nil: break
+        }
+        if now != range { select(now) }
     }
 
     /// Rows moved, or the selection did.
