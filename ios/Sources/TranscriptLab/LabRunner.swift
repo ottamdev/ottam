@@ -169,6 +169,11 @@ final class LabRunner {
         Self.window?.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
     }
 
+    /// The whole window has the larger text, so closing the lab takes it back.
+    func useSystemText() {
+        Self.window?.traitOverrides.remove(UITraitPreferredContentSizeCategory.self)
+    }
+
     // MARK: - Speed and memory
 
     private func measure(

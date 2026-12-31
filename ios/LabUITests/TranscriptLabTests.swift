@@ -367,6 +367,33 @@ final class CardReuseTests: SelectionCase {
     }
 }
 
+/// What the lab changes outside its own screen goes back when it closes.
+final class ClosingTests: XCTestCase {
+    @MainActor func testTextSizeGoesBack() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let activity = app.navigationBars["Activity"]
+        let row = app.cells.firstMatch
+        XCTAssertTrue(activity.waitForExistence(timeout: 15))
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let height = row.frame.height
+
+        app.buttons["Transcript Lab"].tap()
+        app.buttons["Stream a reply"].tap()
+        let largest = app.buttons["Largest"]
+        XCTAssertTrue(largest.waitForExistence(timeout: 15))
+        largest.tap()
+        sleep(1)
+        for _ in 0..<2 where !activity.exists {
+            app.navigationBars.buttons.firstMatch.tap()
+            sleep(1)
+        }
+        XCTAssertTrue(activity.exists, "did not get back to Activity")
+        XCTAssertEqual(row.frame.height, height, accuracy: 1, "Activity kept the lab's text size")
+    }
+}
+
 // One class each, so Xcode runs them side by side on cloned simulators.
 final class ReadingTests: ReadingCase {
     @MainActor func testWhileStreaming() { read() }
