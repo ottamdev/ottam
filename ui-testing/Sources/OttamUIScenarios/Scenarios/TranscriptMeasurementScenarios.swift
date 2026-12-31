@@ -273,7 +273,13 @@ public extension UIScenarioDefinition {
 private let measurementLaunch = ScenarioLaunchConfiguration(
     validationProfile: "focused",
     routes: "chat",
-    environment: ["OTTAM_UI_TEST_APPEARANCE": "light"],
+    // The app is launched with a fixed environment, so the commit-rate
+    // experiment has to be handed on. 30 is the app's own rate.
+    environment: [
+        "OTTAM_UI_TEST_APPEARANCE": "light",
+        "OTTAM_DEBUG_STREAMING_TEXT_FPS":
+            ProcessInfo.processInfo.environment["OTTAM_DEBUG_STREAMING_TEXT_FPS"] ?? "30",
+    ],
     fixtures: ["deterministic Rust ACP adapter"],
     fixtureRequirements: [.testACP]
 )

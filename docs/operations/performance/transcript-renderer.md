@@ -206,7 +206,8 @@ pinned or detached scroll states. Knobs:
 `OTTAM_UI_TEST_STREAM_{CHUNK_BYTES,DELAY_MS,SAMPLE_SECONDS,DETACH_VIEWPORTS}`.
 The commit rate is fixed at 30 Hz (`StreamingCommitLifecycleView`); a Debug
 build's `OTTAM_DEBUG_STREAMING_TEXT_FPS` overrides it for experiments only,
-never for a gate.
+never for a gate. The measurement scenarios hand the variable on to the app
+they launch.
 
 ### 4.1 Scroll state is set by a probe, not a gesture
 
