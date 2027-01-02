@@ -9,12 +9,22 @@ options:
     iOS: "26.0"
   xcodeVersion: "27.0"
 
+# Profile is Release with DEBUG defined: optimized, but with the development
+# screens a measurement drives. The Mac app's profile build does the same.
+configs:
+  Debug: debug
+  Profile: release
+  Release: release
+
 settings:
   base:
     CLANG_ENABLE_MODULES: true
     SWIFT_APPROACHABLE_CONCURRENCY: true
     SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
     SWIFT_VERSION: "6.0"
+  configs:
+    Profile:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
 
 packages:
   OttamShared:
@@ -26,6 +36,7 @@ targets:
     platform: iOS
     configFiles:
       Debug: Configuration/Signing.xcconfig
+      Profile: Configuration/Signing.xcconfig
       Release: Configuration/Signing.xcconfig
     sources:
       - Sources
@@ -54,6 +65,14 @@ targets:
         product: OttamBackendClient
       - package: OttamShared
         product: OttamWorkspaceLogic
+      # The transcript lab, which only Debug and Profile compile. They link these
+      # by flag, so that Release does not carry them.
+      - target: OttamTranscriptFixtures
+        link: false
+      - target: OttamMarkdownParser
+        link: false
+      - target: OttamInstrumentation
+        link: false
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: Ottam
@@ -74,10 +93,74 @@ targets:
         # replace it.
         Debug:
           INFOPLIST_KEY_CFBundleDisplayName: Ottam Dev
+          OTHER_LDFLAGS: &labLibraries
+            - $(inherited)
+            - -lOttamTranscriptFixtures
+            - -lOttamMarkdownParser
+            - -lOttamInstrumentation
+          PRODUCT_BUNDLE_IDENTIFIER: $(OTTAM_IOS_BUNDLE_ID).debug
+        Profile:
+          INFOPLIST_FILE: Configuration/Profile-Info.plist
+          OTHER_LDFLAGS: *labLibraries
+          INFOPLIST_KEY_CFBundleDisplayName: Ottam Dev
           PRODUCT_BUNDLE_IDENTIFIER: $(OTTAM_IOS_BUNDLE_ID).debug
         Release:
           INFOPLIST_KEY_CFBundleDisplayName: Ottam
           PRODUCT_BUNDLE_IDENTIFIER: $(OTTAM_IOS_BUNDLE_ID)
+
+  # Mac sources the transcript lab needs, compiled where they are: ios/ cannot
+  # depend on app/Package.swift, which brings Sparkle and Ghostty. Each keeps
+  # its package's Swift 5 mode and isolation.
+  OttamTranscriptFixtures:
+    templates: [MacSource]
+    sources:
+      - path: ../app/Sources/OttamTranscriptFixtures
+        group: Mac Sources
+
+  OttamInstrumentation:
+    templates: [MacSource]
+    sources:
+      - path: ../app/Sources/OttamInstrumentation
+        group: Mac Sources
+
+  OttamMarkdownParser:
+    templates: [MacSource]
+    sources:
+      - path: ../app/Sources/OttamMarkdownEngine/MarkdownBlockTree.swift
+        group: Mac Sources
+    dependencies:
+      - target: OttamInstrumentation
+
+  # Real touches: swipes, long presses and screenshots of the lab.
+  OttamLabUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    configFiles:
+      Debug: Configuration/Signing.xcconfig
+      Profile: Configuration/Signing.xcconfig
+      Release: Configuration/Signing.xcconfig
+    sources:
+      - LabUITests
+    dependencies:
+      - target: Ottam
+    settings:
+      base:
+        CODE_SIGN_IDENTITY: Apple Development
+        GENERATE_INFOPLIST_FILE: true
+        PRODUCT_BUNDLE_IDENTIFIER: $(OTTAM_IOS_BUNDLE_ID).lab-ui-tests
+        # XCTestCase is not on the main actor.
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TARGETED_DEVICE_FAMILY: "1"
+
+targetTemplates:
+  MacSource:
+    type: library.static
+    platform: iOS
+    settings:
+      base:
+        SWIFT_APPROACHABLE_CONCURRENCY: false
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        SWIFT_VERSION: "5.0"
 
 schemes:
   Ottam:
@@ -88,3 +171,16 @@ schemes:
       config: Debug
     archive:
       config: Release
+  OttamLab:
+    build:
+      targets:
+        Ottam: all
+        OttamLabUITests: [test]
+    run:
+      config: Profile
+    profile:
+      config: Profile
+    test:
+      config: Profile
+      targets:
+        - OttamLabUITests

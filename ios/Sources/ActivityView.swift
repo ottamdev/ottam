@@ -15,6 +15,11 @@ struct ActivityView: View {
         }
         .navigationTitle("Activity")
         .navigationSubtitle("Sample data")
+        #if DEBUG
+        .toolbar {
+            NavigationLink("Transcript Lab") { TranscriptLab() }
+        }
+        #endif
     }
 
     @ViewBuilder
