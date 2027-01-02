@@ -14,6 +14,10 @@
 //! the wake-up limit, is never a method of [`Orchestrator`], which agents'
 //! calls reach.
 
+mod session_tools;
+
+pub use session_tools::{GrantedTools, PendingGrant, SessionGrant, SessionTools};
+
 use futures::future::BoxFuture;
 use ottam_agent::{AgentId, HarnessSessionId};
 use ottam_protocol::{ConversationID, ConversationRunSummary, WorkspaceID};

@@ -14,6 +14,7 @@
 //! away apply directly: no update depends on their order.
 
 use super::conversation_runner::ConversationRunContext;
+use super::ports::{native_subagent_id, native_thread_id, Limits};
 use super::task_index::{is_lifecycle, KeyView, LostTask, Route, TaskIndex, TaskOwner};
 use ottam_agent::{AgentId, HarnessSessionId};
 use ottam_agent::diagnostics::{is_log_point, BoundedCounts};
@@ -27,19 +28,8 @@ use tokio::sync::watch;
 
 pub(super) type SessionKey = (String, String);
 
-/// How long a session stays armed after its last background-task event, so
-/// the agent's answer to a finished task still opens a follow-up (rule 5).
-#[cfg(not(test))]
-const ARMED_GRACE: Duration = Duration::from_secs(60);
-#[cfg(test)]
-const ARMED_GRACE: Duration = Duration::from_secs(5);
-
 /// Bounds on what a follow-up holds while another run of its conversation is
-/// active (rule 6). Consecutive chunks of one message merge before counting.
-#[cfg(not(test))]
-const FOLLOW_UP_FRAMES: usize = 512;
-#[cfg(test)]
-const FOLLOW_UP_FRAMES: usize = 8;
+/// active (rule 6), beside [`Limits::follow_up_frames`].
 const FOLLOW_UP_BYTES: usize = 4 * 1024 * 1024;
 const FOLLOW_UP_AGE: Duration = Duration::from_secs(10 * 60);
 
@@ -322,10 +312,11 @@ struct PendingFollowUp {
     /// Permission requests waiting for the run. Dropped when it claims the
     /// key or fails; signalled when a user run claims the key first.
     waiters: watch::Sender<()>,
+    max_frames: usize,
 }
 
 impl PendingFollowUp {
-    fn new(generation: u64, continues: Arc<TaskOwner>) -> Self {
+    fn new(generation: u64, continues: Arc<TaskOwner>, max_frames: usize) -> Self {
         Self {
             generation,
             continues,
@@ -335,6 +326,7 @@ impl PendingFollowUp {
             overflowed: false,
             blocked: false,
             waiters: watch::channel(()).0,
+            max_frames,
         }
     }
 
@@ -371,7 +363,7 @@ impl PendingFollowUp {
             }
             (_, update) => update,
         };
-        if self.frames.len() >= FOLLOW_UP_FRAMES {
+        if self.frames.len() >= self.max_frames {
             self.overflowed = true;
             return Err(Box::new(update));
         }
@@ -481,8 +473,8 @@ pub(super) enum ChildRoute {
     Drop(DropReason),
 }
 
-#[derive(Default)]
 struct Sessions {
+    limits: Limits,
     entries: HashMap<SessionKey, Entry>,
     /// Native subagent sessions, by `(agent, child session)`.
     children: HashMap<SessionKey, Child>,
@@ -495,6 +487,19 @@ struct Sessions {
 }
 
 impl Sessions {
+    fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            entries: HashMap::new(),
+            children: HashMap::new(),
+            child_order: 0,
+            opening: HashMap::new(),
+            tasks: TaskIndex::default(),
+            arming: HashMap::new(),
+            follow_ups: HashMap::new(),
+        }
+    }
+
     /// Whether output on `key`'s released tombstone opens a follow-up: the
     /// output is still the released run's own, and the session has a live
     /// task or had task activity within the grace window (rule 5).
@@ -511,7 +516,7 @@ impl Sessions {
         }
         arming
             .and_then(|arming| arming.last_task_event)
-            .is_some_and(|at| at.elapsed() < ARMED_GRACE)
+            .is_some_and(|at| at.elapsed() < self.limits.armed_grace)
             || self.tasks.has_live(&key.0, &key.1, generation)
             || self.has_live_child(key, generation)
     }
@@ -606,13 +611,20 @@ impl Drop for OpeningSession {
 }
 
 /// Shared by the coordinator, the forwarders, and the permission broker.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct SessionAttribution {
     sessions: Arc<StdMutex<Sessions>>,
     drops: Arc<BoundedCounts>,
 }
 
 impl SessionAttribution {
+    pub(super) fn new(limits: Limits) -> Self {
+        Self {
+            sessions: Arc::new(StdMutex::new(Sessions::new(limits))),
+            drops: Arc::default(),
+        }
+    }
+
     fn sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
         self.sessions
             .lock()
@@ -941,7 +953,7 @@ impl SessionAttribution {
             }
             _ => return ChildSpawn::Drop(DropReason::Unattributed),
         };
-        let thread_id = crate::server::chat::native_thread_id(child);
+        let thread_id = native_thread_id(child);
         let anchor_call = format!("subagent:{child}");
         sessions.child_order += 1;
         let order = sessions.child_order;
@@ -1023,7 +1035,7 @@ impl SessionAttribution {
                     && child.live
                     && !child.replay
                     && child.root == *root
-                    && crate::server::chat::native_subagent_id(session) == subagent
+                    && native_subagent_id(session) == subagent
             })
             .map(|(_, child)| child.thread_id.clone())
     }
@@ -1142,7 +1154,11 @@ impl SessionAttribution {
                     _ => None,
                 };
                 if let Some(continues) = armed {
-                    let mut pending = PendingFollowUp::new(generation, continues.clone());
+                    let mut pending = PendingFollowUp::new(
+                        generation,
+                        continues.clone(),
+                        sessions.limits.follow_up_frames,
+                    );
                     // A first frame too large to hold would open a run with
                     // nothing in it; drop it like any frame past the bound.
                     if let Err(update) = pending.push(update) {
@@ -1203,7 +1219,11 @@ impl SessionAttribution {
                 }
                 if sessions.armed(key, generation, tombstone) {
                     let continues = tombstone.owner.clone();
-                    let pending = PendingFollowUp::new(generation, continues.clone());
+                    let pending = PendingFollowUp::new(
+                        generation,
+                        continues.clone(),
+                        sessions.limits.follow_up_frames,
+                    );
                     let waiter = pending.waiters.subscribe();
                     sessions.follow_ups.insert(key.clone(), pending);
                     return FollowUpJoin::Open(

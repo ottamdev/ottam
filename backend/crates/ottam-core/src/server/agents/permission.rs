@@ -2,21 +2,19 @@ use super::attribution::SessionAttribution;
 use super::conversation_runner::{
     ConversationPermissionControl, ConversationRunContext, FollowUpAttribution,
 };
-use crate::server::attention::{AskGuard, AskInfo, Attention};
+use super::ports::{AskInfo, Attention, Client};
 use ottam_agent::{
     AgentId, HarnessPermissionBroker, HarnessPermissionFuture, HarnessPermissionOutcome,
     HarnessPermissionRequest, HarnessQuestionFuture, HarnessQuestionOutcome,
     HarnessQuestionRequest,
 };
-use crate::server::client_link::{ClientLink, ClientResponse};
 use ottam_protocol::{
-    AgentAskQuestionParams, AgentAskQuestionResult, AgentID, AgentPermissionOption,
+    AgentAskQuestionParams, AgentID, AgentPermissionOption,
     AgentPermissionOptionKind, AgentPermissionOutcome, AgentQuestion, AgentQuestionAnswer,
     AgentQuestionKind, AgentQuestionOutcome, AgentRequestPermissionParams,
-    AgentRequestPermissionResult, AgentSessionID, AttentionReason, ConversationEventKind,
+    AgentSessionID, AttentionReason, ConversationEventKind,
     TranscriptQuestion,
-    TranscriptQuestionAnswer, TranscriptQuestionState, METHOD_AGENT_ASK_QUESTION,
-    METHOD_AGENT_REQUEST_PERMISSION,
+    TranscriptQuestionAnswer, TranscriptQuestionState,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -46,7 +44,7 @@ pub(super) fn plan_markdown(tool_call: &Value) -> Option<&str> {
 
 #[derive(Clone)]
 pub(super) struct ServerPermissionBroker {
-    client_link: ClientLink,
+    client: Arc<dyn Client>,
     client_supports_permissions: Arc<AtomicBool>,
     client_supports_questions: Arc<AtomicBool>,
     next_id: Arc<AtomicU64>,
@@ -57,13 +55,13 @@ pub(super) struct ServerPermissionBroker {
     follow_ups: Arc<OnceLock<Weak<dyn FollowUpAttribution>>>,
     /// Where an ask waiting on the client is shown. Weak: the registry
     /// holding this broker outlives the bridge's shutdown in deferred tasks.
-    attention: Arc<OnceLock<Weak<Attention>>>,
+    attention: Arc<OnceLock<Weak<dyn Attention>>>,
 }
 
 impl ServerPermissionBroker {
-    pub(super) fn new(client_link: ClientLink, attribution: SessionAttribution) -> Self {
+    pub(super) fn new(client: Arc<dyn Client>, attribution: SessionAttribution) -> Self {
         Self {
-            client_link,
+            client,
             client_supports_permissions: Arc::new(AtomicBool::new(false)),
             client_supports_questions: Arc::new(AtomicBool::new(false)),
             next_id: Arc::new(AtomicU64::new(1)),
@@ -79,7 +77,7 @@ impl ServerPermissionBroker {
         let _ = self.follow_ups.set(follow_ups);
     }
 
-    pub(super) fn bind_attention(&self, attention: &Arc<Attention>) {
+    pub(super) fn bind_attention(&self, attention: &Arc<dyn Attention>) {
         let _ = self.attention.set(Arc::downgrade(attention));
     }
 
@@ -90,7 +88,7 @@ impl ServerPermissionBroker {
         context: Option<&ConversationRunContext>,
         reason: AttentionReason,
         detail: Option<String>,
-    ) -> Option<AskGuard> {
+    ) -> Option<Box<dyn Send + Sync>> {
         let context = context?;
         let attention = self.attention.get()?.upgrade()?;
         Some(attention.begin_ask(AskInfo {
@@ -334,25 +332,13 @@ impl HarnessPermissionBroker for ServerPermissionBroker {
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                 );
-                let response = match serde_json::to_value(&params) {
-                    Ok(value) => tokio::select! {
-                        _ = cancel.cancelled() => None,
-                        response = self
-                            .client_link
-                            .request(METHOD_AGENT_REQUEST_PERMISSION, value) => response.ok(),
-                    },
-                    Err(_) => None,
+                let outcome = tokio::select! {
+                    _ = cancel.cancelled() => AgentPermissionOutcome::Cancelled,
+                    outcome = self.client.ask_permission(&params) => outcome,
                 };
                 drop(needs_input);
                 self.remove_pending(&key, pending_id);
-                match response {
-                    Some(ClientResponse::Success { result, .. }) => {
-                        serde_json::from_value::<AgentRequestPermissionResult>(result)
-                            .map(|result| result.outcome)
-                            .unwrap_or(AgentPermissionOutcome::Cancelled)
-                    }
-                    _ => AgentPermissionOutcome::Cancelled,
-                }
+                outcome
             };
             if let Some(context) = conversation_context.as_ref() {
                 let mut payload = serde_json::to_value(&outcome)
@@ -494,10 +480,6 @@ impl ServerPermissionBroker {
             title: request.title,
             questions: request.questions,
         };
-        let Ok(value) = serde_json::to_value(&params) else {
-            self.remove_pending(&key, pending_id);
-            return HarnessQuestionOutcome::Cancelled;
-        };
         // The tool call records the question from the moment it is asked, so
         // a core that stops before an answer leaves it to recovery.
         let request_id = uuid::Uuid::now_v7().to_string();
@@ -530,20 +512,12 @@ impl ServerPermissionBroker {
             AttentionReason::Question,
             Some(params.title.clone()),
         );
-        let response = tokio::select! {
-            _ = cancel.cancelled() => None,
-            response = self.client_link.request(METHOD_AGENT_ASK_QUESTION, value) => response.ok(),
+        let outcome = tokio::select! {
+            _ = cancel.cancelled() => AgentQuestionOutcome::Cancelled,
+            outcome = self.client.ask_question(&params) => outcome,
         };
         drop(needs_input);
         self.remove_pending(&key, pending_id);
-        let outcome = match response {
-            Some(ClientResponse::Success { result, .. }) => {
-                serde_json::from_value::<AgentAskQuestionResult>(result)
-                    .map(|result| result.outcome)
-                    .unwrap_or(AgentQuestionOutcome::Cancelled)
-            }
-            _ => AgentQuestionOutcome::Cancelled,
-        };
         if let Some((context, call)) = recorder {
             let settled = match &outcome {
                 AgentQuestionOutcome::Submitted { answers } => {

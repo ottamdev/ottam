@@ -349,8 +349,8 @@ impl AgentServer {
         ));
         // Delegation reaches any workspace's chats, built as requests build
         // theirs.
-        bridge.install_delegation(agents::DelegationHost {
-            chats: {
+        bridge.install_delegation(
+            {
                 let (database, registry, coordinator, outbound, instance) = (
                     self.database.clone(),
                     bridge.registry(),
@@ -365,13 +365,13 @@ impl AgentServer {
                         .with_transcript_delivery(outbound.clone(), instance.clone())
                 })
             },
-            database: self.database.clone(),
-            worktrees: Some(worktrees::WorktreeHost::new(
+            self.database.clone(),
+            Some(worktrees::WorktreeHost::new(
                 worktree_slots,
                 self.database.clone(),
                 worktree_commands,
             )),
-        });
+        );
         // Like the attach socket, the proxy is optional: without it, sessions
         // are sent no MCP servers.
         let mcp_proxy = match ottam_mcp::McpProxy::start(ottam_mcp::McpTokens::default()).await {

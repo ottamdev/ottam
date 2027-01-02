@@ -1,15 +1,12 @@
 use super::attribution::{AttributionOp, Drained, SessionAttribution};
+use super::ports::Client;
 use super::task_index::{record_lost, TaskOwner};
 use super::wire::map_update;
 use ottam_agent::{
     AdapterLifecycleState, AdapterStatus, AgentId, HarnessAdapter, HarnessSessionId,
     HarnessTurnUsage, HarnessUpdate, HarnessUpdateKind, HarnessUpdateReceiver,
 };
-use crate::server::outbound::OutboundSink;
-use ottam_protocol::{
-    AgentUpdate, ConversationEventDeltaParams, ConversationRunUsage, ConversationRunUsageScope,
-    ProtocolNotification, METHOD_CONVERSATION_EVENT_DELTA,
-};
+use ottam_protocol::{AgentUpdate, ConversationRunUsage, ConversationRunUsageScope};
 use std::collections::HashMap;
 use std::future::Future;
 use std::ops::Range;
@@ -51,7 +48,7 @@ struct Forwarder {
 }
 
 pub(super) struct AgentUpdateForwarders {
-    outbound: OutboundSink,
+    client: Arc<dyn Client>,
     conversation: Weak<dyn ConversationUpdateSink>,
     attribution: SessionAttribution,
     forwarders: Mutex<HashMap<AgentId, Forwarder>>,
@@ -62,12 +59,12 @@ pub(super) struct AgentUpdateForwarders {
 
 impl AgentUpdateForwarders {
     pub(super) fn new(
-        outbound: OutboundSink,
+        client: Arc<dyn Client>,
         conversation: Weak<dyn ConversationUpdateSink>,
         attribution: SessionAttribution,
     ) -> Self {
         Self {
-            outbound,
+            client,
             conversation,
             attribution,
             forwarders: Mutex::new(HashMap::new()),
@@ -123,7 +120,7 @@ impl AgentUpdateForwarders {
         let (fence_tx, mut fence_rx) = mpsc::unbounded_channel::<Fence>();
         let target = ForwardTarget {
             conversation: self.conversation.clone(),
-            outbound: self.outbound.clone(),
+            client: Arc::clone(&self.client),
             attribution: self.attribution.clone(),
             agent_id: agent_id.clone(),
             status: adapter.status(),
@@ -321,7 +318,7 @@ pub(super) struct ForwardSequenceState {
 /// Where one agent's forwarder task delivers.
 struct ForwardTarget {
     conversation: Weak<dyn ConversationUpdateSink>,
-    outbound: OutboundSink,
+    client: Arc<dyn Client>,
     attribution: SessionAttribution,
     agent_id: AgentId,
     /// A restart can reuse the adapter and its update channel, so the
@@ -388,6 +385,7 @@ impl ForwardTarget {
         };
         match owner
             .chat
+            .runs
             .record_turn_usage(
                 &owner.conversation_id,
                 &owner.run_id,
@@ -398,7 +396,7 @@ impl ForwardTarget {
         {
             Ok(deltas) => {
                 for params in deltas {
-                    send_conversation_notification(&self.outbound, params);
+                    self.client.event_delta(params);
                 }
             }
             Err(error) => tracing::warn!(
@@ -499,19 +497,11 @@ pub(super) fn forward_harness_update(
     forwarded
 }
 
-pub(super) fn send_conversation_notification(
-    outbound: &OutboundSink,
-    params: ConversationEventDeltaParams,
-) {
-    let notification = ProtocolNotification::new(METHOD_CONVERSATION_EVENT_DELTA, params);
-    if let Ok(value) = serde_json::to_value(notification) {
-        let _ = outbound.notify(value);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::agents::fakes::NoClient;
+    use crate::server::agents::ports::Limits;
 
     struct NoopConversationSink;
 
@@ -541,9 +531,11 @@ mod tests {
     async fn dropping_forwarders_aborts_tasks_without_retaining_the_conversation_sink() {
         let sink: Arc<dyn ConversationUpdateSink> = Arc::new(NoopConversationSink);
         let weak = Arc::downgrade(&sink);
-        let (outbound, _outbound_rx) = crate::server::outbound::test_sink();
-        let forwarders =
-            AgentUpdateForwarders::new(outbound, weak.clone(), SessionAttribution::default());
+        let forwarders = AgentUpdateForwarders::new(
+            Arc::new(NoClient),
+            weak.clone(),
+            SessionAttribution::new(Limits::TEST),
+        );
         assert_eq!(Arc::strong_count(&sink), 1);
         drop(sink);
         assert!(weak.upgrade().is_none());

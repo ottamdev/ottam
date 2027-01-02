@@ -8,6 +8,9 @@ use ottam_agent::{
     SteeringCapability,
 };
 use crate::server::agents::attribution::{AttributionOp, DropReason, Resolution, RunEnd};
+use crate::server::agents::host::AppClient;
+use crate::server::agents::ports::CloseRecorder;
+use crate::server::client_link::ClientLink;
 use crate::server::agents::conversation_recorder::{
     merge_progress, ConversationRecorder, TOOL_PROGRESS_INTERVAL,
 };
@@ -611,6 +614,10 @@ impl AdapterFactory for FakeFactory {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(Arc::clone(&adapter));
         adapter
+    }
+
+    fn read_extensions(&self, payload: &Value) -> ottam_agent::UpdateExtensions {
+        crate::agent::read_acp_extensions(payload)
     }
 }
 
@@ -1502,7 +1509,14 @@ fn permission_request() -> HarnessPermissionRequest {
 }
 
 fn permission_attribution() -> SessionAttribution {
-    SessionAttribution::default()
+    SessionAttribution::new(Limits::TEST)
+}
+
+/// The app at the other end of `link`, for a test that reads nothing else
+/// Core sends it.
+fn app_client(link: ClientLink) -> Arc<AppClient> {
+    let (outbound, _) = crate::server::outbound::test_sink();
+    AppClient::new(outbound, link)
 }
 
 #[tokio::test]
@@ -1510,7 +1524,7 @@ async fn permission_broker_round_trips_selected_option() {
     let (outbound_tx, mut outbound_rx) = crate::server::outbound::test_sink();
     let client_link = ClientLink::new(outbound_tx.clone());
     let pending = client_link.pending_requests();
-    let broker = ServerPermissionBroker::new(client_link, permission_attribution());
+    let broker = ServerPermissionBroker::new(app_client(client_link), permission_attribution());
     broker.set_supported(true);
     let task_broker = broker.clone();
     let task =
@@ -1536,7 +1550,7 @@ async fn permission_broker_round_trips_selected_option() {
 async fn permission_broker_cancels_pending_session_request() {
     let (outbound_tx, mut outbound_rx) = crate::server::outbound::test_sink();
     let client_link = ClientLink::new(outbound_tx.clone());
-    let broker = ServerPermissionBroker::new(client_link, permission_attribution());
+    let broker = ServerPermissionBroker::new(app_client(client_link), permission_attribution());
     broker.set_supported(true);
     let task_broker = broker.clone();
     let task =
@@ -1553,10 +1567,7 @@ async fn permission_broker_cancels_pending_session_request() {
 #[tokio::test]
 async fn permission_broker_cancels_when_client_does_not_advertise_support() {
     let (outbound_tx, mut outbound_rx) = crate::server::outbound::test_sink();
-    let broker = ServerPermissionBroker::new(
-        ClientLink::new(outbound_tx.clone()),
-        permission_attribution(),
-    );
+    let broker = ServerPermissionBroker::new(app_client(ClientLink::new(outbound_tx.clone())), permission_attribution());
     assert_eq!(
         broker.request_permission(permission_request()).await,
         HarnessPermissionOutcome::Cancelled
@@ -1568,10 +1579,7 @@ async fn permission_broker_cancels_when_client_does_not_advertise_support() {
 #[tokio::test]
 async fn permission_broker_waits_for_the_user_without_timeout() {
     let (outbound_tx, mut outbound_rx) = crate::server::outbound::test_sink();
-    let broker = ServerPermissionBroker::new(
-        ClientLink::new(outbound_tx.clone()),
-        permission_attribution(),
-    );
+    let broker = ServerPermissionBroker::new(app_client(ClientLink::new(outbound_tx.clone())), permission_attribution());
     broker.set_supported(true);
     let task_broker = broker.clone();
     let task =
@@ -1593,7 +1601,7 @@ async fn permission_broker_sends_a_plan_with_its_request() {
     let (outbound_tx, mut outbound_rx) = crate::server::outbound::test_sink();
     let client_link = ClientLink::new(outbound_tx.clone());
     let pending = client_link.pending_requests();
-    let broker = ServerPermissionBroker::new(client_link, permission_attribution());
+    let broker = ServerPermissionBroker::new(app_client(client_link), permission_attribution());
     broker.set_supported(true);
     let mut request = permission_request();
     request.tool_call = json!({
@@ -1625,7 +1633,7 @@ async fn permission_broker_sends_a_plan_with_its_request() {
 async fn a_withdrawn_plan_is_cancelled_in_the_client() {
     let (outbound_tx, mut outbound_rx) = crate::server::outbound::test_sink();
     let broker =
-        ServerPermissionBroker::new(ClientLink::new(outbound_tx), permission_attribution());
+        ServerPermissionBroker::new(app_client(ClientLink::new(outbound_tx)), permission_attribution());
     broker.set_supported(true);
     let withdrawn = tokio_util::sync::CancellationToken::new();
     let mut request = permission_request();
@@ -1687,7 +1695,7 @@ async fn always_allow_fixture(
         .expect("set always allow");
     let (outbound_tx, outbound_rx) = crate::server::outbound::test_sink();
     let broker =
-        ServerPermissionBroker::new(ClientLink::new(outbound_tx), fixture.attribution.clone());
+        ServerPermissionBroker::new(app_client(ClientLink::new(outbound_tx)), fixture.attribution.clone());
     broker.set_supported(client_supported);
     (fixture, broker, outbound_rx)
 }
@@ -1866,7 +1874,7 @@ fn question_broker() -> (
     let (outbound_tx, outbound_rx) = crate::server::outbound::test_sink();
     let client_link = ClientLink::new(outbound_tx);
     let pending = client_link.pending_requests();
-    let broker = ServerPermissionBroker::new(client_link, permission_attribution());
+    let broker = ServerPermissionBroker::new(app_client(client_link), permission_attribution());
     broker.set_questions_supported(true);
     (broker, pending, outbound_rx)
 }
@@ -1971,7 +1979,7 @@ async fn stopping_the_session_cancels_its_question() {
 async fn question_broker_cancels_when_client_does_not_advertise_support() {
     let (outbound_tx, mut outbound_rx) = crate::server::outbound::test_sink();
     let broker =
-        ServerPermissionBroker::new(ClientLink::new(outbound_tx), permission_attribution());
+        ServerPermissionBroker::new(app_client(ClientLink::new(outbound_tx)), permission_attribution());
     broker.set_supported(true);
     assert_eq!(
         broker
@@ -2229,6 +2237,11 @@ async fn continuity_harness_with_lane(
 }
 
 impl ContinuityHarness {
+    /// The harness's conversations as the coordinator sees them.
+    fn conversations(&self) -> ports::Conversations {
+        self.bridge.conversations(self.env.chat.clone())
+    }
+
     async fn run_to_terminal(&self, engine: &str) -> ConversationRunSummary {
         self.run_to_terminal_with_model(engine, None).await
     }
@@ -2762,7 +2775,7 @@ async fn conversation_restore_passes_mode_and_does_not_replace_session_on_config
         mode_id: Some("auto".into()),
         ..SessionConfigRequest::default()
     };
-    let persisted = crate::server::chat::ConfirmedSelection {
+    let persisted = ports::ConfirmedSelection {
         mode_id: Some("plan".into()),
         model_id: Some("model-b".into()),
         thought_level_id: Some("high".into()),
@@ -3874,7 +3887,7 @@ impl ContinuityHarness {
         .await
         .expect("the continued run leaves");
         let continues = TaskOwner {
-            chat: self.env.chat.clone(),
+            chat: self.bridge.conversations(self.env.chat.clone()),
             workspace_id: self.env.workspace_id.clone(),
             project_id: None,
             conversation_id: self.conversation_id.clone(),
@@ -4264,7 +4277,7 @@ async fn autonomous_follow_up_outlives_a_start_refused_for_unresolved_delivery()
         .expect("adapter is running");
     let generation = adapter.status().borrow().generation;
     let continues = TaskOwner {
-        chat: env.chat.clone(),
+        chat: bridge.conversations(env.chat.clone()),
         workspace_id: env.workspace_id.clone(),
         project_id: None,
         conversation_id: conversation_id.clone(),
@@ -6424,7 +6437,7 @@ struct AttributionFixture {
     env: ChatEnv,
     conversation_id: ConversationID,
     attribution: SessionAttribution,
-    recorders: Vec<ConversationRecorder>,
+    recorders: Vec<CloseRecorder>,
 }
 
 impl AttributionFixture {
@@ -6434,21 +6447,20 @@ impl AttributionFixture {
         Self {
             env,
             conversation_id: conversation.conversation_id,
-            attribution: SessionAttribution::default(),
+            attribution: SessionAttribution::new(Limits::TEST),
             recorders: Vec::new(),
         }
     }
 
     fn context(&mut self, run_id: &str) -> ConversationRunContext {
         let (outbound, _) = crate::server::outbound::test_sink();
-        let (context, recorder) = ConversationRunContext::for_attribution_test(
-            self.env.chat.clone(),
+        let (context, close_recorder) = ConversationRunContext::for_attribution_test(
+            host::conversations(self.env.chat.clone(), outbound),
             self.env.workspace_id.clone(),
             self.conversation_id.clone(),
             run_id,
-            outbound,
         );
-        self.recorders.push(recorder);
+        self.recorders.push(close_recorder);
         context
     }
 }
@@ -6914,7 +6926,7 @@ async fn unattributed_update_queued_before_a_claim_never_reaches_the_claiming_ru
     let erased: Arc<dyn ConversationUpdateSink> = sink.clone();
     let (outbound, _outbound_rx) = crate::server::outbound::test_sink();
     let forwarders = Arc::new(AgentUpdateForwarders::new(
-        outbound,
+        AppClient::new(outbound.clone(), ClientLink::new(outbound)),
         Arc::downgrade(&erased),
         attribution.clone(),
     ));
@@ -7014,7 +7026,7 @@ async fn unattributed_update_after_a_lost_prompt_answer_is_still_detached() {
     let erased: Arc<dyn ConversationUpdateSink> = sink.clone();
     let (outbound, _outbound_rx) = crate::server::outbound::test_sink();
     let forwarders = Arc::new(AgentUpdateForwarders::new(
-        outbound,
+        AppClient::new(outbound.clone(), ClientLink::new(outbound)),
         Arc::downgrade(&erased),
         attribution.clone(),
     ));
@@ -7099,7 +7111,7 @@ async fn a_burst_past_the_old_broadcast_capacity_reaches_the_sink_without_a_gap(
     let erased: Arc<dyn ConversationUpdateSink> = sink.clone();
     let (outbound, _outbound_rx) = crate::server::outbound::test_sink();
     let forwarders = Arc::new(AgentUpdateForwarders::new(
-        outbound,
+        AppClient::new(outbound.clone(), ClientLink::new(outbound)),
         Arc::downgrade(&erased),
         attribution,
     ));
@@ -7159,7 +7171,7 @@ async fn a_replaced_forwarder_handles_its_queued_updates_first() {
     let erased: Arc<dyn ConversationUpdateSink> = sink.clone();
     let (outbound, _outbound_rx) = crate::server::outbound::test_sink();
     let forwarders = Arc::new(AgentUpdateForwarders::new(
-        outbound,
+        AppClient::new(outbound.clone(), ClientLink::new(outbound)),
         Arc::downgrade(&erased),
         attribution,
     ));
@@ -8122,7 +8134,7 @@ fn native_subagent_images_and_plans_carry_their_thread() {
     };
     assert_eq!(payload["_ottamImage"], true);
     assert_eq!(
-        payload[crate::server::chat::NATIVE_THREAD_STAMP],
+        payload[ports::NATIVE_THREAD_STAMP],
         "subagent:child"
     );
     let plan = super::native_subagents::stamp(
@@ -8135,7 +8147,7 @@ fn native_subagent_images_and_plans_carry_their_thread() {
         panic!("a plan stays a plan");
     };
     assert_eq!(
-        payload[crate::server::chat::NATIVE_THREAD_STAMP],
+        payload[ports::NATIVE_THREAD_STAMP],
         "subagent:child"
     );
 }
@@ -8349,7 +8361,7 @@ fn native_subagent_anchor_drops_placeholder_tasks() {
         ) else {
             panic!("an anchor is a call");
         };
-        payload[crate::server::chat::NATIVE_ANCHOR_KEY]["task"].clone()
+        payload[ports::NATIVE_ANCHOR_KEY]["task"].clone()
     };
     assert_eq!(task("Delegated task for A"), Value::Null);
     assert_eq!(task("Delegated task"), Value::Null);
@@ -8367,11 +8379,11 @@ fn native_subagent_anchor_drops_placeholder_tasks() {
 async fn delegation_harness() -> ContinuityHarness {
     let harness = continuity_harness("delegation", FakeFactory::new(true)).await;
     let chat = harness.env.chat.clone();
-    harness.bridge.install_delegation(DelegationHost {
-        chats: Arc::new(move |_| chat.clone()),
-        database: harness.env.database.clone(),
-        worktrees: None,
-    });
+    harness.bridge.install_delegation(
+        Arc::new(move |_| chat.clone()),
+        harness.env.database.clone(),
+        None,
+    );
     harness
         .env
         .database
@@ -9157,7 +9169,7 @@ async fn notes_wait_when_the_run_carrying_them_fails_to_start() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &harness.conversation_id)
+        .stop_children(&harness.conversations(), &harness.conversation_id)
         .await;
     assert!(harness.wait_for_notes(1).await[0].waits_for_user);
     let missing = ottam_protocol::ConversationRunInputID(uuid::Uuid::now_v7().to_string());
@@ -9211,7 +9223,7 @@ async fn attention_settles_a_parent_whose_child_ended_without_waking_it() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     assert!(harness.wait_for_notes(1).await[0].waits_for_user);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -9463,7 +9475,7 @@ async fn a_stopped_childs_note_says_why() {
             harness
                 .bridge
                 .conversation
-                .stop_children(&harness.env.chat, &harness.conversation_id)
+                .stop_children(&harness.conversations(), &harness.conversation_id)
                 .await;
         } else {
             let run = harness.runs_of(&child).await[0].run_id.clone();
@@ -9710,7 +9722,7 @@ async fn a_note_delivered_after_its_child_reached_the_cap_waits_for_the_user() {
         .expect("posts");
     let coordinator = Arc::clone(&harness.bridge.conversation);
     assert!(coordinator
-        .deliver_waiting(&harness.env.chat, &parent)
+        .deliver_waiting(&harness.conversations(), &parent)
         .await
         .is_none());
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -9757,7 +9769,7 @@ async fn stopping_a_parent_puts_back_a_message_its_child_never_read() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     harness.wait_for_ended_runs(&child, 2).await;
     let runs = harness.runs_of(&child).await;
@@ -9840,7 +9852,7 @@ async fn a_message_stopped_while_its_child_is_busy_waits_for_the_user() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     harness.wait_for_ended_runs(&child, 2).await;
     let waiting = harness
@@ -9865,7 +9877,7 @@ async fn notes_a_stopped_user_message_carried_reach_the_next_one() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     assert!(harness.wait_for_notes(1).await[0].waits_for_user);
     harness.agents_busy(true);
@@ -9924,7 +9936,7 @@ async fn notes_wait_for_the_user_after_an_uncertain_send_only() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     assert!(harness.wait_for_notes(1).await[0].waits_for_user);
 
@@ -9951,7 +9963,7 @@ async fn notes_wait_for_the_user_after_an_uncertain_send_only() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     assert!(harness.wait_for_notes(1).await[0].waits_for_user);
     // A turn report proves the agent took it.
@@ -10081,7 +10093,7 @@ async fn a_failed_undefer_leaves_every_report_as_it_was() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     harness.wait_for_notes(1).await;
     let report = |text: &str| ottam_protocol::DelegationNote {
@@ -10206,7 +10218,7 @@ async fn a_refused_delivery_leaves_no_pending_input() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     assert!(harness.wait_for_notes(1).await[0].waits_for_user);
     // An uncertain send blocks new runs until the user resolves it.
@@ -10270,7 +10282,7 @@ async fn a_retried_delivery_sends_each_note_once() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     assert!(harness.wait_for_notes(1).await[0].waits_for_user);
 
@@ -10355,7 +10367,7 @@ async fn a_retried_delivery_writes_a_later_note_that_reads_like_one_it_holds() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     harness.wait_for_notes(1).await;
     let message = |text: &str| ottam_protocol::DelegationNote {
@@ -10525,7 +10537,7 @@ async fn a_failed_repeat_start_leaves_the_first_starts_notes() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     assert!(harness.wait_for_notes(1).await[0].waits_for_user);
     harness.agents_busy(true);
@@ -10702,7 +10714,7 @@ async fn stopping_a_parent_holds_the_messages_it_queued_for_its_children() {
     harness
         .bridge
         .conversation
-        .stop_children(&harness.env.chat, &parent)
+        .stop_children(&harness.conversations(), &parent)
         .await;
     harness.wait_for_ended_runs(&child, 1).await;
     let waiting = harness
@@ -10716,7 +10728,7 @@ async fn stopping_a_parent_holds_the_messages_it_queued_for_its_children() {
     // As the child's turn ending on its own before Stop reached it would.
     let coordinator = Arc::clone(&harness.bridge.conversation);
     assert!(coordinator
-        .deliver_waiting(&harness.env.chat, &child)
+        .deliver_waiting(&harness.conversations(), &child)
         .await
         .is_none());
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -10892,7 +10904,7 @@ async fn send_to_parent_wakes_the_parent_with_a_deferred_report() {
     let busy = harness
         .bridge
         .conversation
-        .send_to_parent(&harness.env.chat, &harness.env.workspace_id, &child)
+        .send_to_parent(&harness.conversations(), &harness.env.workspace_id, &child)
         .await
         .expect_err("the parent is working");
     assert_eq!(busy.kind, "conversationBusy");
@@ -10910,7 +10922,7 @@ async fn send_to_parent_wakes_the_parent_with_a_deferred_report() {
     let sent = harness
         .bridge
         .conversation
-        .send_to_parent(&harness.env.chat, &harness.env.workspace_id, &child)
+        .send_to_parent(&harness.conversations(), &harness.env.workspace_id, &child)
         .await
         .expect("sends");
     assert!(sent.run.is_some());
@@ -10923,7 +10935,7 @@ async fn send_to_parent_wakes_the_parent_with_a_deferred_report() {
     let again = harness
         .bridge
         .conversation
-        .send_to_parent(&harness.env.chat, &harness.env.workspace_id, &child)
+        .send_to_parent(&harness.conversations(), &harness.env.workspace_id, &child)
         .await
         .expect("nothing to send");
     assert!(again.run.is_none());
@@ -10931,7 +10943,7 @@ async fn send_to_parent_wakes_the_parent_with_a_deferred_report() {
         .bridge
         .conversation
         .send_to_parent(
-            &harness.env.chat,
+            &harness.conversations(),
             &harness.env.workspace_id,
             &harness.conversation_id,
         )
@@ -11193,7 +11205,7 @@ async fn a_message_to_a_working_child_waits_for_its_turn() {
     harness
         .bridge
         .conversation
-        .continue_delegation(&harness.env.chat, &child)
+        .continue_delegation(&harness.conversations(), &child)
         .await
         .expect("continues");
     harness.wait_for_ended_runs(&child, 2).await;
@@ -11956,7 +11968,7 @@ async fn add_review_bot(env: &ChatEnv) {
 }
 
 async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
-    use ottam_storage::models::{ProjectId, WorkspaceId};
+    use ottam_storage::models::WorkspaceId;
     use ottam_storage::repositories::ProjectRepository;
     let env = chat_env().await;
     let repo = TempDir::new().expect("temporary repository");
@@ -11997,16 +12009,20 @@ async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
     } else {
         let held = worktrees
             .checkout(
-                WorkspaceId::try_from(env.workspace_id.0.as_str()).expect("workspace id"),
-                ProjectId::try_from(project_id.to_string().as_str()).expect("project id"),
+                &env.workspace_id,
+                &ottam_protocol::ProjectID(project_id.to_string()),
                 primary.to_string_lossy().into_owned(),
                 "parent work".into(),
             )
             .await
             .expect("cuts the parent's worktree");
         Some(crate::server::chat::NewWorktreeSource {
-            canonical_path: held.created.canonical_path.clone(),
-            worktree: held.created.worktree.clone(),
+            canonical_path: held.canonical_path.clone(),
+            worktree: ottam_storage::models::ManagedWorktree {
+                branch: held.worktree.branch.clone(),
+                base_commit: held.worktree.base_commit.clone(),
+                base_ref: held.base_ref.clone(),
+            },
         })
     };
     let created = env
@@ -12056,11 +12072,11 @@ async fn worktree_delegation(parent_at: ParentAt) -> WorktreeDelegation {
         conversation_id: created.conversation.conversation.conversation_id.clone(),
     };
     let chat = harness.env.chat.clone();
-    harness.bridge.install_delegation(DelegationHost {
-        chats: Arc::new(move |_| chat.clone()),
-        database: harness.env.database.clone(),
-        worktrees: Some(worktrees),
-    });
+    harness.bridge.install_delegation(
+        Arc::new(move |_| chat.clone()),
+        harness.env.database.clone(),
+        Some(worktrees),
+    );
     add_review_bot(&harness.env).await;
     harness.run_to_terminal("codex").await;
     let mut server = crate::server::AgentServer::new(harness.env.database.clone(), Vec::new());
@@ -13095,5 +13111,44 @@ async fn deleting_a_parent_releases_each_worktree_once() {
         .collect();
     released.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(released, expected);
+    harness.bridge.shutdown().await;
+}
+
+/// A delete's released worktree comes from the delete itself: storage that
+/// cannot be read once it commits still leaves the folder's removal and its
+/// terminals to close.
+#[tokio::test]
+async fn a_released_worktree_needs_no_read_after_its_delete() {
+    use diesel::prelude::*;
+    let fixture = worktree_delegation(ParentAt::Worktree).await;
+    let harness = &fixture.harness;
+    let root = fixture.root(&harness.conversation_id).await;
+    let source = root.source_id.expect("the parent's worktree").0;
+    let (outbound, _outbound_rx) = crate::server::outbound::test_sink();
+    let (chats, released) =
+        host::conversations_for_delete(harness.env.chat.clone(), outbound);
+
+    chats
+        .runs
+        .delete_conversation(&harness.conversation_id)
+        .await
+        .expect("deletes");
+    let id = source.clone();
+    let gone = harness
+        .env
+        .database
+        .run("test.forgetSource", move |connection| {
+            Ok(diesel::sql_query("DELETE FROM project_sources WHERE id = ?")
+                .bind::<diesel::sql_types::Text, _>(id)
+                .execute(connection)?)
+        })
+        .await
+        .expect("forgets the source");
+    assert_eq!(gone, 1);
+
+    let released = released.take();
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].source.id.to_string(), source);
+    assert_eq!(released[0].source.canonical_path, root.canonical_path);
     harness.bridge.shutdown().await;
 }

@@ -2,28 +2,27 @@ use super::attribution::{
     AttributionOp, ChildEnd, ChildRoute, ChildSpawn, OpeningSession, Resolved, RunEnd,
     SessionAttribution, SessionKey,
 };
-use super::conversation_recorder::{ConversationRecorder, ConversationRecorderHandle};
-use super::events::{
-    send_conversation_notification, AgentUpdateForwarders, ConversationUpdateSink,
-};
+use super::events::{AgentUpdateForwarders, ConversationUpdateSink};
 use super::native_subagents::{self, MessageCall, MessageCalls};
+use super::ports::{
+    Attention, BeginRunRecord, Client, CloseRecorder, ConfirmedSelection, Conversations,
+    InputOutcome, Limits, PutBack, RunRecorder,
+};
 use super::task_index::{record_lost, Route, TaskOwner};
 use super::wire::{
     agent_error_data, core_error_from_harness, harness_error_kind, map_stop_reason,
     sanitize_transport_message,
 };
+use crate::core_error::CoreError;
+use crate::server::deferred::DeferredLane;
+use futures::future::BoxFuture;
 use ottam_agent::{
     AgentId, AgentRegistry, Delivery, HarnessAdapter, HarnessError, HarnessErrorKind,
     HarnessPrompt, HarnessPromptImage, HarnessSessionId, HarnessSessionState, HarnessStopReason,
-    ModelSwitch, PlanUsageService, SessionConfigRequest, SteeringCapability,
+    ModelSwitch, PlanUsageService, SessionConfigRequest, SteeringCapability, UpdateExtensions,
 };
-use crate::core_error::CoreError;
-use crate::server::attention::Attention;
-use crate::server::chat::{BeginRunRecord, ChatService, ConfirmedSelection, PutBack};
-use crate::server::deferred::DeferredLane;
-use crate::server::outbound::OutboundSink;
 use ottam_agent::diagnostics::{record_unhandled, shape};
-use ottam_mcp::{McpGrant, McpService, SessionGrant};
+use ottam_orchestrator::{PendingGrant, SessionGrant, SessionTools};
 use ottam_protocol::{
     AgentSessionID, AgentStopReason, AgentUpdate, ConversationCancelRunResult,
     ConversationDeleteResult, ConversationEventKind, ConversationHistoryReplay, ConversationID,
@@ -34,7 +33,6 @@ use ottam_protocol::{
     HarnessSessionCleanup, HarnessSessionCleanupStatus, ProjectID, RunInputStatus, RunOrigin,
     SessionOrigin, WorkspaceID,
 };
-use ottam_storage::repositories::ReleasedWorktree;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
@@ -54,26 +52,10 @@ mod delegation;
 pub(super) use autonomous::{FollowUpActivity, FollowUpAttribution};
 #[cfg(test)]
 pub(in crate::server) use delegation::delegation_key;
-pub(in crate::server) use delegation::DelegationHost;
 
 /// How long a background-task stop waits for the agent's answer. The agent
 /// ends the shell or subagent first, which is quick when it works at all.
 const STOP_BACKGROUND_TASK_WAIT: Duration = Duration::from_secs(15);
-
-#[cfg(not(test))]
-const CONVERSATION_CANCEL_GRACE_PERIOD: Duration = Duration::from_secs(5);
-#[cfg(test)]
-const CONVERSATION_CANCEL_GRACE_PERIOD: Duration = Duration::from_millis(100);
-
-/// How long a run waits for its session to finish someone else's prompt before
-/// prompting anyway. Generous, because the thing being waited on is an agent
-/// winding a cancelled turn down — which can mean finishing a tool call that
-/// cannot be interrupted. Nothing is blocked on this wait: the request that
-/// created the run has already returned, and the run is cancellable throughout.
-#[cfg(not(test))]
-const CONVERSATION_SESSION_BUSY_WAIT: Duration = Duration::from_secs(120);
-#[cfg(test)]
-const CONVERSATION_SESSION_BUSY_WAIT: Duration = Duration::from_millis(500);
 
 /// How often the busy session is re-checked. There is no change notification
 /// for session state, and `sessions()` is a lock and a small clone.
@@ -95,9 +77,22 @@ pub(super) trait ConversationPermissionControl: Send + Sync {
     fn has_pending(&self, agent_id: &AgentId, session_id: &str) -> bool;
 }
 
+/// What the coordinator is built from.
+pub(super) struct CoordinatorParts {
+    pub(super) registry: Arc<AgentRegistry>,
+    pub(super) client: Arc<dyn Client>,
+    pub(super) attention: Arc<dyn Attention>,
+    pub(super) plan_usage: Arc<PlanUsageService>,
+    pub(super) limits: Limits,
+    pub(super) regular_lane: DeferredLane,
+    pub(super) forwarders: Arc<AgentUpdateForwarders>,
+    pub(super) attribution: SessionAttribution,
+}
+
 pub(super) struct ConversationRunCoordinator {
     registry: Arc<AgentRegistry>,
-    outbound: OutboundSink,
+    client: Arc<dyn Client>,
+    limits: Limits,
     regular_lane: DeferredLane,
     forwarders: Arc<AgentUpdateForwarders>,
     active_runs: Mutex<HashMap<ConversationRunID, ActiveConversationRun>>,
@@ -115,14 +110,14 @@ pub(super) struct ConversationRunCoordinator {
     /// Set once shutdown begins: nothing opens after it.
     closing: AtomicBool,
     recorded_commands: RecordedCommands,
-    /// The MCP proxy sessions are given entries on, once the server starts
-    /// it. Unset, as in tests that start none, sessions get no MCP servers.
-    mcp: OnceLock<McpService>,
+    /// The tools sessions are given, once the server serves them. Unset, as
+    /// in tests that start none, sessions get none.
+    session_tools: OnceLock<Arc<dyn SessionTools>>,
     delegation: delegation::Delegation,
     /// Subscription usage windows; a turn's `_claude/rateLimit` feeds it.
     plan_usage: Arc<PlanUsageService>,
     /// Which conversations want the user; a run's end feeds it.
-    attention: Arc<Attention>,
+    attention: Arc<dyn Attention>,
 }
 
 /// A lock per conversation, created on first use: launches, and
@@ -186,19 +181,24 @@ impl ConversationRunCoordinator {
     }
 
     pub(super) fn new(
-        registry: Arc<AgentRegistry>,
-        outbound: OutboundSink,
-        regular_lane: DeferredLane,
-        forwarders: Arc<AgentUpdateForwarders>,
-        attribution: SessionAttribution,
+        parts: CoordinatorParts,
         permissions: Arc<dyn ConversationPermissionControl>,
         this: Weak<Self>,
     ) -> Self {
-        let plan_usage = super::services::plan_usage_service(Arc::clone(&registry), &outbound);
-        let attention = Attention::new(outbound.clone());
+        let CoordinatorParts {
+            registry,
+            client,
+            attention,
+            plan_usage,
+            limits,
+            regular_lane,
+            forwarders,
+            attribution,
+        } = parts;
         Self {
             registry,
-            outbound,
+            client,
+            limits,
             regular_lane,
             forwarders,
             active_runs: Mutex::new(HashMap::new()),
@@ -211,7 +211,7 @@ impl ConversationRunCoordinator {
             this,
             closing: AtomicBool::new(false),
             recorded_commands: StdMutex::new(HashMap::new()),
-            mcp: OnceLock::new(),
+            session_tools: OnceLock::new(),
             delegation: delegation::Delegation::default(),
             plan_usage,
             attention,
@@ -222,12 +222,8 @@ impl ConversationRunCoordinator {
         &self.plan_usage
     }
 
-    pub(super) fn attention(&self) -> &Arc<Attention> {
-        &self.attention
-    }
-
-    pub(super) fn install_mcp(&self, service: McpService) {
-        let _ = self.mcp.set(service);
+    pub(super) fn install_session_tools(&self, tools: Arc<dyn SessionTools>) {
+        let _ = self.session_tools.set(tools);
     }
 
     /// Mint a token for the session a run is about to open or restore in
@@ -235,7 +231,7 @@ impl ConversationRunCoordinator {
     /// run continuing `prior` while the adapter holds it live sends no
     /// session request, so it keeps the entries and token it was opened
     /// with and is granted nothing.
-    async fn grant_mcp(
+    async fn grant_tools(
         &self,
         adapter: &Arc<dyn HarnessAdapter>,
         agent_id: &AgentId,
@@ -243,7 +239,7 @@ impl ConversationRunCoordinator {
         prior: Option<&AgentSessionID>,
         project_root: &Path,
         config: &mut SessionConfigRequest,
-    ) -> Option<McpGrant> {
+    ) -> Option<Box<dyn PendingGrant>> {
         let continues = prior.is_some_and(|prior| {
             adapter.sessions().iter().any(|session| {
                 session.session_id.0 == prior.0 && session.state != HarnessSessionState::Dead
@@ -253,7 +249,7 @@ impl ConversationRunCoordinator {
             return None;
         }
         let (grant, entries) = self
-            .mcp
+            .session_tools
             .get()?
             .grant(SessionGrant {
                 adapter,
@@ -473,6 +469,7 @@ impl ConversationRunCoordinator {
                 }) => {
                     if let Err(error) = owner
                         .chat
+                        .runs
                         .record_task_lifecycle(
                             &owner.conversation_id,
                             &owner.run_id,
@@ -545,6 +542,7 @@ impl ConversationRunCoordinator {
                     }
                     if let Err(error) = owner
                         .chat
+                        .runs
                         .record_task_lifecycle(&owner.conversation_id, &owner.run_id, update)
                         .await
                     {
@@ -572,8 +570,12 @@ impl ConversationRunCoordinator {
                 return handback;
             }
         };
+        let extensions = match &update {
+            AgentUpdate::Other { payload, .. } => self.registry.read_extensions(payload),
+            _ => UpdateExtensions::default(),
+        };
         if let Some(activity) = &context.activity {
-            activity.observe(&update);
+            activity.observe(&update, extensions.ends_own_cycle);
         }
         if let AgentUpdate::ToolCall { payload } = &update {
             self.attribution
@@ -624,12 +626,11 @@ impl ConversationRunCoordinator {
             payload,
         } = &mut update
         {
-            if ottam_acp::metadata::has_unknown_extensions(payload) {
+            if extensions.unknown {
                 record_unhandled(&agent_id.0, "extension", || shape(&payload["_meta"]));
             }
             self.plan_usage.record_session_update(agent_id, payload);
-            if let Some(mut signal) = ottam_acp::metadata::session_signal(payload) {
-                ottam_acp::reword_refresh_lock_failure(&mut signal);
+            if let Some(mut signal) = extensions.signal {
                 signal.session_id = format!("{}:{}", agent_id.0, session_id.0);
                 if context.recorder.queue_signal(signal).await.is_err() {
                     tracing::warn!("Session signal recorder closed");
@@ -1164,8 +1165,8 @@ pub(super) struct ConversationRunContext {
     /// started it, so there is nothing to send and no delivery to resolve.
     run_input_id: Option<ConversationRunInputID>,
     is_steer_input: bool,
-    chat: ChatService,
-    pub(super) recorder: ConversationRecorderHandle,
+    chat: Conversations,
+    pub(super) recorder: Arc<dyn RunRecorder>,
     last_adopted_title: Arc<StdMutex<Option<String>>>,
     /// Whether the conversation was delegated, read once per run.
     delegated: Arc<tokio::sync::OnceCell<bool>>,
@@ -1180,6 +1181,7 @@ impl ConversationRunContext {
     pub(super) async fn always_allow_tool_actions(&self) -> bool {
         match self
             .chat
+            .reader
             .always_allow_tool_actions(&self.conversation_id)
             .await
         {
@@ -1193,10 +1195,12 @@ impl ConversationRunContext {
 
     /// Reads the conversation's title, for an ask shown while it waits; empty
     /// when it can't be read.
-    pub(super) fn title_reader(&self) -> crate::server::attention::BoxFuture<String> {
-        let (chat, conversation_id) = (self.chat.clone(), self.conversation_id.clone());
+    pub(super) fn title_reader(&self) -> BoxFuture<'static, String> {
+        let (reader, conversation_id) =
+            (Arc::clone(&self.chat.reader), self.conversation_id.clone());
         Box::pin(async move {
-            chat.conversation_title(&conversation_id)
+            reader
+                .title(&conversation_id)
                 .await
                 .unwrap_or_default()
         })
@@ -1210,6 +1214,7 @@ impl ConversationRunContext {
         self.delegated
             .get_or_try_init(|| async {
                 self.chat
+                    .delegation
                     .delegation_of(&self.conversation_id)
                     .await
                     .map(|delegation| delegation.is_some())
@@ -1226,16 +1231,22 @@ impl ConversationRunContext {
         question: ottam_protocol::TranscriptQuestion,
     ) {
         if let Err(error) = self
-            .chat
-            .record_question(
-                &self.conversation_id,
-                &self.run_id,
-                provider_tool_call_id,
-                question,
-            )
+            .recorder
+            .record_question(provider_tool_call_id, question)
             .await
         {
             tracing::debug!(error = %error.message, "question record not written");
+        }
+    }
+
+    pub(super) async fn queue_event(&self, event_kind: ConversationEventKind, payload: Value) {
+        if self
+            .recorder
+            .queue_event(event_kind, payload)
+            .await
+            .is_err()
+        {
+            tracing::warn!(run_id = %self.run_id.0, "Chat recorder closed before event was persisted");
         }
     }
 
@@ -1253,22 +1264,15 @@ impl ConversationRunContext {
 #[cfg(test)]
 impl ConversationRunContext {
     /// A context for attribution tests, which compare run ids and never
-    /// record through it. The returned recorder owns its task.
+    /// record through it.
     pub(super) fn for_attribution_test(
-        chat: ChatService,
+        chat: Conversations,
         workspace_id: WorkspaceID,
         conversation_id: ConversationID,
         run_id: &str,
-        outbound: OutboundSink,
-    ) -> (Self, ConversationRecorder) {
+    ) -> (Self, CloseRecorder) {
         let run_id = ConversationRunID(run_id.to_string());
-        let (recorder, owner) = ConversationRecorder::spawn(
-            chat.clone(),
-            conversation_id.clone(),
-            run_id.clone(),
-            None,
-            outbound,
-        );
+        let (recorder, close) = chat.runs.open_recorder(&conversation_id, &run_id, None);
         let context = Self {
             workspace_id,
             project_id: None,
@@ -1283,7 +1287,7 @@ impl ConversationRunContext {
             delegated: Default::default(),
             activity: None,
         };
-        (context, owner)
+        (context, close)
     }
 }
 
@@ -1297,7 +1301,7 @@ struct ActiveConversationRun {
     /// its session. A prompted run ends with its prompt and never watches it.
     close: CancellationToken,
     finished: CancellationToken,
-    recorder: ConversationRecorder,
+    close_recorder: CloseRecorder,
     worker_abort: Option<tokio::task::AbortHandle>,
 }
 
@@ -1311,7 +1315,7 @@ struct ConversationRunLaunch {
     project_id: Option<ProjectID>,
     conversation_id: ConversationID,
     record: BeginRunRecord,
-    chat: ChatService,
+    chat: Conversations,
     working_root: PathBuf,
     session_config: SessionConfigRequest,
     kind: ConversationRunLaunchKind,
@@ -1365,7 +1369,7 @@ impl ConversationRunCoordinator {
     pub(super) async fn start_conversation_run(
         self: &Arc<Self>,
         params: ConversationStartRunParams,
-        chat: ChatService,
+        chat: Conversations,
         working_root: PathBuf,
         project_id: Option<ProjectID>,
     ) -> Result<ConversationStartRunResult, CoreError> {
@@ -1379,7 +1383,7 @@ impl ConversationRunCoordinator {
     async fn start_conversation_run_with(
         self: &Arc<Self>,
         params: ConversationStartRunParams,
-        chat: ChatService,
+        chat: Conversations,
         working_root: PathBuf,
         project_id: Option<ProjectID>,
         prefix: Option<String>,
@@ -1394,7 +1398,7 @@ impl ConversationRunCoordinator {
         // unless `begin_run` would refuse it anyway. That run frees its permit
         // before it ends.
         if self.has_autonomous_run(&params.conversation_id).await {
-            chat.ensure_delivery_resolved(&params.conversation_id)
+            chat.runs.ensure_delivery_resolved(&params.conversation_id)
                 .await?;
             self.close_autonomous_run(&params.conversation_id).await;
         }
@@ -1408,6 +1412,7 @@ impl ConversationRunCoordinator {
         // pending input, and the durable `sending` transition all happen inside
         // one persisted operation before any adapter I/O.
         let mut record = chat
+            .runs
             .begin_run(
                 &params.conversation_id,
                 &params.engine_id,
@@ -1470,13 +1475,9 @@ impl ConversationRunCoordinator {
         let input = record.input;
         let is_steer_input = matches!(kind, ConversationRunLaunchKind::Followup)
             && input.kind == ottam_protocol::RunInputKind::Steer;
-        let (recorder, recorder_owner) = ConversationRecorder::spawn(
-            chat.clone(),
-            conversation_id.clone(),
-            run.run_id.clone(),
-            project_id.clone(),
-            self.outbound.clone(),
-        );
+        let (recorder, close_recorder) =
+            chat.runs
+                .open_recorder(&conversation_id, &run.run_id, project_id.clone());
         let context = ConversationRunContext {
             workspace_id,
             project_id,
@@ -1503,7 +1504,7 @@ impl ConversationRunCoordinator {
                 cancel: cancel.clone(),
                 close: CancellationToken::new(),
                 finished: finished.clone(),
-                recorder: recorder_owner,
+                close_recorder,
                 worker_abort: None,
             },
         );
@@ -1518,6 +1519,7 @@ impl ConversationRunCoordinator {
         // Continue the harness session for this conversation, engine, and source
         // scope; a different engine or scope always starts fresh.
         let (prior_session, prior_confirmed) = match chat
+            .reader
             .resumable_session(&context.conversation_id, &engine_id)
             .await
         {
@@ -1597,13 +1599,20 @@ impl ConversationRunCoordinator {
 
     async fn fail_pending_followup_input(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         conversation_id: &ConversationID,
         input_id: &ConversationRunInputID,
         reason: &str,
     ) {
         if let Err(error) = chat
-            .mark_input_failed(conversation_id, input_id, reason.to_string())
+            .runs
+            .settle_input(
+                conversation_id,
+                input_id,
+                InputOutcome::Failed {
+                    reason: reason.to_string(),
+                },
+            )
             .await
         {
             tracing::warn!(
@@ -1617,7 +1626,7 @@ impl ConversationRunCoordinator {
 
     pub(super) async fn reserve_followup_launch(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         conversation_id: &ConversationID,
         input_id: &ConversationRunInputID,
         engine_id: &EngineID,
@@ -1647,7 +1656,7 @@ impl ConversationRunCoordinator {
     pub(super) async fn steer_conversation_run(
         self: &Arc<Self>,
         params: ConversationSteerRunParams,
-        chat: ChatService,
+        chat: Conversations,
         working_root: PathBuf,
         project_id: Option<ProjectID>,
     ) -> Result<ConversationSteerRunResult, CoreError> {
@@ -1686,7 +1695,8 @@ impl ConversationRunCoordinator {
             Some((_, _, adapter)) => adapter.status().borrow().capabilities.steering,
             None => {
                 let run = chat
-                    .conversation_run(&params.conversation_id, &params.run_id)
+                    .runs
+                    .run(&params.conversation_id, &params.run_id)
                     .await?;
                 // An autonomous target that is no longer live still decides:
                 // a replay of the steer that preempted it must reach
@@ -1716,6 +1726,7 @@ impl ConversationRunCoordinator {
         }
 
         let prepared = chat
+            .runs
             .prepare_steer(
                 &params.conversation_id,
                 &params.run_id,
@@ -1737,11 +1748,11 @@ impl ConversationRunCoordinator {
             bound.filter(|_| !preempts && capability == SteeringCapability::Native)
         {
             let input = chat
-                .mark_input_sending(
+                .runs
+                .mark_steer_sending(
                     &params.conversation_id,
                     &prepared.input.run_input_id,
                     &params.run_id,
-                    ottam_storage::models::DeliveryMode::NativeSteer,
                 )
                 .await?;
             context
@@ -1772,7 +1783,12 @@ impl ConversationRunCoordinator {
             match steered {
                 Ok(()) => {
                     let input = chat
-                        .mark_input_delivered(&params.conversation_id, &input.run_input_id)
+                        .runs
+                        .settle_input(
+                            &params.conversation_id,
+                            &input.run_input_id,
+                            InputOutcome::Delivered,
+                        )
                         .await?;
                     context
                         .queue_event(
@@ -1781,7 +1797,8 @@ impl ConversationRunCoordinator {
                         )
                         .await;
                     let run = chat
-                        .conversation_run(&params.conversation_id, &params.run_id)
+                        .runs
+                        .run(&params.conversation_id, &params.run_id)
                         .await?;
                     return Ok(ConversationSteerRunResult { input, run });
                 }
@@ -1806,28 +1823,28 @@ impl ConversationRunCoordinator {
                         error = %error.message,
                         "native steer delivered nothing; falling back to interrupt-and-continue"
                     );
-                    chat.mark_input_undelivered(&params.conversation_id, &input.run_input_id)
+                    chat.runs
+                        .settle_input(
+                            &params.conversation_id,
+                            &input.run_input_id,
+                            InputOutcome::Undelivered,
+                        )
                         .await?;
                 }
                 Err(error) => {
-                    if error.delivery == Delivery::Delivered {
+                    let outcome = if error.delivery == Delivery::Delivered {
                         // Taken, and the turn then failed: nothing to resolve.
-                        chat.mark_input_delivered(&params.conversation_id, &input.run_input_id)
-                            .await?;
+                        InputOutcome::Delivered
                     } else if error.delivery.may_have_reached() {
-                        chat.mark_input_delivery_unknown(
-                            &params.conversation_id,
-                            &input.run_input_id,
-                        )
-                        .await?;
+                        InputOutcome::Unknown
                     } else {
-                        chat.mark_input_failed(
-                            &params.conversation_id,
-                            &input.run_input_id,
-                            harness_error_kind(error.kind).to_string(),
-                        )
+                        InputOutcome::Failed {
+                            reason: harness_error_kind(error.kind).to_string(),
+                        }
+                    };
+                    chat.runs
+                        .settle_input(&params.conversation_id, &input.run_input_id, outcome)
                         .await?;
-                    }
                     return Err(core_error_from_harness(error));
                 }
             }
@@ -1839,7 +1856,7 @@ impl ConversationRunCoordinator {
         let _launch = self.lock_launch(&params.conversation_id).await;
         self.close_autonomous_run(&params.conversation_id).await;
         let ended = if preempts {
-            chat.conversation_run(&params.conversation_id, &params.run_id)
+            chat.runs.run(&params.conversation_id, &params.run_id)
                 .await
         } else {
             self.cancel_run_under_launch(&chat, &params.conversation_id, &params.run_id)
@@ -1876,6 +1893,7 @@ impl ConversationRunCoordinator {
             // through the ordinary follow-up path without interrupting the
             // run.
             let followup = match chat
+                .runs
                 .begin_run(
                     &params.conversation_id,
                     &prepared.run.engine_id,
@@ -1929,6 +1947,7 @@ impl ConversationRunCoordinator {
         }
 
         let interrupted = match chat
+            .runs
             .interrupt_after_cancel(
                 &params.conversation_id,
                 &params.run_id,
@@ -1976,6 +1995,7 @@ impl ConversationRunCoordinator {
         })
         .await;
         let events = chat
+            .runs
             .record_run_events(
                 &params.conversation_id,
                 &params.run_id,
@@ -1990,7 +2010,7 @@ impl ConversationRunCoordinator {
             )
             .await?;
         for event in events {
-            send_conversation_notification(&self.outbound, event);
+            self.client.event_delta(event);
         }
         Ok(result)
     }
@@ -2026,6 +2046,7 @@ impl ConversationRunCoordinator {
                     let resolution = match &context.run_input_id {
                         Some(run_input_id) => context
                             .chat
+                            .runs
                             .resolve_input_after_launch_failure(
                                 &context.conversation_id,
                                 run_input_id,
@@ -2069,7 +2090,7 @@ impl ConversationRunCoordinator {
         };
         self.ensure_forwarder(Arc::clone(&adapter)).await;
         let mut session_config = inputs.session_config();
-        let mcp_grant = tokio::select! {
+        let tool_grant = tokio::select! {
             _ = cancel.cancelled() => {
                 self.complete_conversation_run(
                     &context,
@@ -2078,7 +2099,7 @@ impl ConversationRunCoordinator {
                 ).await;
                 return;
             }
-            grant = self.grant_mcp(&adapter, &agent_id, &context, prior_session.as_ref(), &project_root, &mut session_config) => grant,
+            grant = self.grant_tools(&adapter, &agent_id, &context, prior_session.as_ref(), &project_root, &mut session_config) => grant,
         };
         let mut resolution =
             ResolutionGuard::new(self.forwarders(), &self.attribution, &agent_id, &context);
@@ -2103,7 +2124,7 @@ impl ConversationRunCoordinator {
                 }
             }
         };
-        bind_mcp_grant(mcp_grant, &session_id, origin);
+        bind_tool_grant(tool_grant, &session_id, origin);
         self.await_session_availability(&adapter, &session_id, &cancel)
             .await;
         if cancel.is_cancelled() {
@@ -2133,6 +2154,7 @@ impl ConversationRunCoordinator {
             .await;
         if let Err(error) = context
             .chat
+            .runs
             .mark_run_running(
                 &context.conversation_id,
                 &context.run_id,
@@ -2233,7 +2255,12 @@ impl ConversationRunCoordinator {
         };
         match context
             .chat
-            .mark_input_delivered(&context.conversation_id, run_input_id)
+            .runs
+            .settle_input(
+                &context.conversation_id,
+                run_input_id,
+                InputOutcome::Delivered,
+            )
             .await
         {
             Ok(input) if context.is_steer_input => {
@@ -2261,7 +2288,14 @@ impl ConversationRunCoordinator {
         };
         if let Err(error) = context
             .chat
-            .mark_input_failed(&context.conversation_id, run_input_id, reason.to_string())
+            .runs
+            .settle_input(
+                &context.conversation_id,
+                run_input_id,
+                InputOutcome::Failed {
+                    reason: reason.to_string(),
+                },
+            )
             .await
         {
             tracing::debug!(
@@ -2286,7 +2320,12 @@ impl ConversationRunCoordinator {
         if error.delivery.may_have_reached() {
             if let Err(mark_error) = context
                 .chat
-                .mark_input_delivery_unknown(&context.conversation_id, run_input_id)
+                .runs
+                .settle_input(
+                    &context.conversation_id,
+                    run_input_id,
+                    InputOutcome::Unknown,
+                )
                 .await
             {
                 tracing::debug!(
@@ -2459,7 +2498,7 @@ impl ConversationRunCoordinator {
             _ = cancel.cancelled() => return,
             waited = async {
                 while busy(adapter) {
-                    if started.elapsed() >= CONVERSATION_SESSION_BUSY_WAIT {
+                    if started.elapsed() >= self.limits.session_busy_wait {
                         return None;
                     }
                     tokio::time::sleep(CONVERSATION_SESSION_BUSY_POLL).await;
@@ -2521,11 +2560,11 @@ impl ConversationRunCoordinator {
         )
         .await;
         let mut session_config = inputs.session_config();
-        let mcp_grant = tokio::select! {
+        let tool_grant = tokio::select! {
             _ = cancel.cancelled() => {
                 return (Ok(HarnessStopReason::Cancelled), stale_session, stale_key, false);
             }
-            grant = self.grant_mcp(adapter, agent_id, context, Some(&prior), project_root, &mut session_config) => grant,
+            grant = self.grant_tools(adapter, agent_id, context, Some(&prior), project_root, &mut session_config) => grant,
         };
         let mut resolution =
             ResolutionGuard::new(self.forwarders(), &self.attribution, agent_id, context);
@@ -2541,7 +2580,7 @@ impl ConversationRunCoordinator {
             Ok(resolved) => resolved,
             Err(error) => return (Err(error), stale_session, stale_key, false),
         };
-        bind_mcp_grant(mcp_grant, &session_id, origin);
+        bind_tool_grant(tool_grant, &session_id, origin);
         let session_key = (agent_id.0.clone(), session_id.0.clone());
         self.claim_session(adapter, agent_id, session_key.clone(), context)
             .await;
@@ -2557,6 +2596,7 @@ impl ConversationRunCoordinator {
             .await;
         if let Err(error) = context
             .chat
+            .runs
             .update_run_session(
                 &context.conversation_id,
                 &context.run_id,
@@ -2604,6 +2644,7 @@ impl ConversationRunCoordinator {
             let chat = &context.chat;
             let conversation_id = &context.conversation_id;
             match chat
+                .reader
                 .session_needs_history(
                     conversation_id,
                     &context.run_id,
@@ -2615,7 +2656,7 @@ impl ConversationRunCoordinator {
                     // An unseeded session has had no wrapped prompt yet, so
                     // it gets the full preamble, even after a command.
                     preamble_origin = SessionOrigin::New;
-                    match chat.history_replay(conversation_id, message_id).await {
+                    match chat.reader.history_replay(conversation_id, message_id).await {
                         Ok(Some(turns)) => {
                             let agents = earlier_agents(context).await;
                             earlier_turns =
@@ -2774,6 +2815,7 @@ impl ConversationRunCoordinator {
         };
         match context
             .chat
+            .runs
             .finalize_run(
                 &context.conversation_id,
                 &context.run_id,
@@ -2786,6 +2828,7 @@ impl ConversationRunCoordinator {
             Ok(_) => {
                 match context
                     .chat
+                    .runs
                     .record_run_events(
                         &context.conversation_id,
                         &context.run_id,
@@ -2804,7 +2847,7 @@ impl ConversationRunCoordinator {
                 {
                     Ok(deltas) => {
                         for params in deltas {
-                            send_conversation_notification(&self.outbound, params);
+                            self.client.event_delta(params);
                         }
                     }
                     Err(event_error) => tracing::warn!(
@@ -2852,7 +2895,7 @@ impl ConversationRunCoordinator {
     ) {
         let active = self.active_runs().await.remove(&context.run_id);
         if let Some(active) = active {
-            let _ = active.recorder.close(&context.recorder).await;
+            let _ = (active.close_recorder)().await;
         }
         finished.cancel();
         self.after_run(context);
@@ -2911,11 +2954,12 @@ impl ConversationRunCoordinator {
     /// message opens it with the mode it requests.
     pub(super) async fn set_conversation_mode(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         params: &ConversationSetModeParams,
     ) -> Result<ConversationSetModeResult, CoreError> {
         let session = chat
-            .active_agent_session(&params.conversation_id, params.agent_session_id.as_ref())
+            .reader
+            .active_session(&params.conversation_id, params.agent_session_id.as_ref())
             .await?;
         let session = match (session, &params.agent_session_id) {
             (Some(session), _) => session,
@@ -2963,7 +3007,8 @@ impl ConversationRunCoordinator {
                 .await
                 .map_err(core_error_from_harness)?;
         }
-        chat.record_session_mode(session.id, &params.mode_id)
+        chat.runs
+            .record_session_mode(&session.id, &params.mode_id)
             .await?;
         Ok(ConversationSetModeResult {
             outcome: ConversationSetModeOutcome::Applied,
@@ -2973,7 +3018,7 @@ impl ConversationRunCoordinator {
 
     pub(super) async fn cancel_conversation_run(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         conversation_id: &ConversationID,
         run_id: &ConversationRunID,
     ) -> Result<ConversationCancelRunResult, CoreError> {
@@ -2983,7 +3028,7 @@ impl ConversationRunCoordinator {
         // yet waits for that.
         let opening = !self.active_runs().await.contains_key(run_id)
             && matches!(
-                chat.conversation_run(conversation_id, run_id).await?.status,
+                chat.runs.run(conversation_id, run_id).await?.status,
                 ConversationRunStatus::Queued | ConversationRunStatus::Running
             );
         let _launch = if opening {
@@ -2999,7 +3044,7 @@ impl ConversationRunCoordinator {
     /// launch lock.
     async fn cancel_run_under_launch(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         conversation_id: &ConversationID,
         run_id: &ConversationRunID,
     ) -> Result<ConversationCancelRunResult, CoreError> {
@@ -3038,7 +3083,11 @@ impl ConversationRunCoordinator {
                 self.cancel_permissions(&agent_id, &session_id.0);
             }
             cancel.cancel();
-            wait_for_conversation_worker(&finished, worker_abort.as_ref()).await;
+            wait_for_conversation_worker(
+                &finished,
+                worker_abort.as_ref(),
+                self.limits.cancel_grace,
+            ).await;
             self.finalize_orphaned_conversation_run(
                 run_id,
                 ConversationRunStatus::Canceled,
@@ -3047,7 +3096,7 @@ impl ConversationRunCoordinator {
             )
             .await;
         }
-        let run = chat.conversation_run(conversation_id, run_id).await?;
+        let run = chat.runs.run(conversation_id, run_id).await?;
         Ok(ConversationCancelRunResult { run })
     }
 
@@ -3144,17 +3193,15 @@ impl ConversationRunCoordinator {
         }
     }
 
-    /// Also returns the worktrees the delete archived, whose directories the
-    /// caller removes.
     pub(super) async fn delete_conversation(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         conversation_id: &ConversationID,
-    ) -> Result<(ConversationDeleteResult, Vec<ReleasedWorktree>), CoreError> {
+    ) -> Result<ConversationDeleteResult, CoreError> {
         // No run opens while the conversation goes.
         let _launch = self.lock_launch(conversation_id).await;
-        if let Some(mcp) = self.mcp.get() {
-            mcp.revoke_conversation(conversation_id);
+        if let Some(tools) = self.session_tools.get() {
+            tools.revoke_conversation(conversation_id);
         }
         let active_run_ids = {
             let runs = self.active_runs().await;
@@ -3168,7 +3215,7 @@ impl ConversationRunCoordinator {
                 .await?;
         }
 
-        let harness_sessions = chat.harness_sessions(conversation_id).await?;
+        let harness_sessions = chat.reader.harness_sessions(conversation_id).await?;
         let mut harness_session_cleanup = Vec::with_capacity(harness_sessions.len());
         for (engine_id, agent_session_id) in harness_sessions {
             let agent_id = AgentId(engine_id.0.clone());
@@ -3212,18 +3259,15 @@ impl ConversationRunCoordinator {
             harness_session_cleanup.push(cleanup);
         }
 
-        let released = chat.delete_conversation(conversation_id).await?;
+        chat.runs.delete_conversation(conversation_id).await?;
         self.attention.forget_conversation(conversation_id);
         self.attribution.forget_conversation(conversation_id);
         self.forget_prompted_runs(conversation_id);
-        Ok((
-            ConversationDeleteResult {
-                conversation_id: conversation_id.clone(),
-                harness_session_cleanup,
-                worktrees: Vec::new(),
-            },
-            released,
-        ))
+        Ok(ConversationDeleteResult {
+            conversation_id: conversation_id.clone(),
+            harness_session_cleanup,
+            worktrees: Vec::new(),
+        })
     }
 
     /// Ottam is quitting. The app's shutdown preparation stops adapters
@@ -3250,7 +3294,11 @@ impl ConversationRunCoordinator {
             cancel.cancel();
         }
         for (_, finished, worker_abort) in active_runs {
-            wait_for_conversation_worker(&finished, worker_abort.as_ref()).await;
+            wait_for_conversation_worker(
+                &finished,
+                worker_abort.as_ref(),
+                self.limits.cancel_grace,
+            ).await;
         }
         let orphaned_run_ids = {
             let runs = self.active_runs().await;
@@ -3323,8 +3371,9 @@ impl ConversationRunCoordinator {
 async fn wait_for_conversation_worker(
     finished: &CancellationToken,
     worker_abort: Option<&tokio::task::AbortHandle>,
+    grace: Duration,
 ) {
-    if tokio::time::timeout(CONVERSATION_CANCEL_GRACE_PERIOD, finished.cancelled())
+    if tokio::time::timeout(grace, finished.cancelled())
         .await
         .is_ok()
     {
@@ -3332,7 +3381,7 @@ async fn wait_for_conversation_worker(
     }
     if let Some(worker_abort) = worker_abort {
         worker_abort.abort();
-        let _ = tokio::time::timeout(CONVERSATION_CANCEL_GRACE_PERIOD, finished.cancelled()).await;
+        let _ = tokio::time::timeout(grace, finished.cancelled()).await;
     }
 }
 
@@ -3766,7 +3815,11 @@ async fn record_confirmed_session(
 /// A session the run opened or restored keeps the token it was sent. One
 /// that became live between the grant and its resolution was continued and
 /// already holds a token, so the new one is given up.
-fn bind_mcp_grant(grant: Option<McpGrant>, session_id: &HarnessSessionId, origin: SessionOrigin) {
+fn bind_tool_grant(
+    grant: Option<Box<dyn PendingGrant>>,
+    session_id: &HarnessSessionId,
+    origin: SessionOrigin,
+) {
     if let Some(grant) = grant {
         if origin != SessionOrigin::Continued {
             grant.bind(session_id.clone());
@@ -3859,6 +3912,7 @@ async fn record_history_seed(context: &ConversationRunContext, seed: Option<Hist
     };
     match context
         .chat
+        .runs
         .mark_run_history_seeded(
             &context.conversation_id,
             &context.run_id,
@@ -3882,6 +3936,7 @@ async fn record_history_seed(context: &ConversationRunContext, seed: Option<Hist
 async fn unseed_history(context: &ConversationRunContext) {
     if let Err(error) = context
         .chat
+        .runs
         .unmark_run_history_seeded(&context.conversation_id, &context.run_id)
         .await
     {
@@ -3924,15 +3979,16 @@ fn notes_unread(completion: &ConversationRunCompletion) -> Option<PutBack> {
 
 /// The agents earlier runs used, newest first, as `engine (model)`.
 async fn earlier_agents(context: &ConversationRunContext) -> Vec<String> {
-    let Ok(page) = context
+    let Ok(runs) = context
         .chat
-        .list_runs(&context.conversation_id, Some(50), None)
+        .reader
+        .recent_runs(&context.conversation_id, 50)
         .await
     else {
         return Vec::new();
     };
     let mut agents: Vec<String> = Vec::new();
-    for run in page.runs.iter().filter(|run| run.run_id != context.run_id) {
+    for run in runs.iter().filter(|run| run.run_id != context.run_id) {
         let agent = match &run.model_id {
             Some(model) => format!("{} ({model})", run.engine_id.0),
             None => run.engine_id.0.clone(),

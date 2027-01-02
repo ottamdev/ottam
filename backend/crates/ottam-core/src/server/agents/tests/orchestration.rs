@@ -125,11 +125,11 @@ fn memory_bridge(
         MAX_DEFERRED_AGENT_REQUESTS,
     );
     let chat = env.chat.clone();
-    bridge.install_delegation(DelegationHost {
-        chats: Arc::new(move |_| chat.clone()),
-        database: env.database.clone(),
-        worktrees: None,
-    });
+    bridge.install_delegation(
+        Arc::new(move |_| chat.clone()),
+        env.database.clone(),
+        None,
+    );
     // Drains the client's stream, keeping only what asks the user.
     let (asks_tx, asks_rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -1347,7 +1347,10 @@ async fn a_restart_sends_nothing_ambiguous_again() {
             assert!(restarted
                 .bridge
                 .conversation
-                .deliver_waiting(&restarted.env.chat, &parent_id)
+                .deliver_waiting(
+                    &restarted.bridge.conversations(restarted.env.chat.clone()),
+                    &parent_id,
+                )
                 .await
                 .is_none());
             assert_eq!(restarted.prompts_sent(), 0, "crash: {crash}");

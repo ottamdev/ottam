@@ -81,6 +81,22 @@ reject "the ACP SDK in Core" 'agent[-_]client[-_]protocol' \
 reject "an orchestrator dependency on Core, storage, ACP, or MCP" \
   "$DEPENDENCY(ottam-(core|storage|acp|mcp)|agent-client-protocol|rmcp|diesel)" \
   backend/crates/ottam-orchestrator/Cargo.toml
+# The run coordinator reaches the rest of Core only through the interfaces in
+# `ports.rs`, which `host.rs` implements. Its fakes and their test keep to the
+# same rule, so they show it runs without Core.
+AGENTS="$CORE/src/server/agents"
+COORDINATOR=(
+  "$AGENTS/conversation_runner.rs" "$AGENTS/conversation_runner"
+  "$AGENTS/attribution.rs" "$AGENTS/task_index.rs" "$AGENTS/events.rs"
+  "$AGENTS/native_subagents.rs" "$AGENTS/permission.rs" "$AGENTS/ports.rs"
+  "$AGENTS/fakes.rs" "$AGENTS/two_provider_tests.rs"
+)
+reject "storage, Git, MCP, ACP, terminal, or JSONL types in the run coordinator" \
+  'ottam_(storage|git|mcp|acp|terminal)|diesel::|Protocol(Notification|Request|Response)' \
+  "${COORDINATOR[@]}"
+reject "a Core service named by the run coordinator" \
+  'server::(chat|outbound|client_link|worktrees|attention|workspaces|responses|request_params)([^[:alnum:]_]|$)|super::(host|services|requests|conversation_recorder)([^[:alnum:]_]|$)' \
+  "${COORDINATOR[@]}"
 # MCP carries tool calls: Core hands it storage, the toolchain and the
 # orchestrator, and it never reaches back into Core, a harness or SQL.
 reject "an MCP dependency on Core, ACP, or Diesel" \
@@ -90,7 +106,7 @@ reject "an MCP dependency on Core, ACP, or Diesel" \
 # caller.
 reject "an MCP SDK dependency in Core" "${DEPENDENCY}rmcp" "$CORE/Cargo.toml"
 reject "an agent caller built outside the MCP proxy" 'for_validated_session' \
-  "$CORE/src" --include='*.rs' --exclude='tests.rs' --exclude-dir='tests'
+  "$CORE/src" --include='*.rs' --exclude='tests.rs' --exclude='*_tests.rs' --exclude-dir='tests'
 # One Core process serves every window; only the app runtime builds its client.
 reject "Core client construction outside OttamAppRuntime" \
   'OttamCoreProcessClient[[:space:]]*\(' app/Sources/OttamApp \

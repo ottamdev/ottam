@@ -11,6 +11,7 @@
 //! lets it and any checkout finish, and launch archives a source whose
 //! folder is gone.
 
+use super::agents::ports::{HeldCheckout, RemovalMark, SoleRemoval};
 use super::chat::NewWorktreeSource;
 use super::deferred::DeferredLane;
 use super::request_params::{decode_params, InvalidParamsLog};
@@ -20,20 +21,18 @@ use crate::core_error::CoreError;
 use crate::git::run_blocking;
 use ottam_git::git;
 use ottam_protocol::{
-    ConversationCreateParams, ConversationID, ConversationListChangedParams, ProjectSourceID,
-    ProtocolNotification, ProtocolRequest, RequestID, WorkingRootSelection, WorkspaceID,
-    WorktreeRemoval, WorktreeRemoveResult, WorktreeSourceParams, WorktreeStatusResult,
-    METHOD_CONVERSATION_LIST_CHANGED,
+    ConversationCreateParams, ConversationID, ConversationListChangedParams, ProjectID,
+    ProjectSourceID, ProtocolNotification, ProtocolRequest, RequestID, WorkingRootSelection,
+    WorkspaceID, WorktreeRemoval, WorktreeRemoveResult, WorktreeSourceParams, WorktreeStatusResult,
+    WorktreeSummary, METHOD_CONVERSATION_LIST_CHANGED,
 };
 use ottam_storage::database::recorded_transaction;
-use ottam_storage::models::{
-    ConversationId, ManagedWorktree, ProjectId, ProjectSourceId, WorkspaceId,
-};
+use ottam_storage::models::{ManagedWorktree, ProjectId, ProjectSourceId, WorkspaceId};
 use ottam_storage::repositories::{ProjectRepository, ReleasedWorktree, WorkspaceRepository};
 use ottam_storage::{worktrees_root, Database, StorageError};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
+use tokio::sync::{mpsc, oneshot};
 
 /// Worktree checkouts and removals run on their own lane: each can hold its
 /// slot for as long as git takes to write or delete a tree.
@@ -766,28 +765,6 @@ pub(in crate::server) enum WorktreeCommand {
     },
 }
 
-/// What a parent asks to remove: the worktree only `conversation` works in,
-/// whose commits the parent's checkout at `parent_path` must all hold.
-pub(in crate::server) struct SoleRemoval {
-    pub workspace_id: WorkspaceID,
-    pub source_id: ProjectSourceId,
-    pub conversation: ConversationId,
-    pub parent_path: String,
-    /// What the caller keeps in place while the removal runs, as
-    /// delegation's folder mark: dropped once the removal is settled, or
-    /// refused or abandoned before Git starts, whether or not the caller
-    /// still waits.
-    pub mark: Box<dyn RemovalMark>,
-}
-
-/// Delegation's folder mark, carried with a parent's removal
-/// ([`SoleRemoval::mark`]).
-pub(in crate::server) trait RemovalMark: Send {
-    /// Git removed the folder; called before the mark drops, so it can tell
-    /// a removal that kept the folder from one that did not.
-    fn folder_removed(&mut self);
-}
-
 /// Worktrees for work that runs beside the dispatcher, as delegation does.
 /// Checkouts share the dispatcher's lane, so they count against the same
 /// slots its requests do; removals go through the dispatcher itself.
@@ -796,13 +773,6 @@ pub(in crate::server) struct WorktreeHost {
     lane: DeferredLane,
     database: Database,
     commands: mpsc::UnboundedSender<WorktreeCommand>,
-}
-
-/// A checkout made for a caller, which holds its lane slot until the
-/// checkout is recorded or discarded.
-pub(in crate::server) struct HeldCheckout {
-    pub created: CreatedCheckout,
-    _slot: OwnedSemaphorePermit,
 }
 
 impl WorktreeHost {
@@ -822,11 +792,13 @@ impl WorktreeHost {
     /// `head_path` stands. Fails at once when the lane is full.
     pub(in crate::server) async fn checkout(
         &self,
-        workspace_id: WorkspaceId,
-        project_id: ProjectId,
+        workspace_id: &WorkspaceID,
+        project_id: &ProjectID,
         head_path: String,
         message: String,
     ) -> Result<HeldCheckout, CoreError> {
+        let workspace_id = WorkspaceId::try_from(workspace_id.0.as_str())?;
+        let project_id = ProjectId::try_from(project_id.0.as_str())?;
         let slot = self.lane.try_acquire().map_err(|()| worktree_busy())?;
         let CheckoutInputs {
             project_name,
@@ -846,15 +818,31 @@ impl WorktreeHost {
         })
         .await?;
         Ok(HeldCheckout {
-            created,
-            _slot: slot,
+            canonical_path: created.canonical_path,
+            primary_path: created.primary_path,
+            worktree: WorktreeSummary {
+                branch: created.worktree.branch,
+                base_commit: created.worktree.base_commit,
+            },
+            base_ref: created.worktree.base_ref,
+            slot: Box::new(slot),
         })
     }
 
     /// Undo a checkout whose conversation was never recorded.
     pub(in crate::server) async fn discard(&self, held: HeldCheckout) {
         let _ = run_blocking("worktreeDiscard", move || {
-            discard_checkout(&held.created);
+            discard_checkout(&CreatedCheckout {
+                canonical_path: held.canonical_path,
+                primary_path: held.primary_path,
+                worktree: ManagedWorktree {
+                    branch: held.worktree.branch,
+                    base_commit: held.worktree.base_commit,
+                    base_ref: held.base_ref,
+                },
+            });
+            // Freed once Git is done with the folder.
+            drop(held.slot);
             Ok(())
         })
         .await;
@@ -1229,13 +1217,16 @@ impl AgentServer {
         let Some(commands) = self.worktree_commands.clone() else {
             return refuse(worktree_busy(), reply);
         };
-        let reserved = ProjectSourceID(source_id.to_string());
+        let reserved = source_id;
         if self.removing_sources.contains(&reserved) {
             return refuse(worktree_removing(), reply);
         }
-        let working = ConversationID(conversation.to_string());
+        let source_id = match ProjectSourceId::try_from(reserved.0.as_str()) {
+            Ok(source_id) => source_id,
+            Err(error) => return refuse(error.into(), reply),
+        };
         if let Some(bridge) = self.agent_bridge.as_ref() {
-            if bridge.is_conversation_working(&working).await {
+            if bridge.is_conversation_working(&conversation).await {
                 let error = CoreError::new("conversationWorking", "the conversation is working")
                     .recoverable(true);
                 return refuse(error, reply);
@@ -1245,7 +1236,7 @@ impl AgentServer {
             .database
             .run("worktree.removeSole", move |connection| {
                 let conversations = ProjectRepository::conversations_on_source(connection, &source_id)?;
-                if conversations.iter().any(|other| *other != conversation) {
+                if conversations.iter().any(|other| other.to_string() != conversation.0) {
                     return Err(StorageError::new(
                         "worktreeShared",
                         "another conversation works in this worktree",

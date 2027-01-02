@@ -8,13 +8,57 @@
 //! child's own session sends with the thread it belongs to. Attribution of
 //! the child session itself lives in `attribution.rs` (rule 9).
 use ottam_agent::{SubagentFollowUpTool, SubagentHandbackTool, SubagentMessageTools};
-use crate::server::chat::{
-    image_call, NATIVE_ANCHOR_KEY, NATIVE_FOLLOW_UP_STAMP, NATIVE_THREAD_STAMP,
-};
 use ottam_protocol::{AgentUpdate, SubagentThreadState, TranscriptAdapterMetadata};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::sync::Mutex as StdMutex;
+
+/// The key core's synthetic anchor call carries for a native subagent: the
+/// thread record on `subagent_spawned`, the state on `subagent_state_update`.
+/// A native session has no control call, so core writes one at the spawn's
+/// position (see `docs/architecture/backend/persistence.md`).
+pub(in crate::server) const NATIVE_ANCHOR_KEY: &str = "ottamSubagent";
+
+/// The key the forwarder stamps on a native child's tool payloads, naming the
+/// thread of the session they arrived on, as `ottamSessionID` names it.
+pub(in crate::server) const NATIVE_THREAD_STAMP: &str = "ottamSubagentThreadID";
+
+/// The key the forwarder stamps on a parent's call that messaged a running
+/// subagent: `{threadID, message}`.
+pub(in crate::server) const NATIVE_FOLLOW_UP_STAMP: &str = "ottamSubagentFollowUp";
+
+/// The thread id of a native child session. A resumed subagent's
+/// `:generation:<n>` session is a new run of the same subagent, so it joins
+/// the thread its first session opened.
+pub(in crate::server) fn native_thread_id(child_session: &str) -> String {
+    format!("subagent:{}", native_subagent_id(child_session))
+}
+
+/// The subagent a native child session belongs to: its id without the
+/// `:generation:<n>` both adapters append to a resumed run's session.
+pub(in crate::server) fn native_subagent_id(child_session: &str) -> &str {
+    match child_session.rsplit_once(":generation:") {
+        Some((base, generation))
+            if !base.is_empty()
+                && !generation.is_empty()
+                && generation.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            base
+        }
+        _ => child_session,
+    }
+}
+
+/// An image is stored as a completed call, so it rides the tool path: a
+/// subagent's image takes its thread's stamp there.
+pub(in crate::server) fn image_call(
+    content: serde_json::Value,
+    message_id: Option<String>,
+) -> AgentUpdate {
+    AgentUpdate::ToolCall {
+        payload: serde_json::json!({"_ottamImage": true, "messageID": message_id, "title": "Image", "status": "completed", "content": [content]}),
+    }
+}
 
 /// The anchor call of one run of the subagent in `thread_id`. A resumed run
 /// gets its own anchor in the same thread; its `prompt` is the parent's

@@ -39,7 +39,8 @@ pub use oauth::redirect_port;
 pub use proxy::{McpProxy, McpSessions};
 pub use runtime::{McpNotice, McpNoticeSink, McpRuntime, McpToolchain};
 pub use secrets::{default_secret_store, SecretStore};
-pub use service::{McpService, SessionGrant};
+pub use ottam_orchestrator::SessionGrant;
+pub use service::McpService;
 pub use tokens::{McpCaller, McpGrant, McpTokens};
 
 use ottam_agent::{HarnessAdapter, McpServerEntry};

@@ -7,5 +7,5 @@ mod native_test;
 mod providers;
 
 #[cfg(test)]
-pub(crate) use providers::registry_with_runtime_probe;
+pub(crate) use providers::{read_acp_extensions, registry_with_runtime_probe};
 pub use providers::{unattended_registry, CoreAdapterFactory};

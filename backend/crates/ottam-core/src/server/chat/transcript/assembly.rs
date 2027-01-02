@@ -151,7 +151,7 @@ impl TranscriptAssembler<'_> {
             // spawned in; this run has none to revise.
             AgentUpdate::ToolCallUpdate { payload }
                 if self.state.tool.is_none()
-                    && payload.get(super::subagents::NATIVE_ANCHOR_KEY).is_some() =>
+                    && payload.get(super::NATIVE_ANCHOR_KEY).is_some() =>
             {
                 tracing::debug!(
                     run = self.run,
@@ -210,7 +210,7 @@ impl TranscriptAssembler<'_> {
                     .or(metadata.adapter.session_id);
                 metadata.resolve_thread(
                     payload
-                        .get(super::subagents::NATIVE_THREAD_STAMP)
+                        .get(super::NATIVE_THREAD_STAMP)
                         .and_then(Value::as_str),
                 );
                 // A subagent's call is not the parent's, and neither is
@@ -262,7 +262,7 @@ impl TranscriptAssembler<'_> {
             }
             AgentUpdate::Plan { payload } => {
                 let thread = payload
-                    .get(super::subagents::NATIVE_THREAD_STAMP)
+                    .get(super::NATIVE_THREAD_STAMP)
                     .and_then(Value::as_str);
                 // A subagent's plan is not the parent's: the parent's open
                 // text segment stays open around it.

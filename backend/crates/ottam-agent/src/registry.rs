@@ -8,7 +8,7 @@ use crate::{
     HarnessAuthState, HarnessError, HarnessErrorKind, HomeArgument, HomeSetting, HomeTarget,
     HomeVariable, LaunchConfig, McpConnections, RuntimeAvailability, RuntimeSource, SignInProof,
     SignInScope, SubagentFollowUpTool, SubagentHandbackTool, SubagentMessageTools,
-    TerminalLoginReveal,
+    TerminalLoginReveal, UpdateExtensions,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -1898,6 +1898,11 @@ impl AgentRegistry {
                 };
                 status
             }))
+    }
+
+    /// See [`AdapterFactory::read_extensions`].
+    pub fn read_extensions(&self, payload: &serde_json::Value) -> UpdateExtensions {
+        self.factory.read_extensions(payload)
     }
 
     pub async fn running_adapter(

@@ -20,10 +20,8 @@ use super::tokens::{GrantRequest, McpGrant, TokenScope};
 use super::upstream::McpWorkspace;
 use crate::error::{McpError, McpErrorKind};
 use futures::future::BoxFuture;
-use ottam_agent::{
-    AgentId, HarnessAdapter, HarnessPermissionBroker, HomeLayout, McpConnections, McpServerEntry,
-};
-use ottam_orchestrator::Orchestrator;
+use ottam_agent::{HarnessPermissionBroker, HomeLayout, McpConnections, McpServerEntry};
+use ottam_orchestrator::{GrantedTools, Orchestrator, PendingGrant, SessionGrant, SessionTools};
 use ottam_protocol::{
     ConversationID, McpImportCandidatesResult, McpImportSource, McpServerConfig, McpServerID,
     McpServerState, McpServerStatus, McpServerSummary, McpServerTransport, McpSignInFinishedParams,
@@ -31,7 +29,7 @@ use ottam_protocol::{
 };
 use rmcp::model::{ElicitRequestParams, ElicitResult};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -60,15 +58,20 @@ struct ProxyLink {
     sync: tokio::sync::Mutex<()>,
 }
 
-/// The session a run is about to open or restore.
-pub struct SessionGrant<'a> {
-    pub adapter: &'a Arc<dyn HarnessAdapter>,
-    pub workspace_id: WorkspaceID,
-    pub conversation_id: ConversationID,
-    pub agent_id: AgentId,
-    /// The session's working directory, where an existing setup's
-    /// project-scoped servers are looked up.
-    pub cwd: &'a Path,
+impl SessionTools for McpService {
+    fn grant<'a>(
+        &'a self,
+        session: SessionGrant<'a>,
+    ) -> BoxFuture<'a, Option<GrantedTools>> {
+        Box::pin(async move {
+            let (grant, entries) = McpService::grant(self, session).await?;
+            Some((Box::new(grant) as Box<dyn PendingGrant>, entries))
+        })
+    }
+
+    fn revoke_conversation(&self, conversation_id: &ConversationID) {
+        McpService::revoke_conversation(self, conversation_id);
+    }
 }
 
 impl McpService {

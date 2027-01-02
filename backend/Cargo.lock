@@ -1658,6 +1658,7 @@ dependencies = [
 name = "ottam-core"
 version = "26.12.4"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "ctor",

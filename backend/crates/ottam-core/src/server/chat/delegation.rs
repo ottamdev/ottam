@@ -5,67 +5,18 @@
 use super::ids::{parse_conversation_id, parse_input_id, parse_run_id};
 use super::ChatService;
 use crate::core_error::CoreError;
+use crate::server::agents::ports::{DelegatedChild, NewChild, PutBack, WaitingNote};
 use chrono::Utc;
 use diesel::sqlite::SqliteConnection;
 use ottam_protocol::{
     ConversationID, ConversationListTranscriptParams, ConversationMessageID,
     ConversationReadTranscriptBodyParams, ConversationRunID, ConversationRunInput,
     ConversationRunInputID, ConversationRunStatus, ConversationTranscriptItem, DelegationActivity,
-    DelegationNote, DelegationTask, TranscriptItemKind,
+    DelegationNote, TranscriptItemKind,
 };
 use ottam_storage::error::StorageError;
 use ottam_storage::models::{ConversationId, ConversationMessageId, MessageRole, MessageSource};
 use ottam_storage::repositories::{ConversationRepository, DelegationLink};
-
-/// A delegated child, as its parent lists it.
-#[derive(Debug, Clone)]
-pub(in crate::server) struct DelegatedChild {
-    pub(in crate::server) conversation_id: ConversationID,
-    pub(in crate::server) name: String,
-    /// The task it was delegated, as its parent named it.
-    pub(in crate::server) task_title: String,
-}
-
-/// What links a delegated child to its parent.
-#[derive(Debug, Clone)]
-pub(in crate::server) struct ChildLink {
-    pub(in crate::server) parent: ConversationID,
-    pub(in crate::server) agent_name: String,
-    pub(in crate::server) task_title: String,
-    pub(in crate::server) delegation_key: String,
-    /// The parent's approval setting, which the child copies.
-    pub(in crate::server) always_allow_tool_actions: bool,
-    /// The seed the child's tile is drawn from: a random one ad hoc, none
-    /// for a named agent's child, which draws its agent's current tile.
-    pub(in crate::server) avatar_seed: Option<u32>,
-    /// The named agent the child was started as, by id, so it keeps
-    /// following that agent's tile when the agent is renamed.
-    pub(in crate::server) named_agent_id: Option<String>,
-    /// The parent's run that called `delegate`, so clients can show the
-    /// child in that turn when the agent's transcript hides the call.
-    pub(in crate::server) from_run: Option<ConversationRunID>,
-}
-
-/// What makes a conversation being created a delegated child.
-pub(in crate::server) struct NewChild {
-    pub(in crate::server) link: ChildLink,
-    /// Kept with the child's first message.
-    pub(in crate::server) task: DelegationTask,
-}
-
-/// How notes a run was to carry wait again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::server) enum PutBack {
-    /// The run never started: they wait as before.
-    AsBefore,
-    /// Its prompt was never taken: they wait for the user. A deferred report
-    /// stays deferred, waking no one, so its child still offers Send to
-    /// Parent and that sends it.
-    Held,
-    /// Its prompt may have been taken: every note waits for the user,
-    /// deferred reports too, so no wake carries one again on its own.
-    AllHeld,
-}
 
 /// A note delivery's delegation record, in its message's `note_json`: the
 /// notes its text holds.
@@ -73,15 +24,6 @@ pub(in crate::server) enum PutBack {
 #[serde(rename_all = "camelCase")]
 struct CarriedNotes {
     carried_notes: Vec<ConversationMessageID>,
-}
-
-/// A note no prompt has carried yet.
-#[derive(Debug, Clone)]
-pub(in crate::server) struct WaitingNote {
-    pub(in crate::server) message_id: ConversationMessageID,
-    pub(in crate::server) note: DelegationNote,
-    /// The child's final message, as much as the parent's prompt carries.
-    pub(in crate::server) report: String,
 }
 
 /// Finished runs' counts kept before the cache starts over.

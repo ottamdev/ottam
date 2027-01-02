@@ -1,3 +1,4 @@
+use super::attention::Attention;
 use super::client_link::ClientLink;
 use super::deferred::{DeferredLane, DeferredResponseTasks};
 use super::outbound::{ConnectionId, OutboundSink};
@@ -11,6 +12,8 @@ use ottam_agent::{
 };
 
 use super::chat::ChatService;
+use super::worktrees::WorktreeHost;
+use ottam_storage::Database;
 use ottam_protocol::{
     AgentAdapterInstallState, AgentAdapterPackage, AgentRuntimeStatus, AgentSignInEventParams,
     AgentUpdateStatus,
@@ -30,22 +33,30 @@ mod attribution;
 mod conversation_recorder;
 mod conversation_runner;
 mod events;
+#[cfg(test)]
+mod fakes;
+mod host;
 pub(super) mod instance_records;
 mod instance_requests;
 mod native_subagents;
 mod permission;
+pub(super) mod ports;
 mod requests;
 pub(super) mod seed_retirement;
 mod services;
 mod task_index;
+#[cfg(test)]
+mod two_provider_tests;
 mod wire;
 use attribution::SessionAttribution;
-use conversation_runner::ConversationRunCoordinator;
-pub(super) use conversation_runner::DelegationHost;
+use conversation_runner::{ConversationRunCoordinator, CoordinatorParts};
 #[cfg(test)]
 use events::forward_harness_update;
 use events::{AgentUpdateForwarders, ConversationUpdateSink};
+use host::AppClient;
+pub(super) use host::{ServerDelegationHost, WorkspaceChats};
 use permission::ServerPermissionBroker;
+use ports::{Client, Conversations, Limits};
 use services::AgentServices;
 #[cfg(test)]
 use wire::adapter_package;
@@ -59,7 +70,20 @@ pub(super) struct AgentRuntimeBridge {
     response_tasks: StdMutex<Option<DeferredResponseTasks>>,
     regular_lane: DeferredLane,
     conversation: Arc<ConversationRunCoordinator>,
+    attention: Arc<Attention>,
     services: AgentServices,
+}
+
+/// What a bridge is assembled from, once its registry exists.
+struct BridgeParts {
+    outbound: OutboundSink,
+    client: Arc<dyn Client>,
+    attribution: SessionAttribution,
+    permission_broker: Arc<ServerPermissionBroker>,
+    registry: Arc<AgentRegistry>,
+    regular_limit: usize,
+    model_catalog: Arc<ModelCatalogService>,
+    limits: Limits,
 }
 
 /// The model catalog Core runs on: persisted under `app_home`, with ACP's
@@ -91,43 +115,73 @@ impl AgentRuntimeBridge {
         model_catalog: Arc<ModelCatalogService>,
         app_home: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
-        let attribution = SessionAttribution::default();
+        let attribution = SessionAttribution::new(Limits::PRODUCTION);
+        let client = AppClient::new(outbound.clone(), client_link);
         let permission_broker = Arc::new(ServerPermissionBroker::new(
-            client_link,
+            client.clone(),
             attribution.clone(),
         ));
-        let permission_control = permission_broker.clone();
-        let broker: Arc<dyn HarnessPermissionBroker> = permission_broker.clone();
         // Core chooses the harness providers; the registry only sees the factory.
         let registry = Arc::new(AgentRegistry::built_in(
             Arc::new(CoreAdapterFactory),
             AdapterServices {
-                permission_broker: broker,
+                permission_broker: permission_broker.clone(),
             },
             app_home,
         ));
+        Self::assemble(BridgeParts {
+            outbound,
+            client,
+            attribution,
+            permission_broker,
+            registry,
+            regular_limit,
+            model_catalog,
+            limits: Limits::PRODUCTION,
+        })
+    }
+
+    fn assemble(parts: BridgeParts) -> Arc<Self> {
+        let BridgeParts {
+            outbound,
+            client,
+            attribution,
+            permission_broker,
+            registry,
+            regular_limit,
+            model_catalog,
+            limits,
+        } = parts;
         let regular_lane = DeferredLane::new(regular_limit);
+        let attention = Attention::new(outbound.clone());
+        let attention_port: Arc<dyn ports::Attention> = attention.clone();
+        let plan_usage = services::plan_usage_service(Arc::clone(&registry), &outbound);
         let conversation: Arc<ConversationRunCoordinator> = Arc::new_cyclic(
             |conversation: &std::sync::Weak<ConversationRunCoordinator>| {
                 let update_sink: std::sync::Weak<dyn ConversationUpdateSink> = conversation.clone();
                 let forwarders = Arc::new(AgentUpdateForwarders::new(
-                    outbound.clone(),
+                    client.clone(),
                     update_sink,
                     attribution.clone(),
                 ));
                 ConversationRunCoordinator::new(
-                    Arc::clone(&registry),
-                    outbound.clone(),
-                    regular_lane.clone(),
-                    forwarders,
-                    attribution,
-                    permission_control,
+                    CoordinatorParts {
+                        registry: Arc::clone(&registry),
+                        client,
+                        attention: Arc::clone(&attention_port),
+                        plan_usage,
+                        limits,
+                        regular_lane: regular_lane.clone(),
+                        forwarders,
+                        attribution,
+                    },
+                    permission_broker.clone(),
                     conversation.clone(),
                 )
             },
         );
         permission_broker.bind_follow_ups(&conversation);
-        permission_broker.bind_attention(conversation.attention());
+        permission_broker.bind_attention(&attention_port);
         let replay_coordinator = Arc::downgrade(&conversation);
         registry.set_replay_live_work_guard(Arc::new(move |agent| {
             replay_coordinator
@@ -146,6 +200,7 @@ impl AgentRuntimeBridge {
             ))),
             regular_lane,
             conversation,
+            attention,
             services,
         })
     }
@@ -171,59 +226,27 @@ impl AgentRuntimeBridge {
         registry: AgentRegistry,
         regular_limit: usize,
     ) -> Arc<Self> {
-        let attribution = SessionAttribution::default();
+        let attribution = SessionAttribution::new(Limits::TEST);
+        let client = AppClient::new(outbound.clone(), client_link);
         let permission_broker = Arc::new(ServerPermissionBroker::new(
-            client_link,
+            client.clone(),
             attribution.clone(),
         ));
-        let permission_control = permission_broker.clone();
-        let registry = Arc::new(registry);
-        let regular_lane = DeferredLane::new(regular_limit);
-        let conversation: Arc<ConversationRunCoordinator> = Arc::new_cyclic(
-            |conversation: &std::sync::Weak<ConversationRunCoordinator>| {
-                let update_sink: std::sync::Weak<dyn ConversationUpdateSink> = conversation.clone();
-                let forwarders = Arc::new(AgentUpdateForwarders::new(
-                    outbound.clone(),
-                    update_sink,
-                    attribution.clone(),
-                ));
-                ConversationRunCoordinator::new(
-                    Arc::clone(&registry),
-                    outbound.clone(),
-                    regular_lane.clone(),
-                    forwarders,
-                    attribution,
-                    permission_control,
-                    conversation.clone(),
-                )
-            },
-        );
-        permission_broker.bind_follow_ups(&conversation);
-        permission_broker.bind_attention(conversation.attention());
-        let replay_coordinator = Arc::downgrade(&conversation);
-        registry.set_replay_live_work_guard(Arc::new(move |agent| {
-            replay_coordinator
-                .upgrade()
-                .is_none_or(|coordinator| coordinator.agent_has_live_work(&agent.0))
-        }));
-        let forwarders = conversation.forwarders();
-        let services = AgentServices::new(
-            Arc::clone(&registry),
-            outbound.clone(),
-            Arc::new(ModelCatalogService::load(None)),
-        );
-        Arc::new(Self {
-            outbound: outbound.clone(),
+        Self::assemble(BridgeParts {
+            outbound,
+            client,
+            attribution,
             permission_broker,
-            forwarders,
-            response_tasks: StdMutex::new(Some(DeferredResponseTasks::new(
-                outbound.clone(),
-                "agent response",
-            ))),
-            regular_lane,
-            conversation,
-            services,
+            registry: Arc::new(registry),
+            regular_limit,
+            model_catalog: Arc::new(ModelCatalogService::load(None)),
+            limits: Limits::TEST,
         })
+    }
+
+    /// `chat` as the coordinator sees it.
+    fn conversations(&self, chat: ChatService) -> Conversations {
+        host::conversations(chat, self.outbound.clone())
     }
 
     pub(super) fn registry(&self) -> Arc<AgentRegistry> {
@@ -285,19 +308,33 @@ impl AgentRuntimeBridge {
 
     /// Which conversations want the user. Anything outside the bridge holds
     /// it weakly, since it holds an outbound sink.
-    pub(super) fn attention(&self) -> &Arc<super::attention::Attention> {
-        self.conversation.attention()
+    pub(super) fn attention(&self) -> &Arc<Attention> {
+        &self.attention
     }
 
     /// Give every session the run coordinator opens from now on the servers
     /// on for its workspace.
     pub(super) fn install_mcp(&self, service: ottam_mcp::McpService) {
-        self.conversation.install_mcp(service);
+        self.conversation.install_session_tools(Arc::new(service));
     }
 
-    pub(super) fn install_delegation(&self, host: DelegationHost) {
+    /// Give delegation the chats of any workspace, the database named agents
+    /// are kept in, and worktrees for isolated children, without which a
+    /// worktree delegation is refused.
+    pub(super) fn install_delegation(
+        &self,
+        chats: WorkspaceChats,
+        database: Database,
+        worktrees: Option<WorktreeHost>,
+    ) {
+        let host = ServerDelegationHost {
+            chats,
+            outbound: self.outbound.clone(),
+            database,
+            worktrees,
+        };
         self.conversation
-            .install_delegation(host, self.services.model_catalog());
+            .install_delegation(Arc::new(host), self.services.model_catalog());
     }
 
     /// What the proxy's `ottam` path answers with.
@@ -313,7 +350,7 @@ impl AgentRuntimeBridge {
     ) -> Result<ottam_protocol::ConversationContinueDelegationResult, CoreError> {
         let delivered = self
             .conversation
-            .continue_delegation(chat, conversation_id)
+            .continue_delegation(&self.conversations(chat.clone()), conversation_id)
             .await?;
         Ok(ottam_protocol::ConversationContinueDelegationResult { run: delivered.run })
     }
@@ -327,7 +364,11 @@ impl AgentRuntimeBridge {
     ) -> Result<ottam_protocol::ConversationSendToParentResult, CoreError> {
         let delivered = self
             .conversation
-            .send_to_parent(chat, workspace_id, conversation_id)
+            .send_to_parent(
+                &self.conversations(chat.clone()),
+                workspace_id,
+                conversation_id,
+            )
             .await?;
         Ok(ottam_protocol::ConversationSendToParentResult { run: delivered.run })
     }
@@ -493,7 +534,7 @@ impl AgentRuntimeBridge {
         self.services
             .retry_failed_upgrades(&AgentId::new(&params.engine_id.0));
         self.conversation
-            .start_conversation_run(params, chat, working_root, project_id)
+            .start_conversation_run(params, self.conversations(chat), working_root, project_id)
             .await
     }
 
@@ -506,7 +547,7 @@ impl AgentRuntimeBridge {
     ) -> Result<ConversationSteerRunResult, CoreError> {
         self.reap_finished_responses();
         self.conversation
-            .steer_conversation_run(params, chat, working_root, project_id)
+            .steer_conversation_run(params, self.conversations(chat), working_root, project_id)
             .await
     }
 
@@ -529,7 +570,9 @@ impl AgentRuntimeBridge {
         chat: &ChatService,
         params: &ConversationSetModeParams,
     ) -> Result<ConversationSetModeResult, CoreError> {
-        self.conversation.set_conversation_mode(chat, params).await
+        self.conversation
+            .set_conversation_mode(&self.conversations(chat.clone()), params)
+            .await
     }
 
     pub(super) async fn cancel_conversation_run(
@@ -538,12 +581,13 @@ impl AgentRuntimeBridge {
         conversation_id: &ConversationID,
         run_id: &ConversationRunID,
     ) -> Result<ConversationCancelRunResult, CoreError> {
+        let chat = self.conversations(chat.clone());
         let result = self
             .conversation
-            .cancel_conversation_run(chat, conversation_id, run_id)
+            .cancel_conversation_run(&chat, conversation_id, run_id)
             .await?;
         // Stopping a parent's turn stops the children it delegated to.
-        self.conversation.stop_children(chat, conversation_id).await;
+        self.conversation.stop_children(&chat, conversation_id).await;
         Ok(result)
     }
 
@@ -575,7 +619,12 @@ impl AgentRuntimeBridge {
         engine_id: &ottam_protocol::EngineID,
     ) -> Result<(tokio::sync::OwnedSemaphorePermit, AgentId), CoreError> {
         self.conversation
-            .reserve_followup_launch(chat, conversation_id, input_id, engine_id)
+            .reserve_followup_launch(
+                &self.conversations(chat.clone()),
+                conversation_id,
+                input_id,
+                engine_id,
+            )
             .await
     }
 
@@ -605,9 +654,19 @@ impl AgentRuntimeBridge {
                 ottam_orchestrator::ChildrenOnDelete::Delete
             }
         };
-        self.conversation
-            .delete_with_children(chat, workspace_id, conversation_id, children, confirmed)
-            .await
+        let (chat, released) =
+            host::conversations_for_delete(chat.clone(), self.outbound.clone());
+        let result = self
+            .conversation
+            .delete_with_children(
+                &chat,
+                workspace_id,
+                conversation_id,
+                children,
+                confirmed,
+            )
+            .await?;
+        Ok((result, released.take()))
     }
 
     pub(super) async fn shutdown(&self) {

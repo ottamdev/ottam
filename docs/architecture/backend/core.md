@@ -109,9 +109,10 @@ ACP payloads mean (`ottam-acp/src/metadata.rs`) and the capability matrix.
 
 Stopping work outside a turn crosses crates, so its deadlines are ordered:
 the contract's budget (`OUT_OF_TURN_STOP_BUDGET`, `ottam-agent/src/harness.rs`)
-is shorter than the runner's wait, which is shorter than its cancel grace. The
-runner asserts this whenever Core compiles outside its unit tests. Those tests
-shorten each crate's own value, never the contract's.
+is shorter than the runner's wait, which is shorter than its cancel grace.
+Core asserts this of its production limits (`Limits`,
+`server/agents/ports.rs`) whenever it compiles. Tests shorten each crate's own
+value, never the contract's.
 
 ## Orchestration
 
@@ -123,6 +124,15 @@ Core's coordinator implements it
 (`server/agents/conversation_runner/delegation.rs`). It never depends on
 Core, storage, ACP or MCP (`scripts/check-architecture-rules.sh` guards the
 manifest).
+
+The coordinator names no storage, transcript, Git, MCP, ACP or JSONL type
+(decided 2027-01-01), so it can run, and be tested, without them. What it
+needs from the rest of Core is an interface in `server/agents/ports.rs`, which
+`server/agents/host.rs` implements; `scripts/check-architecture-rules.sh`
+guards the coordinator's files. Each storage method is one whole durable step:
+the coordinator decides when it happens, and the implementation keeps it
+atomic with the live transcript. Recording stays on Core's side, behind
+`RunRecorder`.
 
 An `AgentCaller` is the authority to act as a conversation. Only an entry
 point that has just validated the session builds one, never from a call's

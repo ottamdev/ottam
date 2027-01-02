@@ -11,6 +11,7 @@
 //! forwarder stamps every update from the child's session with its thread.
 //! Either way membership rides in the row's stored metadata JSON beside the
 //! adapter's own metadata: no schema change.
+use super::{NATIVE_ANCHOR_KEY, NATIVE_FOLLOW_UP_STAMP};
 use ottam_protocol::{
     ConversationRunID, ConversationRunStatus, ConversationRunSubagentThreads,
     ConversationTranscriptItem, SubagentThreadSource, SubagentThreadState,
@@ -224,41 +225,6 @@ pub(super) fn track(tool: &mut TranscriptTool, payload: &Value) {
     }
 }
 
-/// The key core's synthetic anchor call carries for a native subagent: the
-/// thread record on `subagent_spawned`, the state on `subagent_state_update`.
-/// A native session has no control call, so core writes one at the spawn's
-/// position (see `docs/architecture/backend/persistence.md`).
-pub(crate) const NATIVE_ANCHOR_KEY: &str = "ottamSubagent";
-
-/// The key the forwarder stamps on a native child's tool payloads, naming the
-/// thread of the session they arrived on, as `ottamSessionID` names it.
-pub(crate) const NATIVE_THREAD_STAMP: &str = "ottamSubagentThreadID";
-
-/// The key the forwarder stamps on a parent's call that messaged a running
-/// subagent: `{threadID, message}`.
-pub(crate) const NATIVE_FOLLOW_UP_STAMP: &str = "ottamSubagentFollowUp";
-
-/// The thread id of a native child session. A resumed subagent's
-/// `:generation:<n>` session is a new run of the same subagent, so it joins
-/// the thread its first session opened.
-pub(crate) fn native_thread_id(child_session: &str) -> String {
-    format!("subagent:{}", native_subagent_id(child_session))
-}
-
-/// The subagent a native child session belongs to: its id without the
-/// `:generation:<n>` both adapters append to a resumed run's session.
-pub(crate) fn native_subagent_id(child_session: &str) -> &str {
-    match child_session.rsplit_once(":generation:") {
-        Some((base, generation))
-            if !base.is_empty()
-                && !generation.is_empty()
-                && generation.bytes().all(|byte| byte.is_ascii_digit()) =>
-        {
-            base
-        }
-        _ => child_session,
-    }
-}
 
 fn track_native(tool: &mut TranscriptTool, anchor: &Value) {
     let thread = tool

@@ -23,11 +23,10 @@ mod sqlite_payload_tests;
 #[cfg(test)]
 mod subagent_tests;
 mod subagents;
-pub(in crate::server) use live::{image_call, TranscriptCoordinator};
-pub(in crate::server) use subagents::{
-    native_subagent_id, native_thread_id, NATIVE_ANCHOR_KEY, NATIVE_FOLLOW_UP_STAMP,
-    NATIVE_THREAD_STAMP,
+use crate::server::agents::ports::{
+    image_call, NATIVE_ANCHOR_KEY, NATIVE_FOLLOW_UP_STAMP, NATIVE_THREAD_STAMP,
 };
+pub(in crate::server) use live::TranscriptCoordinator;
 
 fn core_instance() -> String {
     static INSTANCE: OnceLock<String> = OnceLock::new();
