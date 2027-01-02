@@ -7,6 +7,7 @@ use super::native_test::NativeTestAdapter;
 use ottam_acp::AcpHarnessAdapter;
 use ottam_agent::{
     AdapterFactory, AdapterServices, AgentDefinition, AgentRegistry, HarnessAdapter,
+    UpdateExtensions,
 };
 use std::sync::Arc;
 
@@ -31,6 +32,22 @@ impl AdapterFactory for CoreAdapterFactory {
             generation,
             services.permission_broker,
         ))
+    }
+
+    fn read_extensions(&self, payload: &serde_json::Value) -> UpdateExtensions {
+        read_acp_extensions(payload)
+    }
+}
+
+pub(crate) fn read_acp_extensions(payload: &serde_json::Value) -> UpdateExtensions {
+    let mut signal = ottam_acp::metadata::session_signal(payload);
+    if let Some(signal) = &mut signal {
+        ottam_acp::reword_refresh_lock_failure(signal);
+    }
+    UpdateExtensions {
+        signal,
+        ends_own_cycle: ottam_acp::metadata::autonomous_origin(payload),
+        unknown: ottam_acp::metadata::has_unknown_extensions(payload),
     }
 }
 

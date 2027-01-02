@@ -15,19 +15,17 @@
 
 use super::{
     wait_for_conversation_worker, ActiveConversationRun, ConversationRunCompletionGuard,
-    ConversationRunContext, ConversationRunCoordinator, CONVERSATION_CANCEL_GRACE_PERIOD,
+    ConversationRunContext, ConversationRunCoordinator,
 };
 use ottam_agent::{
     AdapterLifecycleState, AdapterStatus, AgentId, HarnessAdapter, HarnessError, HarnessErrorKind,
     HarnessSessionId,
 };
-#[cfg(not(test))]
-use ottam_agent::OUT_OF_TURN_STOP_BUDGET;
 use crate::core_error::CoreError;
 use crate::server::agents::attribution::{
     AttributionOp, DropReason, FollowUpJoin, OpenRequest, RunEnd, SessionKey,
 };
-use crate::server::agents::conversation_recorder::ConversationRecorder;
+use crate::server::agents::ports::Limits;
 use crate::server::agents::task_index::TaskOwner;
 use ottam_protocol::{
     AgentStopReason, AgentUpdate, ConversationEventKind, ConversationID, ConversationRunStatus,
@@ -44,53 +42,16 @@ use tokio::sync::{watch, Notify, OwnedSemaphorePermit};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-/// After Claude reports an autonomous cycle's result, how long the run waits
-/// for anything more before it closes. Batched notifications report a
-/// placeholder result first, so an early close is possible; it costs a
-/// second follow-up run, not output.
-#[cfg(not(test))]
-const SETTLE_WINDOW: Duration = Duration::from_secs(5);
-#[cfg(test)]
-const SETTLE_WINDOW: Duration = Duration::from_millis(150);
-
-/// How long a run with no open tool call or permission waits for output
-/// before it closes. Covers agents that report no result, such as a task
-/// stop's acknowledgment.
-#[cfg(not(test))]
-const IDLE_GAP: Duration = Duration::from_secs(30);
-#[cfg(test)]
-const IDLE_GAP: Duration = Duration::from_secs(2);
-
-/// How long a permission request waits for its follow-up to open. The ACP
-/// SDK handles the request inside the agent's dispatch loop, so nothing else
-/// from that agent arrives meanwhile; past this the request goes out
-/// unattributed.
-#[cfg(not(test))]
-const PERMISSION_OPEN_WAIT: Duration = Duration::from_secs(30);
-#[cfg(test)]
-const PERMISSION_OPEN_WAIT: Duration = Duration::from_secs(2);
-
 /// The open waits for another run of the conversation to leave.
 const FOLLOW_UP_BLOCKED: &str = "followUpBlocked";
-
-/// How long a cancel waits to tell the agent to stop its cycle. A plain
-/// cancel answers at once; one that closes the agent's sessions answers
-/// within [`ottam_agent::OUT_OF_TURN_STOP_BUDGET`]. The wait ends before the
-/// cancel grace aborts the worker, so a failed close still ends the run.
-#[cfg(not(test))]
-const OUT_OF_TURN_CANCEL_WAIT: Duration = Duration::from_secs(4);
-#[cfg(test)]
-const OUT_OF_TURN_CANCEL_WAIT: Duration = Duration::from_millis(70);
-#[cfg(not(test))]
-const _: () = assert!(OUT_OF_TURN_STOP_BUDGET.as_millis() < OUT_OF_TURN_CANCEL_WAIT.as_millis());
-const _: () =
-    assert!(OUT_OF_TURN_CANCEL_WAIT.as_millis() < CONVERSATION_CANCEL_GRACE_PERIOD.as_millis());
 
 /// What an autonomous run's close rules watch, fed by the forwarder and the
 /// permission broker.
 pub(in crate::server::agents) struct FollowUpActivity {
     state: StdMutex<ActivityState>,
     changed: Notify,
+    settle_window: Duration,
+    idle_gap: Duration,
 }
 
 struct ActivityState {
@@ -102,7 +63,7 @@ struct ActivityState {
 }
 
 impl FollowUpActivity {
-    fn new() -> Self {
+    pub(in crate::server::agents) fn new(limits: &Limits) -> Self {
         Self {
             state: StdMutex::new(ActivityState {
                 last_output: Instant::now(),
@@ -111,6 +72,8 @@ impl FollowUpActivity {
                 permissions: 0,
             }),
             changed: Notify::new(),
+            settle_window: limits.settle_window,
+            idle_gap: limits.idle_gap,
         }
     }
 
@@ -120,18 +83,14 @@ impl FollowUpActivity {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// An update the forwarder routed to the run.
-    pub(in crate::server::agents) fn observe(&self, update: &AgentUpdate) {
+    /// An update the forwarder routed to the run. `ends_own_cycle` says a
+    /// usage update ends a cycle the agent started on its own.
+    pub(in crate::server::agents) fn observe(&self, update: &AgentUpdate, ends_own_cycle: bool) {
         {
             let mut state = self.state();
             match update {
-                AgentUpdate::Other {
-                    update_kind,
-                    payload,
-                } => {
-                    if update_kind == "usage_update"
-                        && ottam_acp::metadata::autonomous_origin(payload)
-                    {
+                AgentUpdate::Other { update_kind, .. } => {
+                    if update_kind == "usage_update" && ends_own_cycle {
                         state.settled_at = Some(Instant::now());
                     } else {
                         return;
@@ -174,11 +133,11 @@ impl FollowUpActivity {
         }
         let settle = state
             .settled_at
-            .map(|settled| settled.max(state.last_output) + SETTLE_WINDOW);
+            .map(|settled| settled.max(state.last_output) + self.settle_window);
         let idle = state
             .open_tools
             .is_empty()
-            .then(|| state.last_output + IDLE_GAP);
+            .then(|| state.last_output + self.idle_gap);
         match (settle, idle) {
             (Some(settle), Some(idle)) => Some(settle.min(idle)),
             (settle, idle) => settle.or(idle),
@@ -321,7 +280,7 @@ impl ConversationRunCoordinator {
                 waiter
             }
         };
-        let joined = tokio::time::timeout(PERMISSION_OPEN_WAIT, async {
+        let joined = tokio::time::timeout(self.limits.permission_open_wait, async {
             loop {
                 let ended = waiter.changed().await.is_err();
                 if let Some(context) = self.attribution.running_context(&key) {
@@ -380,7 +339,8 @@ impl ConversationRunCoordinator {
         }
         let chat = continues.chat.clone();
         let continued = chat
-            .conversation_run(&continues.conversation_id, &continues.run_id)
+            .runs
+            .run(&continues.conversation_id, &continues.run_id)
             .await?;
         let ran_on_session = continued.engine_id.0 == key.0
             && continued
@@ -412,15 +372,14 @@ impl ConversationRunCoordinator {
             )
         })?;
         let run = chat
+            .runs
             .begin_autonomous_run(&continues.conversation_id, &continues.run_id)
             .await?;
 
-        let (recorder, recorder_owner) = ConversationRecorder::spawn(
-            chat.clone(),
-            continues.conversation_id.clone(),
-            run.run_id.clone(),
+        let (recorder, close_recorder) = chat.runs.open_recorder(
+            &continues.conversation_id,
+            &run.run_id,
             continues.project_id.clone(),
-            self.outbound.clone(),
         );
         let context = ConversationRunContext {
             workspace_id: continues.workspace_id.clone(),
@@ -434,7 +393,7 @@ impl ConversationRunCoordinator {
             recorder,
             last_adopted_title: Arc::new(StdMutex::new(None)),
             delegated: Default::default(),
-            activity: Some(Arc::new(FollowUpActivity::new())),
+            activity: Some(Arc::new(FollowUpActivity::new(&self.limits))),
         };
         let activity = context.activity.clone().expect("autonomous activity");
         let cancel = CancellationToken::new();
@@ -450,7 +409,7 @@ impl ConversationRunCoordinator {
                 cancel: cancel.clone(),
                 close: close.clone(),
                 finished: finished.clone(),
-                recorder: recorder_owner,
+                close_recorder,
                 worker_abort: None,
             },
         );
@@ -542,7 +501,7 @@ impl ConversationRunCoordinator {
             if !self.closing.load(Ordering::Acquire) {
                 let session_id = HarnessSessionId(session_key.1.clone());
                 match tokio::time::timeout(
-                    OUT_OF_TURN_CANCEL_WAIT,
+                    self.limits.out_of_turn_cancel_wait,
                     adapter.cancel_out_of_turn(&session_id),
                 )
                 .await
@@ -646,7 +605,11 @@ impl ConversationRunCoordinator {
             return;
         };
         close.cancel();
-        wait_for_conversation_worker(&finished, worker_abort.as_ref()).await;
+        wait_for_conversation_worker(
+            &finished,
+            worker_abort.as_ref(),
+            self.limits.cancel_grace,
+        ).await;
         self.finalize_orphaned_conversation_run(
             &run_id,
             ConversationRunStatus::Completed,

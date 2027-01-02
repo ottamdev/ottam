@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use super::ChatService;
 use crate::core_error::CoreError;
+use crate::server::agents::ports::{HistoryReplayText, HISTORY_MAX_ENTRIES};
 use ottam_protocol::{
     is_delegation_ack, ConversationHistoryReplay, ConversationID, ConversationListTranscriptParams,
     ConversationMessageID, ConversationReadTranscriptBodyParams,
@@ -16,10 +17,6 @@ use ottam_protocol::{
     DelegationNoteKind, MessageSource, TranscriptItemKind,
 };
 
-/// Entries a page holds when the caller asks for no number.
-pub(in crate::server) const HISTORY_DEFAULT_ENTRIES: usize = 20;
-/// The most entries one page holds.
-pub(in crate::server) const HISTORY_MAX_ENTRIES: usize = 50;
 /// The most of one entry's text a page shows.
 const ENTRY_CHARS: usize = 2_000;
 /// The most of one entry's text a one-entry page shows, which is how a cut
@@ -46,12 +43,6 @@ enum EntryStyle {
     Page,
     /// Earlier turns a prompt replays: a tool call is one line.
     Replay,
-}
-
-/// Earlier turns as a prompt carries them, and what they hold.
-pub(in crate::server) struct HistoryReplayText {
-    pub text: String,
-    pub replay: ConversationHistoryReplay,
 }
 
 /// One part of a tool call's saved text, as `tool_output` pages it.

@@ -9,8 +9,8 @@
 //! Every change is sent as `attention.changed` with a revision bumped under
 //! the same lock that sends it, so revisions reach clients in order.
 
+use super::agents::ports::{clip, AskInfo, Ended, Settle};
 use super::outbound::{ConnectionId, OutboundSink};
-use super::text::excerpt;
 use ottam_protocol::{
     AttentionChangedParams, AttentionEntry, AttentionListResult, AttentionReason,
     AttentionState, ConversationID, ConversationRunID, ConversationRunStatus, ProtocolNotification,
@@ -20,8 +20,8 @@ use ottam_storage::models::{ConversationId, ConversationRunId, RunStatus, Worksp
 use ottam_storage::repositories::ConversationRepository;
 use ottam_storage::Database;
 use std::collections::{HashMap, HashSet};
+use futures::future::BoxFuture;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -32,81 +32,6 @@ const ASK_NOTIFY_DELAY: Duration = Duration::from_millis(400);
 /// How long an ended run waits before it counts as unseen, so a follow-up
 /// that starts right away, or the user glancing over, cancels it.
 const SETTLE_DELAY: Duration = Duration::from_secs(2);
-/// Longest detail sent, in characters, the stored message preview's size.
-/// It bounds the payload only: the cut a user sees is the client's, made
-/// after it renders the markdown.
-const DETAIL_CHARS: usize = 4096;
-
-pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-
-/// What the settle check found when its delay ran out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Settle {
-    /// The conversation and everything it delegated are idle.
-    Idle,
-    /// A child still works; its end settles the conversation again.
-    Waiting,
-    /// The conversation works again, or Ottam is quitting: the run is not
-    /// unseen.
-    Drop,
-}
-
-/// A run that ended and may become unseen once its tree is idle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Ended {
-    pub(crate) workspace_id: WorkspaceID,
-    pub(crate) run_id: ConversationRunID,
-    pub(crate) reason: AttentionReason,
-    pub(crate) title: String,
-    pub(crate) detail: Option<String>,
-}
-
-impl Ended {
-    /// The ended run's attention, when its status can be unseen.
-    pub(crate) fn from_status(
-        workspace_id: WorkspaceID,
-        run_id: ConversationRunID,
-        status: &ConversationRunStatus,
-        error: &serde_json::Value,
-        title: String,
-    ) -> Option<Self> {
-        let reason = match status {
-            ConversationRunStatus::Completed => AttentionReason::Completed,
-            ConversationRunStatus::Failed => AttentionReason::Failed,
-            _ => return None,
-        };
-        let detail = (reason == AttentionReason::Failed)
-            .then(|| error.get("message").and_then(serde_json::Value::as_str))
-            .flatten()
-            .and_then(clip);
-        Some(Self {
-            workspace_id,
-            run_id,
-            reason,
-            title,
-            detail,
-        })
-    }
-
-    /// For a completed run: it shows the start of its last message, as
-    /// markdown, since presenting it as text is the client's job.
-    pub(crate) fn with_message(mut self, message: &str) -> Self {
-        self.detail = clip(message);
-        self
-    }
-}
-
-/// What an ask needs to be shown. The title is read while the ask waits, so
-/// it never delays the request.
-pub(crate) struct AskInfo {
-    pub(crate) workspace_id: WorkspaceID,
-    pub(crate) conversation_id: ConversationID,
-    pub(crate) run_id: ConversationRunID,
-    pub(crate) reason: AttentionReason,
-    pub(crate) detail: Option<String>,
-    pub(crate) title: BoxFuture<String>,
-}
-
 struct Ask {
     id: u64,
     workspace_id: WorkspaceID,
@@ -480,7 +405,7 @@ impl Attention {
     pub(crate) fn settle(
         &self,
         conversation: &ConversationID,
-        check: impl FnOnce() -> BoxFuture<Settle> + Send + 'static,
+        check: impl FnOnce() -> BoxFuture<'static, Settle> + Send + 'static,
     ) {
         let generation = {
             let mut state = self.state();
@@ -736,11 +661,6 @@ impl Drop for AskGuard {
             attention.end_ask(&self.conversation, self.id);
         }
     }
-}
-
-/// `text` as an [`excerpt`] of [`DETAIL_CHARS`]; `None` when blank.
-fn clip(text: &str) -> Option<String> {
-    Some(excerpt(text, DETAIL_CHARS)).filter(|text| !text.is_empty())
 }
 
 #[cfg(test)]

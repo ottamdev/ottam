@@ -1,4 +1,5 @@
 use super::*;
+use crate::server::agents::ports::DETAIL_CHARS;
 use crate::server::outbound::{test_sink, OutboundFrame};
 use tokio::sync::mpsc::UnboundedReceiver;
 

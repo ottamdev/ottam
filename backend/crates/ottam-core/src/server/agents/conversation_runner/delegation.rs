@@ -17,14 +17,12 @@
 use super::{ConversationRunContext, ConversationRunCoordinator};
 use ottam_agent::{AgentDefinition, AgentId, ModelCatalogService};
 use crate::core_error::CoreError;
-use crate::server::attention::{Ended, Settle};
-use crate::server::chat::NewWorktreeSource;
-use crate::server::chat::{
-    ChatService, ChildLink, DelegatedChild, NewChild, PutBack, WaitingNote,
+use crate::server::agents::ports::{
+    ChildLink, Conversations, DelegatedChild, DelegationHost, Ended, HeldCheckout, InputOutcome,
+    NamedAgent, NewChild, PutBack, RemovalMark, Settle, SoleRemoval, WaitingNote, Worktrees,
     HISTORY_DEFAULT_ENTRIES, HISTORY_MAX_ENTRIES,
 };
 use crate::server::text::excerpt;
-use crate::server::worktrees::{HeldCheckout, RemovalMark, SoleRemoval, WorktreeHost};
 use futures::future::BoxFuture;
 use ottam_orchestrator::{
     AgentCaller, ChildListing, ChildName, ChildState, ChildStop, ChildrenOnDelete, Delegate,
@@ -33,16 +31,13 @@ use ottam_orchestrator::{
 };
 use ottam_protocol::{
     ConversationContextUsage, ConversationDeleteResult, ConversationDetail, ConversationID,
-    ConversationInitialMessage, ConversationListChangedParams, ConversationRunID,
+    ConversationInitialMessage, ConversationRunID,
     ConversationRunInputID, ConversationRunStatus, ConversationRunSummary,
     ConversationStartRunParams, DelegationNote, DelegationNoteKind, DelegationNoteState,
-    DelegationStopCause, DelegationTask, EngineID, ProtocolNotification, RunOrigin,
+    DelegationStopCause, DelegationTask, EngineID, RunOrigin,
     WorkingRootAvailability, WorkingRootKind, WorkingRootSelection, WorkingRootSummary,
-    WorkspaceID, DELEGATION_ACK_DIRECTIVE, METHOD_CONVERSATION_LIST_CHANGED,
+    WorkspaceID, DELEGATION_ACK_DIRECTIVE,
 };
-use ottam_storage::models::{ConversationId, ProjectId, ProjectSourceId, WorkspaceId};
-use ottam_storage::repositories::{NamedAgentRecord, NamedAgentRepository, ReleasedWorktree};
-use ottam_storage::Database;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -168,18 +163,9 @@ fn current_mode(detail: &ConversationDetail) -> Option<(EngineID, Option<String>
     Some((run.engine_id.clone(), mode))
 }
 
-/// What delegation needs from the server: the chats of any workspace, the
-/// database named agents are kept in, and worktrees for isolated children.
-pub(in crate::server) struct DelegationHost {
-    pub(in crate::server) chats: Arc<dyn Fn(&WorkspaceID) -> ChatService + Send + Sync>,
-    pub(in crate::server) database: Database,
-    /// Without it, as in most tests, a worktree delegation is refused.
-    pub(in crate::server) worktrees: Option<WorktreeHost>,
-}
-
 #[derive(Default)]
 pub(in crate::server::agents) struct Delegation {
-    host: OnceLock<DelegationHost>,
+    host: OnceLock<Arc<dyn DelegationHost>>,
     /// The models and modes each agent offers, which an ad-hoc child's
     /// are checked against.
     catalog: OnceLock<Arc<ModelCatalogService>>,
@@ -386,12 +372,12 @@ fn count(n: u32, noun: &str) -> String {
 /// The flag says which, None when Core could not read the source; only an
 /// archived source counts as removed.
 async fn unavailable_worktree(
-    chat: &ChatService,
+    chat: &Conversations,
     root: &WorkingRootSummary,
     branch: &str,
 ) -> (Option<bool>, String) {
     let removed = match &root.source_id {
-        Some(source_id) => chat.worktree_removed(source_id).await,
+        Some(source_id) => chat.delegation.worktree_removed(source_id).await,
         None => None,
     };
     let why = match removed {
@@ -411,7 +397,11 @@ async fn unavailable_worktree(
 /// Where a child with its own worktree left its work, as its reports and
 /// `list_children` say it: the branch and folder to merge from, and what
 /// merging the branch would leave out. Read with `worktree.status`'s code.
-async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> String {
+async fn worktree_report(
+    chat: &Conversations,
+    worktrees: Option<Arc<dyn Worktrees>>,
+    root: &WorkingRootSummary,
+) -> String {
     let Some(worktree) = root.worktree.clone() else {
         return String::new();
     };
@@ -423,15 +413,11 @@ async fn worktree_report(chat: &ChatService, root: &WorkingRootSummary) -> Strin
         "Its work is on branch {} in its own worktree at {}.",
         worktree.branch, root.canonical_path
     );
-    let (path, branch, base) = (
-        root.canonical_path.clone(),
-        worktree.branch.clone(),
-        worktree.base_commit.clone(),
-    );
-    let changes = crate::git::run_blocking("worktreeStatus", move || {
-        ottam_git::git::worktree_changes(&path, &branch, &base).map_err(CoreError::from)
-    })
-    .await;
+    let Some(host) = worktrees else {
+        return format!("{location} Its state could not be read, so whether it left new commits or \
+                 uncommitted files is unknown.");
+    };
+    let changes = host.work(&root.canonical_path, &worktree).await;
     let changes = match changes {
         Ok(changes) => changes,
         Err(error) => {
@@ -475,7 +461,7 @@ struct WorktreeGate {
     starting: HashMap<PathBuf, usize>,
     /// Conversations whose automatic delivery a marked folder refused, by
     /// folder: the mark tries them again if it clears with the folder kept.
-    refused_wakes: HashMap<PathBuf, Vec<(ConversationID, ChatService)>>,
+    refused_wakes: HashMap<PathBuf, Vec<(ConversationID, Conversations)>>,
 }
 
 impl WorktreeGate {
@@ -596,7 +582,7 @@ impl<'a> StartingRun<'a> {
     fn begin_wake(
         delegation: &'a Delegation,
         folder: &std::path::Path,
-        wake: Option<(&ConversationID, &ChatService)>,
+        wake: Option<(&ConversationID, &Conversations)>,
     ) -> Result<Self, CoreError> {
         let mut gate = delegation.worktree_gate();
         if gate.removing(folder) {
@@ -672,7 +658,7 @@ impl ConversationRunCoordinator {
     /// Without it, `delegate` fails and no notes are written.
     pub(in crate::server::agents) fn install_delegation(
         &self,
-        host: DelegationHost,
+        host: Arc<dyn DelegationHost>,
         catalog: Arc<ModelCatalogService>,
     ) {
         let _ = self.delegation.host.set(host);
@@ -760,7 +746,7 @@ impl ConversationRunCoordinator {
     #[cfg(test)]
     pub(in crate::server::agents) async fn deliver_waiting(
         self: &Arc<Self>,
-        chat: &ChatService,
+        chat: &Conversations,
         conversation: &ConversationID,
     ) -> Option<ConversationRunSummary> {
         self.try_deliver(chat, conversation)
@@ -775,21 +761,20 @@ impl ConversationRunCoordinator {
         })
     }
 
-    fn chat(&self, workspace_id: &WorkspaceID) -> Option<ChatService> {
-        self.delegation
-            .host
-            .get()
-            .map(|host| (host.chats)(workspace_id))
+    fn chat(&self, workspace_id: &WorkspaceID) -> Option<Conversations> {
+        let host = self.delegation.host.get()?;
+        Some(host.conversations(workspace_id))
     }
 
-    async fn named_agents(&self) -> Result<Vec<NamedAgentRecord>, CoreError> {
+    fn worktrees(&self) -> Option<Arc<dyn Worktrees>> {
+        self.delegation.host.get()?.worktrees()
+    }
+
+    async fn named_agents(&self) -> Result<Vec<NamedAgent>, CoreError> {
         let Some(host) = self.delegation.host.get() else {
             return Ok(Vec::new());
         };
-        host.database
-            .run("namedAgent.list", NamedAgentRepository::list)
-            .await
-            .map_err(CoreError::from)
+        host.named_agents().await
     }
 
     /// The conversation's running run, if it has one.
@@ -855,11 +840,11 @@ impl ConversationRunCoordinator {
         &self,
         caller: &AgentCaller,
         unavailable_message: &str,
-    ) -> Result<ChatService, Refusal> {
+    ) -> Result<Conversations, Refusal> {
         let chat = self
             .chat(caller.workspace_id())
             .ok_or_else(|| unavailable(unavailable_message))?;
-        match chat.parent_of(caller.conversation_id()).await {
+        match chat.delegation.parent_of(caller.conversation_id()).await {
             Ok(None) => Ok(chat),
             Ok(Some(_)) => Err(Refusal::child_cannot_delegate()),
             Err(error) => Err(failed(error)),
@@ -889,7 +874,7 @@ impl ConversationRunCoordinator {
 
     async fn child_state(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         child: &ConversationID,
     ) -> (ChildState, Option<ConversationRunSummary>) {
         if let Some((agent_id, session_id)) = self.working_run(child).await {
@@ -903,7 +888,8 @@ impl ConversationRunCoordinator {
             return (state, None);
         }
         let latest = chat
-            .conversation_detail(child)
+            .reader
+            .detail(child)
             .await
             .ok()
             .and_then(|detail| detail.latest_run_page.runs.into_iter().next());
@@ -919,8 +905,8 @@ impl ConversationRunCoordinator {
 
     /// Whether the parent answers its own permission requests: Always
     /// allow on, or Claude or Codex in its bypass mode. A child copies it.
-    async fn approves_automatically(&self, chat: &ChatService, parent: &ConversationID) -> bool {
-        let Ok(detail) = chat.conversation_detail(parent).await else {
+    async fn approves_automatically(&self, chat: &Conversations, parent: &ConversationID) -> bool {
+        let Ok(detail) = chat.reader.detail(parent).await else {
             return false;
         };
         if detail.conversation.always_allow_tool_actions {
@@ -940,7 +926,7 @@ impl ConversationRunCoordinator {
     /// of `definition`: a mode that asks too, or the parent's own.
     async fn mode_asks(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         parent: &ConversationID,
         definition: &AgentDefinition,
         mode: &str,
@@ -948,7 +934,7 @@ impl ConversationRunCoordinator {
         if definition.asking_modes().contains(&mode) {
             return true;
         }
-        let Ok(detail) = chat.conversation_detail(parent).await else {
+        let Ok(detail) = chat.reader.detail(parent).await else {
             return false;
         };
         current_mode(&detail).is_some_and(|(engine, current)| {
@@ -1000,23 +986,15 @@ impl ConversationRunCoordinator {
     }
 
     fn notify_list_changed(&self, workspace_id: &WorkspaceID) {
-        let notification = ProtocolNotification::new(
-            METHOD_CONVERSATION_LIST_CHANGED,
-            ConversationListChangedParams {
-                workspace_id: workspace_id.clone(),
-            },
-        );
-        if let Ok(value) = serde_json::to_value(notification) {
-            let _ = self.outbound.notify(value);
-        }
+        self.client.conversations_changed(workspace_id);
     }
 
     /// The conversation's working root, as a run needs it.
     async fn run_root(
-        chat: &ChatService,
+        chat: &Conversations,
         conversation_id: &ConversationID,
     ) -> Result<(PathBuf, Option<ottam_protocol::ProjectID>), CoreError> {
-        let root = chat.working_root(conversation_id).await?;
+        let root = chat.reader.working_root(conversation_id).await?;
         if root.availability != WorkingRootAvailability::Available {
             return Err(CoreError::new(
                 "workingRootUnavailable",
@@ -1031,7 +1009,7 @@ impl ConversationRunCoordinator {
         let Some(chat) = self.chat(caller.workspace_id()) else {
             return Role::Parent;
         };
-        match chat.parent_of(caller.conversation_id()).await {
+        match chat.delegation.parent_of(caller.conversation_id()).await {
             Ok(Some(_)) => Role::Child,
             _ => Role::Parent,
         }
@@ -1050,7 +1028,7 @@ impl ConversationRunCoordinator {
     /// Who runs a `delegate` call's task, and how.
     async fn delegation_target(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         caller: &AgentCaller,
         target: &DelegateTarget,
     ) -> Result<DelegationTarget, String> {
@@ -1286,10 +1264,10 @@ impl ConversationRunCoordinator {
     /// The model the conversation's latest run asked for.
     async fn latest_model(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         conversation: &ConversationID,
     ) -> Option<String> {
-        chat.conversation_detail(conversation)
+        chat.reader.detail(conversation)
             .await
             .ok()?
             .latest_run_page
@@ -1395,7 +1373,7 @@ impl ConversationRunCoordinator {
             }
         }
         let approves = !read_only && parent_approves;
-        let root = chat.working_root(&parent).await.map_err(failed)?;
+        let root = chat.reader.working_root(&parent).await.map_err(failed)?;
         // A child without `worktree` shares this folder; one with it is cut
         // from it. Neither while Git removes it; the child's start checks
         // again.
@@ -1464,20 +1442,17 @@ impl ConversationRunCoordinator {
         // Without `worktree` the child works where its parent does, a
         // worktree included; with it, in a new worktree of its own.
         let created = chat
-            .create_conversation(
+            .delegation
+            .create_child(
                 selection,
-                Vec::new(),
-                Some(title),
-                Some(ConversationInitialMessage {
+                title,
+                ConversationInitialMessage {
                     body,
                     idempotency_key: uuid::Uuid::now_v7().to_string(),
                     attachment_ids: Vec::new(),
-                }),
-                checkout.as_ref().map(|(_, held)| NewWorktreeSource {
-                    canonical_path: held.created.canonical_path.clone(),
-                    worktree: held.created.worktree.clone(),
-                }),
-                Some(child),
+                },
+                checkout.as_ref().map(|(_, held)| held),
+                child,
             )
             .await;
         let created = match (created, checkout) {
@@ -1521,7 +1496,7 @@ impl ConversationRunCoordinator {
         if let Err(error) = started {
             // A failed call started no child, so the parent's card for it
             // must not claim this one, nor the next call with this prompt.
-            if let Err(error) = chat.forget_delegation_key(&child).await {
+            if let Err(error) = chat.delegation.forget_delegation_key(&child).await {
                 tracing::warn!(kind = error.kind, "a failed child kept its delegation key");
             }
             return Err(Refusal::new(
@@ -1546,7 +1521,7 @@ impl ConversationRunCoordinator {
         caller: &AgentCaller,
         parent_root: &WorkingRootSummary,
         task_name: &str,
-    ) -> Result<(WorktreeHost, HeldCheckout), Refusal> {
+    ) -> Result<(Arc<dyn Worktrees>, HeldCheckout), Refusal> {
         let project_id = parent_root
             .project_id
             .as_ref()
@@ -1567,28 +1542,16 @@ impl ConversationRunCoordinator {
             ));
         }
         let host = self
-            .delegation
-            .host
-            .get()
-            .and_then(|host| host.worktrees.clone())
+            .worktrees()
             .ok_or_else(|| {
                 Refusal::new(
                     RefusalKind::Unavailable,
                     "Ottam cannot create worktrees right now, so nothing was started.",
                 )
             })?;
-        let (Ok(workspace_id), Ok(project_id)) = (
-            WorkspaceId::try_from(caller.workspace_id().0.as_str()),
-            ProjectId::try_from(project_id.0.as_str()),
-        ) else {
-            return Err(Refusal::new(
-                RefusalKind::Worktree,
-                "Ottam could not tell which project to cut a worktree from.",
-            ));
-        };
         let held = host
             .checkout(
-                workspace_id,
+                caller.workspace_id(),
                 project_id,
                 parent_root.canonical_path.clone(),
                 task_name.to_owned(),
@@ -1612,6 +1575,7 @@ impl ConversationRunCoordinator {
             .parent_chat(&caller, "Ottam cannot list children right now")
             .await?;
         let children = chat
+            .delegation
             .children(caller.conversation_id())
             .await
             .map_err(failed)?;
@@ -1622,12 +1586,13 @@ impl ConversationRunCoordinator {
                 match Self::own_worktree(&chat, caller.conversation_id(), &child.conversation_id)
                     .await
                 {
-                    Some(root) => Some(worktree_report(&chat, &root).await),
+                    Some(root) => Some(worktree_report(&chat, self.worktrees(), &root).await),
                     None => None,
                 };
             let mut report_excerpt = None;
             if let Some(run) = latest {
                 let report = chat
+                    .reader
                     .final_report(&child.conversation_id, &run.run_id)
                     .await
                     .unwrap_or_default();
@@ -1655,7 +1620,7 @@ impl ConversationRunCoordinator {
             .chat(caller.workspace_id())
             .ok_or_else(|| unavailable("Ottam cannot describe this conversation right now"))?;
         let me = caller.conversation_id();
-        let detail = chat.conversation_detail(me).await.map_err(failed)?;
+        let detail = chat.reader.detail(me).await.map_err(failed)?;
         let conversation = &detail.conversation;
         let mut lines = vec![
             format!("Conversation: {}", me.0),
@@ -1673,7 +1638,8 @@ impl ConversationRunCoordinator {
                 && caller_session.is_some()
         });
         let session = chat
-            .active_agent_session(me, None)
+            .reader
+            .active_session(me, None)
             .await
             .ok()
             .flatten()
@@ -1715,13 +1681,13 @@ impl ConversationRunCoordinator {
                 earlier.join(", ")
             ));
         }
-        if let Ok(Some(parent)) = chat.parent_of(me).await {
+        if let Ok(Some(parent)) = chat.delegation.parent_of(me).await {
             lines.push(format!(
                 "Delegated by: conversation {} (get_session_messages reads it)",
                 parent.0
             ));
         }
-        if let Ok(children) = chat.children(me).await {
+        if let Ok(children) = chat.delegation.children(me).await {
             if !children.is_empty() {
                 lines.push(format!(
                     "Delegated agents: {} (list_children lists them)",
@@ -1762,13 +1728,14 @@ impl ConversationRunCoordinator {
     /// A child's working root when it works in a worktree of its own rather
     /// than its parent's folder.
     async fn own_worktree(
-        chat: &ChatService,
+        chat: &Conversations,
         parent: &ConversationID,
         child: &ConversationID,
     ) -> Option<WorkingRootSummary> {
-        let root = chat.working_root(child).await.ok()?;
+        let root = chat.reader.working_root(child).await.ok()?;
         root.worktree.as_ref()?;
         let parent_source = chat
+            .reader
             .working_root(parent)
             .await
             .ok()
@@ -1789,10 +1756,7 @@ impl ConversationRunCoordinator {
             .parent_chat(&caller, "Ottam cannot remove worktrees right now")
             .await?;
         let host = self
-            .delegation
-            .host
-            .get()
-            .and_then(|host| host.worktrees.clone())
+            .worktrees()
             .ok_or_else(|| {
                 Refusal::new(
                     RefusalKind::Unavailable,
@@ -1836,30 +1800,10 @@ impl ConversationRunCoordinator {
         if self.is_working(&child.conversation_id).await {
             return Err(still_working());
         }
-        let parent_root = chat.working_root(&parent).await.map_err(failed)?;
-        let (path, branch, base) = (
-            root.canonical_path.clone(),
-            worktree.branch.clone(),
-            worktree.base_commit.clone(),
-        );
-        let parent_path = parent_root.canonical_path.clone();
-        let checked = crate::git::run_blocking("worktreeRemovalCheck", move || -> Result<_, CoreError> {
-            use ottam_git::git;
-            let changes = git::worktree_changes(&path, &branch, &base)?;
-            let parent_head = git::head_commit(&parent_path)?;
-            let mut unmerged = false;
-            for commit in [git::branch_commit(&path, &branch)?, git::head_commit(&path)?]
-                .into_iter()
-                .flatten()
-            {
-                unmerged |= match &parent_head {
-                    Some(head) => !git::is_ancestor(&parent_path, &commit, head)?,
-                    None => true,
-                };
-            }
-            Ok((changes, unmerged))
-        })
-        .await;
+        let parent_root = chat.reader.working_root(&parent).await.map_err(failed)?;
+        let checked = host
+            .work_unmerged_into(&root.canonical_path, &worktree, &parent_root.canonical_path)
+            .await;
         let (changes, unmerged) = checked.map_err(|error| {
             kept(format!(
                 "Ottam could not read {name}'s worktree, so it was kept: {}",
@@ -1882,14 +1826,6 @@ impl ConversationRunCoordinator {
                 parent_root.canonical_path, worktree.branch
             )));
         }
-        let (Ok(source_id), Ok(conversation)) = (
-            ProjectSourceId::try_from(source_id.0.as_str()),
-            ConversationId::try_from(child.conversation_id.0.as_str()),
-        ) else {
-            return Err(kept(format!(
-                "Ottam could not tell which worktree {name} works in."
-            )));
-        };
         // Marked before the lock goes, so `message_child` refuses this child
         // until the removal answers.
         let folder = PathBuf::from(&root.canonical_path);
@@ -1907,7 +1843,7 @@ impl ConversationRunCoordinator {
             .remove_sole(SoleRemoval {
                 workspace_id: caller.workspace_id().clone(),
                 source_id,
-                conversation,
+                conversation: child.conversation_id.clone(),
                 parent_path: parent_root.canonical_path.clone(),
                 // The mark goes with the removal: a caller dropped while Git
                 // works leaves the folder marked until the job is done.
@@ -1948,12 +1884,12 @@ impl ConversationRunCoordinator {
     /// One of `parent`'s children, by conversation id, or by its task title
     /// or agent name when only one child has it.
     async fn resolve_child(
-        chat: &ChatService,
+        chat: &Conversations,
         parent: &ConversationID,
         reference: &str,
     ) -> Result<DelegatedChild, Refusal> {
         let unknown = |message: String| Refusal::new(RefusalKind::UnknownChild, message);
-        let children = chat.children(parent).await.map_err(failed)?;
+        let children = chat.delegation.children(parent).await.map_err(failed)?;
         if children.is_empty() {
             return Err(unknown(
                 "This conversation has not delegated to any agent.".to_owned(),
@@ -2002,10 +1938,10 @@ impl ConversationRunCoordinator {
     /// `parent`'s working children, as "name (conversation)".
     async fn working_children(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         parent: &ConversationID,
     ) -> Result<Vec<String>, String> {
-        let children = chat.children(parent).await.map_err(|error| error.message)?;
+        let children = chat.delegation.children(parent).await.map_err(|error| error.message)?;
         let mut working = Vec::new();
         for child in &children {
             if self.is_working(&child.conversation_id).await {
@@ -2035,6 +1971,7 @@ impl ConversationRunCoordinator {
         // let go of is no longer this caller's to message.
         let child = Self::resolve_child(&chat, &parent, &child).await?;
         let folder = chat
+            .reader
             .working_root(&child.conversation_id)
             .await
             .map(|root| PathBuf::from(root.canonical_path))
@@ -2109,7 +2046,7 @@ impl ConversationRunCoordinator {
             "Your turn ended before the message was sent, so nothing was sent.",
         )
         .await?;
-        chat.post_note(&child.conversation_id, &note, message, false)
+        chat.delegation.post_note(&child.conversation_id, &note, message, false)
             .await
             .map_err(failed)?;
         let delivered = self
@@ -2149,6 +2086,7 @@ impl ConversationRunCoordinator {
             .ok_or_else(|| unavailable("Ottam cannot send messages right now"))?;
         let child = caller.conversation_id().clone();
         let (parent, name) = chat
+            .delegation
             .delegation_of(&child)
             .await
             .map_err(failed)?
@@ -2168,7 +2106,7 @@ impl ConversationRunCoordinator {
             run_id: None,
             stop_cause: None,
         };
-        chat.post_note(&parent, &note, message, false)
+        chat.delegation.post_note(&parent, &note, message, false)
             .await
             .map_err(failed)?;
         if capped {
@@ -2223,12 +2161,12 @@ impl ConversationRunCoordinator {
     /// the caller's parent (a child's default), or the caller itself (the
     /// default for a conversation that was not delegated).
     async fn history_target(
-        chat: &ChatService,
+        chat: &Conversations,
         caller: &AgentCaller,
         conversation: Option<String>,
     ) -> Result<ConversationID, Refusal> {
         let me = caller.conversation_id();
-        let parent = chat.parent_of(me).await.map_err(failed)?;
+        let parent = chat.delegation.parent_of(me).await.map_err(failed)?;
         match conversation.as_deref().map(str::trim) {
             None | Some("") => Ok(parent.unwrap_or_else(|| me.clone())),
             Some(reference) if reference == me.0 => Ok(me.clone()),
@@ -2262,7 +2200,7 @@ impl ConversationRunCoordinator {
         let limit = command.limit.map_or(HISTORY_DEFAULT_ENTRIES, |limit| {
             (limit as usize).clamp(1, HISTORY_MAX_ENTRIES)
         });
-        chat.history_page(&target, command.before, limit)
+        chat.reader.history_page(&target, command.before, limit)
             .await
             .map_err(failed)
     }
@@ -2276,7 +2214,7 @@ impl ConversationRunCoordinator {
             .chat(caller.workspace_id())
             .ok_or_else(|| unavailable("Ottam cannot read history right now"))?;
         let target = Self::history_target(&chat, &caller, command.conversation).await?;
-        chat.tool_output(&target, &command.tool_call_id, command.offset.unwrap_or(0))
+        chat.reader.tool_output(&target, &command.tool_call_id, command.offset.unwrap_or(0))
             .await
             .map_err(failed)
     }
@@ -2300,8 +2238,8 @@ impl ConversationRunCoordinator {
     }
 
     /// The status block a core-written follow-up ends with.
-    async fn status_block(&self, chat: &ChatService, parent: &ConversationID) -> String {
-        let Ok(children) = chat.children(parent).await else {
+    async fn status_block(&self, chat: &Conversations, parent: &ConversationID) -> String {
+        let Ok(children) = chat.delegation.children(parent).await else {
             return String::new();
         };
         let mut states = Vec::new();
@@ -2404,7 +2342,7 @@ impl ConversationRunCoordinator {
     pub(super) async fn start_run(
         self: &Arc<Self>,
         params: ConversationStartRunParams,
-        chat: ChatService,
+        chat: Conversations,
         working_root: PathBuf,
         project_id: Option<ottam_protocol::ProjectID>,
         from_user: bool,
@@ -2430,11 +2368,12 @@ impl ConversationRunCoordinator {
         // input already started is refused below, and must mark none of the
         // notes it will never send. The lock keeps the input's state.
         let pending = chat
-            .run_input(&conversation, &params.run_input_id)
+            .reader
+            .input(&conversation, &params.run_input_id)
             .await
             .is_ok_and(|input| input.status == ottam_protocol::RunInputStatus::Pending);
         let notes = if pending {
-            chat.waiting_notes(&conversation).await.unwrap_or_default()
+            chat.delegation.waiting_notes(&conversation).await.unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -2445,7 +2384,7 @@ impl ConversationRunCoordinator {
         let delivered = if notes.is_empty() {
             None
         } else {
-            chat.note_delivery_carried(&conversation, &params.run_input_id)
+            chat.delegation.note_delivery_carried(&conversation, &params.run_input_id)
                 .await
                 .ok()
                 .flatten()
@@ -2605,14 +2544,14 @@ impl ConversationRunCoordinator {
     /// only attention is settled.
     async fn handle_run_end(
         self: Arc<Self>,
-        run_chat: ChatService,
+        run_chat: Conversations,
         workspace_id: WorkspaceID,
         conversation: ConversationID,
         run_id: ottam_protocol::ConversationRunID,
     ) {
         let delegating = self.delegation.host.get().is_some();
         let chat = self.chat(&workspace_id).unwrap_or(run_chat);
-        let Ok(run) = chat.conversation_run(&conversation, &run_id).await else {
+        let Ok(run) = chat.runs.run(&conversation, &run_id).await else {
             return;
         };
         if delegating {
@@ -2628,15 +2567,16 @@ impl ConversationRunCoordinator {
     /// idle gets its notes.
     async fn deliver_run_end(
         self: &Arc<Self>,
-        chat: &ChatService,
+        chat: &Conversations,
         workspace_id: &WorkspaceID,
         conversation: &ConversationID,
         run: &ConversationRunSummary,
     ) {
         let (conversation, run_id) = (conversation.clone(), run.run_id.clone());
         let status = run.status.clone();
-        if let Ok(Some((parent, name))) = chat.delegation_of(&conversation).await {
+        if let Ok(Some((parent, name))) = chat.delegation.delegation_of(&conversation).await {
             let report = chat
+                .reader
                 .final_report(&conversation, &run_id)
                 .await
                 .unwrap_or_default();
@@ -2702,12 +2642,12 @@ impl ConversationRunCoordinator {
             // First, so cutting a long report never cuts where the work is.
             let body = match Self::own_worktree(chat, &parent, &conversation).await {
                 Some(root) if body.trim().is_empty() => {
-                    format!("{}\n\n(no final message)", worktree_report(chat, &root).await)
+                    format!("{}\n\n(no final message)", worktree_report(chat, self.worktrees(), &root).await)
                 }
-                Some(root) => format!("{}\n\n{body}", worktree_report(chat, &root).await),
+                Some(root) => format!("{}\n\n{body}", worktree_report(chat, self.worktrees(), &root).await),
                 None => body,
             };
-            let posted = chat.post_note(&parent, &note, body, record_only).await;
+            let posted = chat.delegation.post_note(&parent, &note, body, record_only).await;
             // The child's card shows how its turn ended, and a deferred
             // report's child offers Send to Parent.
             self.notify_list_changed(workspace_id);
@@ -2729,12 +2669,13 @@ impl ConversationRunCoordinator {
     /// once, on the parent (`server/attention.rs`).
     async fn attend_run_end(
         self: &Arc<Self>,
-        chat: &ChatService,
+        chat: &Conversations,
         workspace_id: &WorkspaceID,
         conversation: &ConversationID,
         run: &ConversationRunSummary,
     ) {
         let parent = chat
+            .delegation
             .delegation_of(conversation)
             .await
             .ok()
@@ -2747,7 +2688,8 @@ impl ConversationRunCoordinator {
             && (parent.is_none() || self.user_drove(conversation, run));
         let ended = if eligible {
             let title = chat
-                .conversation_title(conversation)
+                .reader
+                .title(conversation)
                 .await
                 .unwrap_or_default();
             let ended = Ended::from_status(
@@ -2760,6 +2702,7 @@ impl ConversationRunCoordinator {
             match ended {
                 Some(ended) if run.status == ConversationRunStatus::Completed => {
                     let message = chat
+                        .reader
                         .final_preview(conversation, &run.run_id)
                         .await
                         .unwrap_or_default();
@@ -2777,6 +2720,7 @@ impl ConversationRunCoordinator {
             let Some(current) = ancestor else { break };
             self.settle_attention(chat, &current).await;
             ancestor = chat
+                .delegation
                 .delegation_of(&current)
                 .await
                 .ok()
@@ -2787,7 +2731,7 @@ impl ConversationRunCoordinator {
 
     /// Starts `conversation`'s settle delay if its ended run waits on an
     /// idle tree and the tree is idle now.
-    async fn settle_attention(self: &Arc<Self>, chat: &ChatService, conversation: &ConversationID) {
+    async fn settle_attention(self: &Arc<Self>, chat: &Conversations, conversation: &ConversationID) {
         if !self.attention.has_candidate(conversation)
             || self.tree_activity(chat, conversation).await != Settle::Idle
         {
@@ -2795,22 +2739,23 @@ impl ConversationRunCoordinator {
         }
         let (coordinator, chat, check_conversation) =
             (self.this.clone(), chat.clone(), conversation.clone());
-        self.attention.settle(conversation, move || {
-            Box::pin(async move {
+        self.attention.settle(
+            conversation,
+            Box::new(move || Box::pin(async move {
                 match coordinator.upgrade() {
                     Some(coordinator) if !coordinator.quitting() => {
                         coordinator.tree_activity(&chat, &check_conversation).await
                     }
                     _ => Settle::Drop,
                 }
-            })
-        });
+            })),
+        );
     }
 
     /// Idle when neither `conversation` nor anything it delegated works, the
     /// test `try_deliver` makes, applied down the tree. A conversation that
     /// works itself is `Drop`: its next end is offered instead.
-    async fn tree_activity(&self, chat: &ChatService, conversation: &ConversationID) -> Settle {
+    async fn tree_activity(&self, chat: &Conversations, conversation: &ConversationID) -> Settle {
         if self.is_working(conversation).await {
             return Settle::Drop;
         }
@@ -2819,7 +2764,7 @@ impl ConversationRunCoordinator {
             if depth >= MAX_ATTENTION_DEPTH {
                 continue;
             }
-            let Ok(children) = chat.children(&parent).await else {
+            let Ok(children) = chat.delegation.children(&parent).await else {
                 continue;
             };
             for child in children {
@@ -2834,7 +2779,7 @@ impl ConversationRunCoordinator {
 
     /// Delivers the conversation's waiting notes in a follow-up, if it is
     /// idle; see [`Self::try_deliver`].
-    async fn deliver_if_idle(self: &Arc<Self>, chat: &ChatService, parent: &ConversationID) {
+    async fn deliver_if_idle(self: &Arc<Self>, chat: &Conversations, parent: &ConversationID) {
         if let Err(error) = self.try_deliver(chat, parent).await {
             tracing::warn!(kind = error.kind, "waiting notes were not delivered");
         }
@@ -2846,7 +2791,7 @@ impl ConversationRunCoordinator {
     /// or `None` when they keep waiting.
     async fn try_deliver(
         self: &Arc<Self>,
-        chat: &ChatService,
+        chat: &Conversations,
         parent: &ConversationID,
     ) -> Result<Option<ConversationRunSummary>, CoreError> {
         let _delivering = super::lock_conversation(&self.delegation.delivering, parent).await;
@@ -2857,7 +2802,7 @@ impl ConversationRunCoordinator {
     /// `delivering` lock.
     async fn deliver_waiting_locked(
         self: &Arc<Self>,
-        chat: &ChatService,
+        chat: &Conversations,
         parent: &ConversationID,
     ) -> Result<Option<ConversationRunSummary>, CoreError> {
         // Quitting stops every run; a follow-up started now would only
@@ -2873,7 +2818,7 @@ impl ConversationRunCoordinator {
             .into_iter()
             .partition(|waiting| self.past_wake_cap(parent, &waiting.note));
         if !capped.is_empty() {
-            chat.hold_notes_for_user(&capped).await?;
+            chat.delegation.hold_notes_for_user(&capped).await?;
         }
         // Deferred reports ride along but wake no one.
         if notes.iter().all(|waiting| waiting.note.deferred) {
@@ -2883,7 +2828,7 @@ impl ConversationRunCoordinator {
             .iter()
             .any(|waiting| waiting.note.kind == DelegationNoteKind::ChildMessage);
         if !urgent {
-            for child in &chat.children(parent).await? {
+            for child in &chat.delegation.children(parent).await? {
                 if self.is_working(&child.conversation_id).await {
                     return Ok(None);
                 }
@@ -2894,10 +2839,11 @@ impl ConversationRunCoordinator {
 
     /// The waiting notes a wake carries: all but those held for the user.
     async fn wake_notes(
-        chat: &ChatService,
+        chat: &Conversations,
         parent: &ConversationID,
     ) -> Result<Vec<WaitingNote>, CoreError> {
         Ok(chat
+            .delegation
             .waiting_notes(parent)
             .await?
             .into_iter()
@@ -2909,7 +2855,7 @@ impl ConversationRunCoordinator {
     /// with it, the way its latest run was started.
     async fn deliver(
         self: &Arc<Self>,
-        chat: &ChatService,
+        chat: &Conversations,
         parent: &ConversationID,
         notes: Vec<WaitingNote>,
         automatic: bool,
@@ -2924,7 +2870,7 @@ impl ConversationRunCoordinator {
             &root,
             automatic.then_some((parent, chat)),
         )?;
-        let detail = chat.conversation_detail(parent).await?;
+        let detail = chat.reader.detail(parent).await?;
         let latest = detail
             .latest_run_page
             .runs
@@ -2955,7 +2901,7 @@ impl ConversationRunCoordinator {
         if let Some(pause) = self.take_delivery_pause() {
             pause.pass().await;
         }
-        let input = chat.post_note_delivery(parent, body, &notes).await?;
+        let input = chat.delegation.post_note_delivery(parent, body, &notes).await?;
         let carried = self.carry_notes(chat, &input.run_input_id, &notes).await;
         let started = self
             .start_run(
@@ -2983,15 +2929,19 @@ impl ConversationRunCoordinator {
                 // The notes wait again, so their unstarted delivery must
                 // not stay startable by its id, nor hold up later sends.
                 let pending = chat
-                    .run_input(parent, &input.run_input_id)
+                    .reader
+                    .input(parent, &input.run_input_id)
                     .await
                     .is_ok_and(|input| input.status == ottam_protocol::RunInputStatus::Pending);
                 if pending {
                     if let Err(failure) = chat
-                        .mark_input_failed(
+                        .runs
+                        .settle_input(
                             parent,
                             &input.run_input_id,
-                            format!("the delivery did not start: {}", error.message),
+                            InputOutcome::Failed {
+                                reason: format!("the delivery did not start: {}", error.message),
+                            },
                         )
                         .await
                     {
@@ -3023,7 +2973,7 @@ impl ConversationRunCoordinator {
     /// ones too.
     pub(in crate::server::agents) async fn continue_delegation(
         self: &Arc<Self>,
-        chat: &ChatService,
+        chat: &Conversations,
         conversation: &ConversationID,
     ) -> Result<NotesDelivered, CoreError> {
         let _delivering = super::lock_conversation(&self.delegation.delivering, conversation).await;
@@ -3035,7 +2985,7 @@ impl ConversationRunCoordinator {
             .recoverable(true));
         }
         self.user_wrote(conversation);
-        let notes = chat.waiting_notes(conversation).await?;
+        let notes = chat.delegation.waiting_notes(conversation).await?;
         if notes.is_empty() {
             return Ok(NotesDelivered { run: None });
         }
@@ -3049,11 +2999,11 @@ impl ConversationRunCoordinator {
     /// Continue does, and the reports stay deferred.
     pub(in crate::server::agents) async fn send_to_parent(
         self: &Arc<Self>,
-        chat: &ChatService,
+        chat: &Conversations,
         workspace_id: &WorkspaceID,
         child: &ConversationID,
     ) -> Result<NotesDelivered, CoreError> {
-        let (parent, _) = chat.delegation_of(child).await?.ok_or_else(|| {
+        let (parent, _) = chat.delegation.delegation_of(child).await?.ok_or_else(|| {
             CoreError::new("notDelegated", "the conversation has no parent to send to")
         })?;
         let _delivering = super::lock_conversation(&self.delegation.delivering, &parent).await;
@@ -3065,6 +3015,7 @@ impl ConversationRunCoordinator {
             .recoverable(true));
         }
         let deferred: Vec<WaitingNote> = chat
+            .delegation
             .waiting_notes(&parent)
             .await?
             .into_iter()
@@ -3073,7 +3024,7 @@ impl ConversationRunCoordinator {
         if deferred.is_empty() {
             return Ok(NotesDelivered { run: None });
         }
-        chat.undefer_notes(&deferred).await?;
+        chat.delegation.undefer_notes(&deferred).await?;
         let delivered = match Self::wake_notes(chat, &parent).await {
             // Never a follow-up with nothing in it.
             Ok(notes) if notes.is_empty() => Ok(None),
@@ -3087,7 +3038,7 @@ impl ConversationRunCoordinator {
                 // stay deferred and held as they were, so Send to Parent is
                 // still offered and no wake sends them on its own. The
                 // delivering lock kept every wake out meanwhile.
-                if let Err(error) = chat.restore_notes(&deferred).await {
+                if let Err(error) = chat.delegation.restore_notes(&deferred).await {
                     tracing::warn!(kind = error.kind, "refused reports not restored");
                 }
                 return outcome.map(|_| NotesDelivered { run: None });
@@ -3106,12 +3057,12 @@ impl ConversationRunCoordinator {
     /// gone, are top-level conversations.
     pub(in crate::server::agents) async fn delete_with_children(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         workspace_id: &WorkspaceID,
         conversation: &ConversationID,
         children: ChildrenOnDelete,
         confirmed: Option<&[ottam_protocol::ProjectSourceID]>,
-    ) -> Result<(ConversationDeleteResult, Vec<ReleasedWorktree>), CoreError> {
+    ) -> Result<ConversationDeleteResult, CoreError> {
         // Waits for a `delegate` in flight, whose child is then listed here
         // rather than started after its parent is gone. A parent's worktree
         // removal lets go of this lock before it waits on the dispatcher this
@@ -3119,13 +3070,14 @@ impl ConversationRunCoordinator {
         // deletes share this list: a child delegated after it is not
         // deleted, so its worktree is not released.
         let _starting = super::lock_conversation(&self.delegation.starting, conversation).await;
-        let delegated = chat.children(conversation).await?;
+        let delegated = chat.delegation.children(conversation).await?;
         if let Some(confirmed) = confirmed {
             let mut deleted = vec![conversation.clone()];
             if children == ChildrenOnDelete::Delete {
                 deleted.extend(delegated.iter().map(|child| child.conversation_id.clone()));
             }
             let unconfirmed = chat
+                .delegation
                 .worktrees_released_by(&deleted)
                 .await?
                 .into_iter()
@@ -3148,16 +3100,15 @@ impl ConversationRunCoordinator {
         // on: one a parent shares with its children goes with the last of
         // them, and a child's own goes with that child. Storage archives a
         // source once, so each is released exactly once.
-        let (mut result, mut released) = self.delete_conversation(chat, conversation).await?;
+        let mut result = self.delete_conversation(chat, conversation).await?;
         for child in &delegated {
             match children {
                 ChildrenOnDelete::Delete => {
                     match self.delete_conversation(chat, &child.conversation_id).await {
-                        Ok((deleted, child_released)) => {
+                        Ok(deleted) => {
                             result
                                 .harness_session_cleanup
                                 .extend(deleted.harness_session_cleanup);
-                            released.extend(child_released);
                         }
                         Err(error) => {
                             tracing::warn!(kind = error.kind, "a delegated child was not deleted");
@@ -3179,7 +3130,7 @@ impl ConversationRunCoordinator {
         if !delegated.is_empty() {
             self.notify_list_changed(workspace_id);
         }
-        Ok((result, released))
+        Ok(result)
     }
 
     /// The user stopped `parent`'s turn: stop its working children too.
@@ -3188,11 +3139,11 @@ impl ConversationRunCoordinator {
     /// stopped here, or sees the stopped turn and starts none.
     pub(in crate::server::agents) async fn stop_children(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         parent: &ConversationID,
     ) {
         let _starting = super::lock_conversation(&self.delegation.starting, parent).await;
-        let Ok(children) = chat.children(parent).await else {
+        let Ok(children) = chat.delegation.children(parent).await else {
             return;
         };
         for child in children {
@@ -3225,7 +3176,7 @@ impl ConversationRunCoordinator {
     /// records nothing, so its failure cannot put back the first start's.
     async fn carry_notes(
         &self,
-        chat: &ChatService,
+        chat: &Conversations,
         input: &ConversationRunInputID,
         notes: &[WaitingNote],
     ) -> bool {
@@ -3238,7 +3189,7 @@ impl ConversationRunCoordinator {
                 entry.insert(notes.to_vec());
             }
         }
-        if let Err(error) = chat.mark_notes_delivered(notes).await {
+        if let Err(error) = chat.delegation.mark_notes_delivered(notes).await {
             tracing::warn!(kind = error.kind, "delivered notes not marked delivered");
         }
         true
@@ -3247,10 +3198,10 @@ impl ConversationRunCoordinator {
     /// The run of `input` failed to start: the notes this start recorded
     /// with [`Self::carry_notes`] wait as before, for the next delivery, a
     /// user message, or Continue.
-    async fn uncarry_notes(&self, chat: &ChatService, input: &ConversationRunInputID) {
+    async fn uncarry_notes(&self, chat: &Conversations, input: &ConversationRunInputID) {
         let carried = self.delegation.carried().remove(input);
         if let Some(carried) = carried {
-            if let Err(error) = chat.return_notes(&carried, PutBack::AsBefore).await {
+            if let Err(error) = chat.delegation.return_notes(&carried, PutBack::AsBefore).await {
                 tracing::warn!(kind = error.kind, "unstarted notes not put back");
             }
         }
@@ -3274,7 +3225,7 @@ impl ConversationRunCoordinator {
         let Some(put_back) = put_back else {
             return;
         };
-        match context.chat.return_notes(&carried, put_back).await {
+        match context.chat.delegation.return_notes(&carried, put_back).await {
             // The Continue card counts them again.
             Ok(()) => self.notify_list_changed(&context.workspace_id),
             Err(error) => tracing::warn!(kind = error.kind, "unsent notes not put back"),
@@ -3283,7 +3234,7 @@ impl ConversationRunCoordinator {
 
     /// Holds `child`'s waiting messages from its parent for the user, under
     /// the lock a delivery takes, so none is in a follow-up meanwhile.
-    async fn hold_parent_messages(&self, chat: &ChatService, child: &ConversationID) {
+    async fn hold_parent_messages(&self, chat: &Conversations, child: &ConversationID) {
         let _delivering = super::lock_conversation(&self.delegation.delivering, child).await;
         let queued: Vec<WaitingNote> = match Self::wake_notes(chat, child).await {
             Ok(notes) => notes
@@ -3298,7 +3249,7 @@ impl ConversationRunCoordinator {
         if queued.is_empty() {
             return;
         }
-        if let Err(error) = chat.hold_notes_for_user(&queued).await {
+        if let Err(error) = chat.delegation.hold_notes_for_user(&queued).await {
             tracing::warn!(kind = error.kind, "a child's queued messages were not held");
         }
     }

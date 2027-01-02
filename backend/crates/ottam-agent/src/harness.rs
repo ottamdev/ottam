@@ -712,6 +712,23 @@ pub trait AdapterFactory: Send + Sync {
         generation: u64,
         services: AdapterServices,
     ) -> Arc<dyn HarnessAdapter>;
+
+    /// What a session update's protocol extensions say. The default suits
+    /// harnesses with none.
+    fn read_extensions(&self, _payload: &Value) -> UpdateExtensions {
+        UpdateExtensions::default()
+    }
+}
+
+/// What a harness's own extensions on a session update mean to Ottam.
+#[derive(Debug, Default)]
+pub struct UpdateExtensions {
+    /// A session condition or activity the update reports.
+    pub signal: Option<ottam_protocol::ConversationSessionSignal>,
+    /// Whether a usage update ends a cycle the agent started on its own.
+    pub ends_own_cycle: bool,
+    /// Whether it carries extensions Ottam does not know.
+    pub unknown: bool,
 }
 
 /// One agent harness, reached however its provider reaches it.

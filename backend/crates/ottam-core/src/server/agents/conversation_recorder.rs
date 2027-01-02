@@ -1,10 +1,12 @@
-use super::conversation_runner::ConversationRunContext;
-use super::events::send_conversation_notification;
+use super::host::send_conversation_notification;
+use super::ports::RunRecorder;
 use crate::core_error::CoreError;
 use crate::server::chat::ChatService;
 use crate::server::outbound::OutboundSink;
+use async_trait::async_trait;
 use ottam_protocol::{
-    AgentUpdate, ConversationEventKind, ConversationID, ConversationRunID, ProjectID,
+    AgentUpdate, ConversationEventKind, ConversationID, ConversationRunID,
+    ConversationSessionSignal, ProjectID, TranscriptQuestion,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -131,7 +133,7 @@ impl ConversationRecorder {
 impl ConversationRecorderHandle {
     pub(super) async fn queue_signal(
         &self,
-        signal: ottam_protocol::ConversationSessionSignal,
+        signal: ConversationSessionSignal,
     ) -> Result<(), CoreError> {
         if let Some(mut signal) =
             self.chat
@@ -375,16 +377,40 @@ impl ConversationRecorderHandle {
     }
 }
 
-impl ConversationRunContext {
-    pub(super) async fn queue_event(&self, event_kind: ConversationEventKind, payload: Value) {
-        if self
-            .recorder
-            .queue_event(event_kind, payload)
+#[async_trait]
+impl RunRecorder for ConversationRecorderHandle {
+    async fn queue_update(&self, update: AgentUpdate) -> Result<(), CoreError> {
+        ConversationRecorderHandle::queue_update(self, update).await
+    }
+
+    async fn queue_signal(&self, signal: ConversationSessionSignal) -> Result<(), CoreError> {
+        ConversationRecorderHandle::queue_signal(self, signal).await
+    }
+
+    async fn queue_event(
+        &self,
+        event_kind: ConversationEventKind,
+        payload: Value,
+    ) -> Result<(), CoreError> {
+        ConversationRecorderHandle::queue_event(self, event_kind, payload).await
+    }
+
+    async fn adopt_title(&self, title: String) -> Result<(), CoreError> {
+        ConversationRecorderHandle::adopt_title(self, title).await
+    }
+
+    async fn record_question(
+        &self,
+        tool_call_id: String,
+        question: TranscriptQuestion,
+    ) -> Result<(), CoreError> {
+        self.chat
+            .record_question(&self.conversation_id, &self.run_id, tool_call_id, question)
             .await
-            .is_err()
-        {
-            tracing::warn!(run_id = %self.run_id.0, "Chat recorder closed before event was persisted");
-        }
+    }
+
+    async fn flush(&self) -> Result<(), CoreError> {
+        ConversationRecorderHandle::flush(self).await
     }
 }
 

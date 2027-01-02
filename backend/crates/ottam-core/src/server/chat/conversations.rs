@@ -7,8 +7,9 @@ use super::wire::{
     event_to_delta, input_to_wire, iso, link_to_wire, message_with_input_to_wire, run_to_wire,
     session_to_wire,
 };
-use super::{ensure_workspace_active, ChatService, NewChild};
+use super::{ensure_workspace_active, ChatService};
 use crate::core_error::CoreError;
+use crate::server::agents::ports::NewChild;
 use crate::server::workspaces::workspace_summary;
 use chrono::Utc;
 use diesel::sqlite::SqliteConnection;

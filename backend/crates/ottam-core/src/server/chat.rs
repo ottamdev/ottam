@@ -11,18 +11,11 @@ mod payloads;
 mod projection;
 mod runs;
 mod transcript;
-pub(super) use transcript::{image_call, TranscriptCoordinator};
-pub(super) use transcript::{
-    native_subagent_id, native_thread_id, NATIVE_ANCHOR_KEY, NATIVE_FOLLOW_UP_STAMP,
-    NATIVE_THREAD_STAMP,
-};
+pub(super) use transcript::TranscriptCoordinator;
 mod wire;
 
 pub(super) use attachments::sweep_attachments;
 pub(super) use conversations::NewWorktreeSource;
-pub(super) use delegation::{ChildLink, DelegatedChild, NewChild, PutBack, WaitingNote};
-pub(super) use history::{HISTORY_DEFAULT_ENTRIES, HISTORY_MAX_ENTRIES};
-pub(super) use runs::{BeginRunRecord, ConfirmedSelection};
 
 use diesel::sqlite::SqliteConnection;
 use ids::{parse_workspace_id, unknown_workspace};

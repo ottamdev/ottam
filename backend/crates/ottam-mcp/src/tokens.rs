@@ -504,6 +504,12 @@ impl McpGrant {
     }
 }
 
+impl ottam_orchestrator::PendingGrant for McpGrant {
+    fn bind(self: Box<Self>, session_id: HarnessSessionId) {
+        McpGrant::bind(*self, session_id);
+    }
+}
+
 impl Drop for McpGrant {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {

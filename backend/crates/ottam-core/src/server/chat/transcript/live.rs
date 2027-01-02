@@ -1,5 +1,7 @@
 //! Memory-owned transcript revisions. No coordinator lock crosses a database await.
-use super::{assembly::*, partial_capture_problem, to_wire_with_live, ChatService, Repo};
+use super::{
+    assembly::*, image_call, partial_capture_problem, to_wire_with_live, ChatService, Repo,
+};
 use crate::core_error::CoreError;
 use diesel::prelude::*;
 use ottam_agent::diagnostics::{is_log_point, BoundedCounts};
@@ -582,7 +584,7 @@ impl TaskChange {
             | AgentUpdate::AsyncTaskStateUpdate { .. } => true,
             AgentUpdate::ToolCallUpdate { payload } => {
                 super::is_backgrounded(payload)
-                    || payload.get(super::subagents::NATIVE_ANCHOR_KEY).is_some()
+                    || payload.get(super::NATIVE_ANCHOR_KEY).is_some()
             }
             _ => false,
         }
@@ -632,7 +634,7 @@ impl TaskChange {
         let mut changed = Vec::new();
         match self {
             Self::Update(AgentUpdate::ToolCallUpdate { payload })
-                if payload.get(super::subagents::NATIVE_ANCHOR_KEY).is_some() =>
+                if payload.get(super::NATIVE_ANCHOR_KEY).is_some() =>
             {
                 return assembler.revise_subagent(payload, &mut changed)
             }
@@ -1070,7 +1072,7 @@ impl TranscriptCoordinator {
         // parent's.
         let plan_thread = match &update {
             AgentUpdate::Plan { payload } => payload
-                .get(super::subagents::NATIVE_THREAD_STAMP)
+                .get(super::NATIVE_THREAD_STAMP)
                 .and_then(serde_json::Value::as_str),
             _ => None,
         };
@@ -2830,17 +2832,6 @@ fn record_closed_run_drop(conversation: &ConversationID, run: &ConversationRunID
             occurrences,
             "agent update arrived for a run that already closed"
         );
-    }
-}
-
-/// An image is stored as a completed call, so it rides the tool path: a
-/// subagent's image takes its thread's stamp there.
-pub(in crate::server) fn image_call(
-    content: serde_json::Value,
-    message_id: Option<String>,
-) -> AgentUpdate {
-    AgentUpdate::ToolCall {
-        payload: serde_json::json!({"_ottamImage": true, "messageID": message_id, "title": "Image", "status": "completed", "content": [content]}),
     }
 }
 

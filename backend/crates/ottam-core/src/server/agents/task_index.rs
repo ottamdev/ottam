@@ -9,7 +9,7 @@
 //! lives inside the attribution lock: a lookup sees the key state the
 //! forwarder resolves against.
 
-use crate::server::chat::ChatService;
+use super::ports::Conversations;
 use ottam_protocol::{
     AgentUpdate, AsyncTaskState, ConversationID, ConversationRunID, ProjectID, RunOrigin,
     WorkspaceID,
@@ -25,7 +25,7 @@ const AGENT_ENTRIES: usize = 4096;
 /// The run a task belongs to, and what writing its transcript after the run
 /// closed needs.
 pub(super) struct TaskOwner {
-    pub(super) chat: ChatService,
+    pub(super) chat: Conversations,
     pub(super) workspace_id: WorkspaceID,
     pub(super) project_id: Option<ProjectID>,
     pub(super) conversation_id: ConversationID,
@@ -691,6 +691,7 @@ pub(super) async fn record_lost(tasks: Vec<LostTask>) {
             if let Err(error) = task
                 .owner
                 .chat
+                .runs
                 .record_task_lost(
                     &task.owner.conversation_id,
                     &task.owner.run_id,
@@ -713,7 +714,7 @@ pub(super) async fn record_lost(tasks: Vec<LostTask>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ottam_storage::Database;
+    use crate::server::agents::fakes::MemoryConversations;
     use serde_json::json;
 
     const KEY: (&str, &str) = ("codex", "session");
@@ -722,13 +723,9 @@ mod tests {
         (KEY.0.to_owned(), KEY.1.to_owned())
     }
 
-    fn owners(runs: &[&str]) -> (tempfile::TempDir, Vec<Arc<TaskOwner>>) {
-        let home = tempfile::TempDir::new().unwrap();
-        let chat = ChatService::new(
-            Database::open_test_home(home.path().to_path_buf()).unwrap(),
-            WorkspaceID("workspace".into()),
-        );
-        let owners = runs
+    fn owners(runs: &[&str]) -> Vec<Arc<TaskOwner>> {
+        let chat = MemoryConversations::new(WorkspaceID("workspace".into())).conversations();
+        runs
             .iter()
             .map(|run| {
                 Arc::new(TaskOwner {
@@ -739,8 +736,7 @@ mod tests {
                     run_id: ConversationRunID((*run).into()),
                 })
             })
-            .collect();
-        (home, owners)
+            .collect()
     }
 
     fn call(id: &str, stamped: bool) -> Value {
@@ -794,7 +790,7 @@ mod tests {
 
     #[test]
     fn task_index_cap_evicts_the_oldest_ended_entry_never_a_live_one() {
-        let (_home, owners) = owners(&["run"]);
+        let owners = owners(&["run"]);
         let mut index = TaskIndex::default();
         index.index_tool_call(&key(), 1, &owners[0], &call("live", true));
         for n in 1..AGENT_ENTRIES {
@@ -810,7 +806,7 @@ mod tests {
 
     #[test]
     fn task_index_keeps_ended_entries_one_claim_and_live_ones_until_lost() {
-        let (_home, owners) = owners(&["a", "b", "c"]);
+        let owners = owners(&["a", "b", "c"]);
         let mut index = TaskIndex::default();
         index.index_tool_call(&key(), 1, &owners[0], &call("ended", false));
         index.index_tool_call(&key(), 1, &owners[0], &call("live", true));
@@ -832,7 +828,7 @@ mod tests {
     /// entries their claim of grace.
     #[test]
     fn task_index_autonomous_claim_keeps_the_prior_runs_claim_grace() {
-        let (_home, owners) = owners(&["a", "wake-up", "b", "c"]);
+        let owners = owners(&["a", "wake-up", "b", "c"]);
         let mut index = TaskIndex::default();
         index.index_tool_call(&key(), 1, &owners[0], &call("ended", false));
         index.claimed(&key(), &owners[1].run_id, RunOrigin::Autonomous, 1);
@@ -844,7 +840,7 @@ mod tests {
 
     #[test]
     fn task_index_ignores_replays_and_earlier_generations() {
-        let (_home, owners) = owners(&["a", "b"]);
+        let owners = owners(&["a", "b"]);
         let mut index = TaskIndex::default();
         index.index_tool_call(&key(), 1, &owners[0], &call("tool", true));
         let update = || AgentUpdate::AsyncTaskStateUpdate {
@@ -875,7 +871,7 @@ mod tests {
     /// task's end ends the one entry the tool has.
     #[test]
     fn task_index_merges_a_held_task_into_its_tool_call() {
-        let (_home, owners) = owners(&["run"]);
+        let owners = owners(&["run"]);
         let mut index = TaskIndex::default();
         let holder = || KeyView::Running(&owners[0]);
         index.index_tool_call(&key(), 1, &owners[0], &call("tool", false));
@@ -912,7 +908,7 @@ mod tests {
     /// A stamp before any task frame starts one.
     #[test]
     fn task_index_keeps_an_ended_task_ended_after_a_late_stamp() {
-        let (_home, owners) = owners(&["run"]);
+        let owners = owners(&["run"]);
         let mut index = TaskIndex::default();
         let released = || KeyView::Released(None);
         index.index_tool_call(&key(), 1, &owners[0], &call("tool", false));
@@ -932,7 +928,7 @@ mod tests {
     /// run's entry survives the claim.
     #[test]
     fn task_index_gives_a_reused_call_id_to_the_newest_run() {
-        let (_home, owners) = owners(&["a", "b"]);
+        let owners = owners(&["a", "b"]);
         let mut index = TaskIndex::default();
         index.index_tool_call(&key(), 1, &owners[0], &call("read-1", false));
         index.claimed(&key(), &owners[1].run_id, RunOrigin::User, 1);
@@ -957,7 +953,7 @@ mod tests {
                 _ => None,
             }
         }
-        let (_home, owners) = owners(&["a", "b"]);
+        let owners = owners(&["a", "b"]);
         let mut index = TaskIndex::default();
         let other = (KEY.0.to_owned(), "other".to_owned());
         index.index_tool_call(&key(), 1, &owners[0], &call("read-1", true));
@@ -1000,7 +996,7 @@ mod tests {
     /// counts it, rather than vanishing.
     #[test]
     fn task_index_full_of_live_tasks_leaves_a_spawn_to_the_key() {
-        let (_home, owners) = owners(&["run"]);
+        let owners = owners(&["run"]);
         let mut index = TaskIndex::default();
         for n in 0..AGENT_ENTRIES {
             index.index_tool_call(&key(), 1, &owners[0], &call(&format!("live-{n}"), true));

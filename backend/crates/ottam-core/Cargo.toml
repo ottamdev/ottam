@@ -12,6 +12,7 @@ publish = false
 test-seams = ["ottam-agent/test-seams", "ottam-acp/test-seams", "ottam-mcp/test-seams"]
 
 [dependencies]
+async-trait = "0.1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 ottam-acp = { path = "../ottam-acp" }
